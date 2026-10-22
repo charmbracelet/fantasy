@@ -46,6 +46,9 @@ type cloud struct {
 	model func(t *testing.T, server *httptest.Server) fantasy.LanguageModel
 	// path is where a messages request lands, streamed or not.
 	path func(stream bool) string
+	// version is the anthropic_version this cloud's middleware puts in
+	// the body. The cloud requires it.
+	version string
 	// betas are the beta flags a request carried, wherever this cloud
 	// puts them.
 	betas func(t *testing.T, call cloudRequest) []string
@@ -72,7 +75,7 @@ var clouds = map[string]cloud{
 		},
 		betas: func(t *testing.T, call cloudRequest) []string {
 			t.Helper()
-			require.Empty(t, call.header.Values("Anthropic-Beta"), "Bedrock takes beta flags in the body, not a header")
+			require.Empty(t, call.header.Values("Anthropic-Beta"), "Bedrock takes beta flags in the body, so the header must be empty")
 			var betas []string
 			list, _ := call.body["anthropic_beta"].([]any)
 			for _, b := range list {
@@ -82,13 +85,16 @@ var clouds = map[string]cloud{
 			}
 			return betas
 		},
-		stream: bedrockStream,
+		version: "bedrock-2023-05-31",
+		stream:  bedrockStream,
 	},
 	"vertex": {
 		model: func(t *testing.T, server *httptest.Server) fantasy.LanguageModel {
 			t.Helper()
 			// Vertex sets Google's address itself and ignores a base URL, so
 			// the fake server is reached through the HTTP client instead.
+			// WithSkipAuth sends a dummy token, so no Google credentials are
+			// looked up.
 			target, err := url.Parse(server.URL)
 			require.NoError(t, err)
 			provider, err := New(
@@ -111,10 +117,11 @@ var clouds = map[string]cloud{
 		},
 		betas: func(t *testing.T, call cloudRequest) []string {
 			t.Helper()
-			require.NotContains(t, call.body, "anthropic_beta", "Vertex takes beta flags in a header, not the body")
+			require.NotContains(t, call.body, "anthropic_beta", "Vertex takes beta flags in a header, so the body must have none")
 			return call.header.Values("Anthropic-Beta")
 		},
-		stream: vertexStream,
+		version: "vertex-2023-10-16",
+		stream:  vertexStream,
 	},
 }
 
@@ -253,6 +260,7 @@ func TestClouds_SendContextManagement(t *testing.T) {
 				sent := awaitCloud(t, calls)
 				require.Equal(t, c.path(stream), sent.path)
 				require.NotContains(t, sent.body, "model", "the model goes in the path")
+				require.Equal(t, c.version, sent.body["anthropic_version"])
 				require.Equal(t, bothEditsWire(), sent.body["context_management"])
 				require.Contains(t, c.betas(t, sent), wantContextManagementBeta)
 				require.Contains(t, sent.query, "beta=true")

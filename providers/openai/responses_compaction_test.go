@@ -461,3 +461,48 @@ func TestGetCompactionMetadata_OnlyACompaction(t *testing.T) {
 	require.Nil(t, GetCompactionMetadata(fantasy.ProviderOptions{Name: &ResponsesReasoningMetadata{ItemID: "rs_01"}}))
 	require.NotNil(t, GetCompactionMetadata(fantasy.ProviderOptions{Name: &ResponsesCompactionMetadata{}}))
 }
+
+// TestResponsesPrompt_WhichTurnsAreEmpty pins the check that drops an
+// assistant turn with nothing to send, which compaction items now pass:
+// a turn of only a compaction item is kept, and so is a stored turn of
+// only a provider-executed tool call, sent as an item reference. Without
+// store that call can't be referenced, so its turn is empty and dropped.
+// The stored case is the one that fails if the item-reference test is
+// broken; the other two pin the edges.
+func TestResponsesPrompt_WhichTurnsAreEmpty(t *testing.T) {
+	t.Parallel()
+
+	webSearch := fantasy.ToolCallPart{ToolCallID: "ws_01", ToolName: "web_search", ProviderExecuted: true}
+	tests := map[string]struct {
+		part  fantasy.MessagePart
+		store bool
+		kept  bool
+	}{
+		"a compaction item":                {compactionPart(compactionItem), false, true},
+		"a provider tool call, stored":     {webSearch, true, true},
+		"a provider tool call, not stored": {webSearch, false, false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			prompt := fantasy.Prompt{
+				fantasy.NewUserMessage("Hello"),
+				{Role: fantasy.MessageRoleAssistant, Content: []fantasy.MessagePart{tt.part}},
+			}
+			input, warnings := toResponsesPrompt(prompt, "system", tt.store)
+			dropped := false
+			for _, w := range warnings {
+				if strings.Contains(w.Message, "dropping empty assistant message") {
+					dropped = true
+				}
+			}
+			if tt.kept {
+				require.Len(t, input, 2)
+				require.False(t, dropped)
+				return
+			}
+			require.Len(t, input, 1)
+			require.True(t, dropped)
+		})
+	}
+}

@@ -10,11 +10,12 @@ import (
 )
 
 // The Responses API can compact a long conversation on the server. Past a
-// token threshold it replaces the conversation so far with one compaction
-// item, opaque and encrypted, and carries on with the turn. The item is
-// kept here as reasoning content with ResponsesCompactionMetadata, the way
-// the Anthropic provider keeps its compaction block. The next request
-// sends it back unchanged in its input.
+// token threshold (ContextManagement) it replaces the conversation so far
+// with one compaction item, opaque and encrypted, and carries on with the
+// turn. On demand (Compact) it answers with only that item. Either way the
+// item is kept here as reasoning content with ResponsesCompactionMetadata,
+// the way the Anthropic provider keeps its compaction block, and the next
+// request sends it back unchanged in its input.
 
 // TypeResponsesCompactionMetadata is the type identifier of
 // ResponsesCompactionMetadata.
@@ -119,4 +120,35 @@ func compactionStreamID(itemID string, outputIndex int64) string {
 func compactionInputItem(item json.RawMessage) responses.ResponseInputItemUnionParam {
 	compaction := param.Override[responses.ResponseCompactionItemParam](item)
 	return responses.ResponseInputItemUnionParam{OfCompaction: &compaction}
+}
+
+// compactionTriggerMinOutput is the smallest max_output_tokens the API
+// takes beside a compaction trigger. Below it, the request is refused.
+const compactionTriggerMinOutput = 20000
+
+// compactionTriggerItem asks the API to compact the conversation now. The
+// API refuses it anywhere but last in the input.
+func compactionTriggerItem() responses.ResponseInputItemUnionParam {
+	return responses.ResponseInputItemUnionParam{OfCompactionTrigger: &responses.ResponseInputItemCompactionTriggerParam{}}
+}
+
+// compactionToolChoice is the tool choice a compaction request is sent
+// with. A required or named tool choice is dropped, with a warning: the
+// API fails such a request with a server error, and a summary runs no
+// tools.
+func compactionToolChoice(choice responses.ResponseNewParamsToolChoiceUnion, warnings []fantasy.CallWarning) (responses.ResponseNewParamsToolChoiceUnion, []fantasy.CallWarning) {
+	var details string
+	switch {
+	case choice.OfFunctionTool != nil:
+		details = fmt.Sprintf("named tool %s not supported with compaction", choice.OfFunctionTool.Name)
+	case choice.OfToolChoiceMode.Value == responses.ToolChoiceOptionsRequired:
+		details = "required tool choice not supported with compaction"
+	default:
+		return choice, warnings
+	}
+	return responses.ResponseNewParamsToolChoiceUnion{}, append(warnings, fantasy.CallWarning{
+		Type:    fantasy.CallWarningTypeUnsupportedSetting,
+		Setting: "ToolChoice",
+		Details: details,
+	})
 }

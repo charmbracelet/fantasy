@@ -506,3 +506,243 @@ func TestResponsesPrompt_WhichTurnsAreEmpty(t *testing.T) {
 		})
 	}
 }
+
+// onDemandItem is the item a compaction trigger got back live: a summary,
+// a third the size of a threshold item.
+const onDemandItem = `{"type":"compaction","id":"cmp_od","encrypted_content":"gAAAAB-summary"}`
+
+func onDemandReply() map[string]any {
+	reply := compactionReply(onDemandItem)
+	reply["output"] = reply["output"].([]any)[:1]
+	return reply
+}
+
+func compactOptions(extra func(*ResponsesProviderOptions)) fantasy.ProviderOptions {
+	compact := true
+	o := &ResponsesProviderOptions{Compact: &compact}
+	if extra != nil {
+		extra(o)
+	}
+	return fantasy.ProviderOptions{Name: o}
+}
+
+func TestResponsesGenerate_CompactsOnDemand(t *testing.T) {
+	t.Parallel()
+
+	threshold := int64(5000)
+	tests := map[string]struct {
+		options fantasy.ProviderOptions
+		cm      any
+	}{
+		"alone": {compactOptions(nil), nil},
+		// unlike Anthropic's, the API takes a trigger beside a threshold
+		"beside a threshold": {compactOptions(func(o *ResponsesProviderOptions) {
+			o.ContextManagement = []ResponsesContextManagement{{Type: ResponsesContextManagementCompaction, CompactThreshold: &threshold}}
+		}), []any{map[string]any{"type": "compaction", "compact_threshold": float64(5000)}}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, bodies := newCapturingResponsesServer(onDemandReply())
+			defer server.Close()
+
+			response, err := newResponsesProvider(t, server.URL).Generate(context.Background(), fantasy.Call{
+				Prompt:          compactedPrompt(fantasy.TextPart{Text: "Item 37 is a green crate."}),
+				ProviderOptions: tt.options,
+			})
+			require.NoError(t, err)
+			body := awaitBody(t, bodies)
+			items := inputItems(t, body)
+			require.Len(t, items, 4, "the conversation, then the trigger")
+			require.JSONEq(t, `{"type":"compaction_trigger"}`, items[3], "the trigger goes last")
+			if tt.cm == nil {
+				require.NotContains(t, body, "context_management")
+			} else {
+				require.Equal(t, tt.cm, body["context_management"])
+			}
+
+			require.Equal(t, fantasy.FinishReasonStop, response.FinishReason)
+			require.Len(t, response.Content, 1)
+			reasoning, ok := fantasy.AsContentType[fantasy.ReasoningContent](response.Content[0])
+			require.True(t, ok)
+			compaction := GetCompactionMetadata(fantasy.ProviderOptions(reasoning.ProviderMetadata))
+			require.NotNil(t, compaction)
+			require.JSONEq(t, onDemandItem, string(compaction.Item))
+		})
+	}
+}
+
+func TestResponsesGenerate_NoTriggerWithoutCompact(t *testing.T) {
+	t.Parallel()
+
+	off := false
+	for name, options := range map[string]fantasy.ProviderOptions{
+		"no options":    nil,
+		"compact unset": {Name: &ResponsesProviderOptions{}},
+		"compact false": {Name: &ResponsesProviderOptions{Compact: &off}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, bodies := newCapturingResponsesServer(compactionReply(compactionItem))
+			defer server.Close()
+
+			_, err := newResponsesProvider(t, server.URL).Generate(context.Background(), fantasy.Call{Prompt: testPrompt, ProviderOptions: options})
+			require.NoError(t, err)
+			for _, item := range inputItems(t, awaitBody(t, bodies)) {
+				require.NotContains(t, item, "compaction_trigger")
+			}
+		})
+	}
+}
+
+// The API refuses a compaction trigger beside max_output_tokens under
+// 20,000, so a smaller one is left out, with a warning.
+func TestResponsesGenerate_CompactionLeavesOutASmallMaxOutput(t *testing.T) {
+	t.Parallel()
+
+	n := func(v int64) *int64 { return &v }
+	tests := map[string]struct {
+		max     *int64
+		compact bool
+		sent    any
+		warned  bool
+	}{
+		"under the floor":       {n(1000), true, nil, true},
+		"one under the floor":   {n(19999), true, nil, true},
+		"at the floor":          {n(20000), true, float64(20000), false},
+		"none set":              {nil, true, nil, false},
+		"small, not compacting": {n(1000), false, float64(1000), false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, bodies := newCapturingResponsesServer(onDemandReply())
+			defer server.Close()
+
+			var options fantasy.ProviderOptions
+			if tt.compact {
+				options = compactOptions(nil)
+			}
+			response, err := newResponsesProvider(t, server.URL).Generate(context.Background(), fantasy.Call{
+				Prompt: testPrompt, MaxOutputTokens: tt.max, ProviderOptions: options,
+			})
+			require.NoError(t, err)
+			body := awaitBody(t, bodies)
+			if tt.sent == nil {
+				require.NotContains(t, body, "max_output_tokens")
+			} else {
+				require.Equal(t, tt.sent, body["max_output_tokens"])
+			}
+			warned := false
+			for _, w := range response.Warnings {
+				if w.Setting == "MaxOutputTokens" {
+					warned = true
+					require.Contains(t, w.Details, "20000")
+				}
+			}
+			require.Equal(t, tt.warned, warned)
+		})
+	}
+}
+
+// The API fails a compaction request whose tool choice is required or a
+// named tool, so those are dropped, with a warning. The tools still go.
+func TestResponsesGenerate_CompactionDropsAForcedToolChoice(t *testing.T) {
+	t.Parallel()
+
+	lookup := fantasy.FunctionTool{Name: "lookup", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"n": map[string]any{"type": "integer"}}}}
+	choice := func(c fantasy.ToolChoice) *fantasy.ToolChoice { return &c }
+	tests := map[string]struct {
+		choice  *fantasy.ToolChoice
+		compact bool
+		sent    any
+		details string
+	}{
+		"required":                 {choice(fantasy.ToolChoiceRequired), true, nil, "required tool choice not supported with compaction"},
+		"named":                    {choice("lookup"), true, nil, "named tool lookup not supported with compaction"},
+		"auto":                     {choice(fantasy.ToolChoiceAuto), true, "auto", ""},
+		"none":                     {choice(fantasy.ToolChoiceNone), true, "none", ""},
+		"required, not compacting": {choice(fantasy.ToolChoiceRequired), false, "required", ""},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, bodies := newCapturingResponsesServer(onDemandReply())
+			defer server.Close()
+
+			var options fantasy.ProviderOptions
+			if tt.compact {
+				options = compactOptions(nil)
+			}
+			response, err := newResponsesProvider(t, server.URL).Generate(context.Background(), fantasy.Call{
+				Prompt: testPrompt, Tools: []fantasy.Tool{lookup}, ToolChoice: tt.choice, ProviderOptions: options,
+			})
+			require.NoError(t, err)
+			body := awaitBody(t, bodies)
+			require.Len(t, body["tools"], 1, "the tools still go")
+			if tt.sent == nil {
+				require.NotContains(t, body, "tool_choice")
+			} else {
+				require.Equal(t, tt.sent, body["tool_choice"])
+			}
+			var details string
+			for _, w := range response.Warnings {
+				if w.Setting == "ToolChoice" {
+					details = w.Details
+				}
+			}
+			require.Equal(t, tt.details, details)
+		})
+	}
+}
+
+func TestResponsesStream_CompactsOnDemand(t *testing.T) {
+	t.Parallel()
+
+	var item map[string]any
+	require.NoError(t, json.Unmarshal([]byte(onDemandItem), &item))
+	event := func(payload map[string]any) string {
+		data, err := json.Marshal(payload)
+		require.NoError(t, err)
+		return responsesSSEEvent(payload["type"].(string), string(data))
+	}
+	sms := newStreamingMockServer()
+	defer sms.close()
+	sms.chunks = []string{
+		event(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_od", "status": "in_progress", "output": []any{}}}),
+		event(map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "compaction", "id": "cmp_od", "encrypted_content": "gAAAAB-partial"}}),
+		event(map[string]any{"type": "response.output_item.done", "output_index": 0, "item": item}),
+		event(map[string]any{"type": "response.completed", "response": map[string]any{
+			"id": "resp_od", "status": "completed", "output": []any{},
+			"usage": map[string]any{"input_tokens": 11481, "output_tokens": 293, "total_tokens": 11774},
+		}}),
+	}
+
+	stream, err := newResponsesProvider(t, sms.server.URL).Stream(context.Background(), fantasy.Call{Prompt: testPrompt, ProviderOptions: compactOptions(nil)})
+	require.NoError(t, err)
+	var compaction *ResponsesCompactionMetadata
+	var finish fantasy.FinishReason
+	stream(func(part fantasy.StreamPart) bool {
+		switch part.Type {
+		case fantasy.StreamPartTypeReasoningEnd:
+			compaction = GetCompactionMetadata(fantasy.ProviderOptions(part.ProviderMetadata))
+		case fantasy.StreamPartTypeFinish:
+			finish = part.FinishReason
+		}
+		return true
+	})
+	require.NotNil(t, compaction)
+	require.JSONEq(t, onDemandItem, string(compaction.Item))
+	require.Equal(t, fantasy.FinishReasonStop, finish)
+}
+
+func TestParseResponsesOptions_Compact(t *testing.T) {
+	t.Parallel()
+
+	var config map[string]any
+	require.NoError(t, json.Unmarshal([]byte(`{"compact":true}`), &config))
+	options, err := ParseResponsesOptions(config)
+	require.NoError(t, err)
+	require.NotNil(t, options.Compact)
+	require.True(t, *options.Compact)
+}

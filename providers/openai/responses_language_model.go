@@ -191,6 +191,8 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 		}
 	}
 
+	compact := openaiOptions != nil && openaiOptions.Compact != nil && *openaiOptions.Compact
+
 	if openaiOptions != nil && openaiOptions.Store != nil {
 		params.Store = param.NewOpt(*openaiOptions.Store)
 	} else {
@@ -214,6 +216,9 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 	storeEnabled := openaiOptions != nil && openaiOptions.Store != nil && *openaiOptions.Store
 	input, inputWarnings := toResponsesPrompt(call.Prompt, modelConfig.systemMessageMode, storeEnabled)
 	warnings = append(warnings, inputWarnings...)
+	if compact {
+		input = append(input, compactionTriggerItem())
+	}
 
 	var include []IncludeType
 
@@ -251,7 +256,15 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 		params.TopP = param.NewOpt(*call.TopP)
 	}
 	if call.MaxOutputTokens != nil {
-		params.MaxOutputTokens = param.NewOpt(*call.MaxOutputTokens)
+		if compact && *call.MaxOutputTokens < compactionTriggerMinOutput {
+			warnings = append(warnings, fantasy.CallWarning{
+				Type:    fantasy.CallWarningTypeUnsupportedSetting,
+				Setting: "MaxOutputTokens",
+				Details: fmt.Sprintf("below %d not supported with compaction, so left out; the API's own limit applies", compactionTriggerMinOutput),
+			})
+		} else {
+			params.MaxOutputTokens = param.NewOpt(*call.MaxOutputTokens)
+		}
 	}
 
 	if openaiOptions != nil {
@@ -381,6 +394,9 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 	if len(tools) > 0 {
 		params.Tools = tools
 		params.ToolChoice = toolChoice
+		if compact {
+			params.ToolChoice, warnings = compactionToolChoice(toolChoice, warnings)
+		}
 	}
 
 	return params, warnings, nil

@@ -159,6 +159,11 @@ const (
 
 // ResponsesProviderOptions represents additional options for OpenAI Responses API.
 type ResponsesProviderOptions struct {
+	// Compact asks for a compaction of the conversation now, instead of a
+	// reply. A compaction_trigger goes last in the input, and the reply is
+	// one compaction item, which the caller sends back in place of the
+	// conversation it summarises. Untested beside PreviousResponseID.
+	Compact *bool `json:"compact"`
 	// ContextManagement has the server manage the conversation's context.
 	// A compaction entry compacts the conversation once it passes a token
 	// threshold. See ResponsesContextManagement.

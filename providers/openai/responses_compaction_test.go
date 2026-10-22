@@ -14,9 +14,9 @@ import (
 )
 
 // compactionItem is a compaction output item with every field of the
-// SDK's ResponseCompactionItem, created_by included, though the create
-// reference doesn't list it. Sent back, it must come out byte for byte
-// the same.
+// SDK's ResponseCompactionItem. Live replies carry only type, id and
+// encrypted_content; created_by is the SDK's, kept here so sending the
+// item back is shown to pass on a field the provider doesn't know.
 const compactionItem = `{"type":"compaction","id":"cmp_01","encrypted_content":"gAAAAB-opaque-1","created_by":"server"}`
 
 // compactionItemNoID is the item with the optional id left out.
@@ -151,15 +151,16 @@ func TestResponsesGenerate_CompactionBecomesReasoning(t *testing.T) {
 	}
 }
 
-// compactionStream is a streamed reply that compacts first. The item
-// arrives without its content when added and whole when done, with the
-// compacting event between, as the streaming reference describes.
+// compactionStream is a streamed reply that compacts first. As in live
+// streams, the item comes with encrypted content when added that isn't
+// yet its last, and whole when done; the compacting event, which live
+// streams of short compactions leave out, comes between.
 func compactionStream(item string) []string {
 	var whole map[string]any
 	if err := json.Unmarshal([]byte(item), &whole); err != nil {
 		panic(err)
 	}
-	added := map[string]any{"type": "compaction"}
+	added := map[string]any{"type": "compaction", "encrypted_content": "gAAAAB-not-yet-final"}
 	if id, ok := whole["id"]; ok {
 		added["id"] = id
 	}
@@ -295,6 +296,52 @@ func inputItems(t *testing.T, body map[string]any) []string {
 		items = append(items, string(data))
 	}
 	return items
+}
+
+// TestResponsesGenerate_CompactionOnBothSidesOfTheAnswer uses the shape
+// live replies had: at a low threshold the server compacts before the
+// answer and again after it. Both items are kept, and both go back, in
+// order, around the answer.
+func TestResponsesGenerate_CompactionOnBothSidesOfTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	before := `{"type":"compaction","id":"cmp_01","encrypted_content":"gAAAAB-before"}`
+	after := `{"type":"compaction","id":"cmp_02","encrypted_content":"gAAAAB-after"}`
+	reply := compactionReply(before)
+	var second map[string]any
+	require.NoError(t, json.Unmarshal([]byte(after), &second))
+	reply["output"] = append(reply["output"].([]any), second)
+	server, bodies := newCapturingResponsesServer(reply)
+	defer server.Close()
+	model := newResponsesProvider(t, server.URL)
+
+	response, err := model.Generate(context.Background(), fantasy.Call{Prompt: testPrompt, ProviderOptions: compactionOptions(nil)})
+	require.NoError(t, err)
+	awaitBody(t, bodies)
+	require.Len(t, response.Content, 3)
+	var assistant []fantasy.MessagePart
+	for i, want := range []string{before, "", after} {
+		if want == "" {
+			text, ok := fantasy.AsContentType[fantasy.TextContent](response.Content[i])
+			require.True(t, ok, "content %d is the answer", i)
+			assistant = append(assistant, fantasy.TextPart{Text: text.Text})
+			continue
+		}
+		reasoning, ok := fantasy.AsContentType[fantasy.ReasoningContent](response.Content[i])
+		require.True(t, ok, "content %d is a compaction item", i)
+		compaction := GetCompactionMetadata(fantasy.ProviderOptions(reasoning.ProviderMetadata))
+		require.NotNil(t, compaction)
+		require.JSONEq(t, want, string(compaction.Item))
+		assistant = append(assistant, fantasy.ReasoningPart{ProviderOptions: fantasy.ProviderOptions(reasoning.ProviderMetadata)})
+	}
+
+	_, err = model.Generate(context.Background(), fantasy.Call{Prompt: compactedPrompt(assistant...)})
+	require.NoError(t, err)
+	items := inputItems(t, awaitBody(t, bodies))
+	require.Len(t, items, 5)
+	require.JSONEq(t, before, items[1])
+	require.Contains(t, items[2], "Item 37 is a green crate.")
+	require.JSONEq(t, after, items[3])
 }
 
 func TestResponsesGenerate_SendsCompactionBack(t *testing.T) {

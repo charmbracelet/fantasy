@@ -598,8 +598,10 @@ func toResponsesPrompt(prompt fantasy.Prompt, systemMessageMode string, store bo
 					// recognised Responses API input type; skip.
 					continue
 				case fantasy.ContentTypeReasoning:
-					// A compaction item goes back exactly as it came:
-					// it holds the conversation it replaced.
+					// A compaction item goes back exactly as it came,
+					// with store on or off: it holds the conversation it
+					// replaced, and unlike other reasoning it is meant to
+					// be sent back.
 					if compaction := GetCompactionMetadata(c.Options()); compaction != nil {
 						input = append(input, compactionInputItem(compaction.Item))
 						continue

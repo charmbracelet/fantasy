@@ -13,9 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// compactionItem is a compaction output item with every field the SDK
-// knows, created_by included, which the API reference doesn't list. Sent
-// back, it must come out byte for byte the same.
+// compactionItem is a compaction output item with every field of the
+// SDK's ResponseCompactionItem, created_by included, though the create
+// reference doesn't list it. Sent back, it must come out byte for byte
+// the same.
 const compactionItem = `{"type":"compaction","id":"cmp_01","encrypted_content":"gAAAAB-opaque-1","created_by":"server"}`
 
 // compactionItemNoID is the item with the optional id left out.

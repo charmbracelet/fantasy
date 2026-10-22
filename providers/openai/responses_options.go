@@ -159,12 +159,16 @@ const (
 
 // ResponsesProviderOptions represents additional options for OpenAI Responses API.
 type ResponsesProviderOptions struct {
-	Include           []IncludeType  `json:"include"`
-	Instructions      *string        `json:"instructions"`
-	Logprobs          any            `json:"logprobs"`
-	MaxToolCalls      *int64         `json:"max_tool_calls"`
-	Metadata          map[string]any `json:"metadata"`
-	ParallelToolCalls *bool          `json:"parallel_tool_calls"`
+	// ContextManagement has the server manage the conversation's context.
+	// A compaction entry compacts the conversation once it passes a token
+	// threshold. See ResponsesContextManagement.
+	ContextManagement []ResponsesContextManagement `json:"context_management"`
+	Include           []IncludeType                `json:"include"`
+	Instructions      *string                      `json:"instructions"`
+	Logprobs          any                          `json:"logprobs"`
+	MaxToolCalls      *int64                       `json:"max_tool_calls"`
+	Metadata          map[string]any               `json:"metadata"`
+	ParallelToolCalls *bool                        `json:"parallel_tool_calls"`
 	// PreviousResponseID chains this request to a prior stored response, enabling
 	// server-side conversation state. When set, the prompt should contain only the
 	// new incremental turn—not replayed assistant history.

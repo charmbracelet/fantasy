@@ -1,0 +1,415 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"charm.land/fantasy"
+	"github.com/stretchr/testify/require"
+)
+
+// compactionItem is a compaction output item with every field the SDK
+// knows, created_by included, which the API reference doesn't list. Sent
+// back, it must come out byte for byte the same.
+const compactionItem = `{"type":"compaction","id":"cmp_01","encrypted_content":"gAAAAB-opaque-1","created_by":"server"}`
+
+// compactionItemNoID is the item with the optional id left out.
+const compactionItemNoID = `{"type":"compaction","encrypted_content":"gAAAAB-opaque-2"}`
+
+// compactionReply is a whole reply: the compaction item, then the answer
+// the turn carried on to.
+func compactionReply(item string) map[string]any {
+	var compaction map[string]any
+	if err := json.Unmarshal([]byte(item), &compaction); err != nil {
+		panic(err)
+	}
+	return map[string]any{
+		"id":     "resp_compacted",
+		"object": "response",
+		"model":  "gpt-5.3-codex",
+		"status": "completed",
+		"output": []any{
+			compaction,
+			map[string]any{
+				"type": "message", "id": "msg_01", "role": "assistant", "status": "completed",
+				"content": []any{map[string]any{"type": "output_text", "text": "Item 37 is a green crate.", "annotations": []any{}}},
+			},
+		},
+		"usage": map[string]any{"input_tokens": 210, "output_tokens": 12, "total_tokens": 222},
+	}
+}
+
+// newCapturingResponsesServer answers every request with reply and hands
+// back each request body it saw.
+func newCapturingResponsesServer(reply map[string]any) (*httptest.Server, <-chan map[string]any) {
+	bodies := make(chan map[string]any, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies <- body
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	return server, bodies
+}
+
+func awaitBody(t *testing.T, bodies <-chan map[string]any) map[string]any {
+	t.Helper()
+	select {
+	case body := <-bodies:
+		return body
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the request")
+		return nil
+	}
+}
+
+func compactionOptions(threshold *int64) fantasy.ProviderOptions {
+	return fantasy.ProviderOptions{Name: &ResponsesProviderOptions{
+		ContextManagement: []ResponsesContextManagement{{Type: ResponsesContextManagementCompaction, CompactThreshold: threshold}},
+	}}
+}
+
+func TestResponsesGenerate_SendsContextManagement(t *testing.T) {
+	t.Parallel()
+
+	threshold := int64(200000)
+	tests := map[string]struct {
+		options fantasy.ProviderOptions
+		want    any
+	}{
+		"with a threshold":   {compactionOptions(&threshold), []any{map[string]any{"type": "compaction", "compact_threshold": float64(200000)}}},
+		"no threshold":       {compactionOptions(nil), []any{map[string]any{"type": "compaction"}}},
+		"none asked for":     {nil, nil},
+		"other options only": {fantasy.ProviderOptions{Name: &ResponsesProviderOptions{}}, nil},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, bodies := newCapturingResponsesServer(compactionReply(compactionItem))
+			defer server.Close()
+
+			_, err := newResponsesProvider(t, server.URL).Generate(context.Background(), fantasy.Call{
+				Prompt:          testPrompt,
+				ProviderOptions: tt.options,
+			})
+			require.NoError(t, err)
+			body := awaitBody(t, bodies)
+			if tt.want == nil {
+				require.NotContains(t, body, "context_management")
+				return
+			}
+			require.Equal(t, tt.want, body["context_management"])
+		})
+	}
+}
+
+func TestParseResponsesOptions_ContextManagement(t *testing.T) {
+	t.Parallel()
+
+	// crush hands provider options over as a map decoded from its JSON
+	// config, so numbers arrive as float64.
+	var config map[string]any
+	require.NoError(t, json.Unmarshal([]byte(`{"context_management":[{"type":"compaction","compact_threshold":150000}]}`), &config))
+	options, err := ParseResponsesOptions(config)
+	require.NoError(t, err)
+	threshold := int64(150000)
+	require.Equal(t, []ResponsesContextManagement{{Type: ResponsesContextManagementCompaction, CompactThreshold: &threshold}}, options.ContextManagement)
+}
+
+func TestResponsesGenerate_CompactionBecomesReasoning(t *testing.T) {
+	t.Parallel()
+
+	for name, item := range map[string]string{"with every field": compactionItem, "without an id": compactionItemNoID} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, _ := newCapturingResponsesServer(compactionReply(item))
+			defer server.Close()
+
+			response, err := newResponsesProvider(t, server.URL).Generate(context.Background(), fantasy.Call{
+				Prompt:          testPrompt,
+				ProviderOptions: compactionOptions(nil),
+			})
+			require.NoError(t, err)
+			require.Len(t, response.Content, 2)
+			reasoning, ok := fantasy.AsContentType[fantasy.ReasoningContent](response.Content[0])
+			require.True(t, ok, "the compaction item is not reasoning content")
+			require.Empty(t, reasoning.Text, "the item has no readable summary")
+			compaction := GetCompactionMetadata(fantasy.ProviderOptions(reasoning.ProviderMetadata))
+			require.NotNil(t, compaction)
+			require.JSONEq(t, item, string(compaction.Item))
+			text, ok := fantasy.AsContentType[fantasy.TextContent](response.Content[1])
+			require.True(t, ok, "the turn carries on after compacting")
+			require.Equal(t, "Item 37 is a green crate.", text.Text)
+		})
+	}
+}
+
+// compactionStream is a streamed reply that compacts first. The item
+// arrives without its content when added and whole when done, with the
+// compacting event between, as the streaming reference describes.
+func compactionStream(item string) []string {
+	var whole map[string]any
+	if err := json.Unmarshal([]byte(item), &whole); err != nil {
+		panic(err)
+	}
+	added := map[string]any{"type": "compaction"}
+	if id, ok := whole["id"]; ok {
+		added["id"] = id
+	}
+	event := func(payload map[string]any) string {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			panic(err)
+		}
+		return responsesSSEEvent(payload["type"].(string), string(data))
+	}
+	message := map[string]any{"type": "message", "id": "msg_01", "role": "assistant", "status": "in_progress", "content": []any{}}
+	return []string{
+		event(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_compacted", "status": "in_progress", "output": []any{}}}),
+		event(map[string]any{"type": "response.output_item.added", "output_index": 0, "item": added}),
+		event(map[string]any{"type": "response.compaction.compacting", "output_index": 0, "item_id": added["id"], "sequence_number": 2}),
+		event(map[string]any{"type": "response.output_item.done", "output_index": 0, "item": whole}),
+		event(map[string]any{"type": "response.output_item.added", "output_index": 1, "item": message}),
+		event(map[string]any{"type": "response.output_text.delta", "output_index": 1, "item_id": "msg_01", "content_index": 0, "delta": "Item 37 is a green crate."}),
+		event(map[string]any{"type": "response.output_item.done", "output_index": 1, "item": message}),
+		event(map[string]any{"type": "response.completed", "response": map[string]any{
+			"id": "resp_compacted", "status": "completed", "output": []any{},
+			"usage": map[string]any{"input_tokens": 210, "output_tokens": 12, "total_tokens": 222},
+		}}),
+	}
+}
+
+func TestResponsesStream_CompactionBecomesReasoning(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		item, id string
+	}{
+		"with every field": {compactionItem, "cmp_01"},
+		"without an id":    {compactionItemNoID, "compaction-0"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sms := newStreamingMockServer()
+			defer sms.close()
+			sms.chunks = compactionStream(tt.item)
+
+			stream, err := newResponsesProvider(t, sms.server.URL).Stream(context.Background(), fantasy.Call{
+				Prompt:          testPrompt,
+				ProviderOptions: compactionOptions(nil),
+			})
+			require.NoError(t, err)
+			var reasoning []fantasy.StreamPart
+			var text strings.Builder
+			var finish fantasy.FinishReason
+			stream(func(part fantasy.StreamPart) bool {
+				switch part.Type {
+				case fantasy.StreamPartTypeReasoningStart, fantasy.StreamPartTypeReasoningDelta, fantasy.StreamPartTypeReasoningEnd:
+					reasoning = append(reasoning, part)
+				case fantasy.StreamPartTypeTextDelta:
+					text.WriteString(part.Delta)
+				case fantasy.StreamPartTypeFinish:
+					finish = part.FinishReason
+				case fantasy.StreamPartTypeError:
+					t.Errorf("stream error: %v", part.Error)
+				}
+				return true
+			})
+			require.Len(t, reasoning, 2, "a start and an end, and no delta")
+			require.Equal(t, fantasy.StreamPartTypeReasoningStart, reasoning[0].Type)
+			require.Equal(t, fantasy.StreamPartTypeReasoningEnd, reasoning[1].Type)
+			require.Equal(t, tt.id, reasoning[0].ID)
+			require.Equal(t, tt.id, reasoning[1].ID)
+			compaction := GetCompactionMetadata(fantasy.ProviderOptions(reasoning[1].ProviderMetadata))
+			require.NotNil(t, compaction, "the end carries the item")
+			require.JSONEq(t, tt.item, string(compaction.Item), "the item as it was when done")
+			require.Equal(t, "Item 37 is a green crate.", text.String())
+			require.Equal(t, fantasy.FinishReasonStop, finish)
+		})
+	}
+}
+
+func TestResponsesStream_CompactionStopsWhenTheCallerStops(t *testing.T) {
+	t.Parallel()
+
+	for _, stopAt := range []fantasy.StreamPartType{fantasy.StreamPartTypeReasoningStart, fantasy.StreamPartTypeReasoningEnd} {
+		t.Run(string(stopAt), func(t *testing.T) {
+			t.Parallel()
+			sms := newStreamingMockServer()
+			defer sms.close()
+			sms.chunks = compactionStream(compactionItem)
+
+			stream, err := newResponsesProvider(t, sms.server.URL).Stream(context.Background(), fantasy.Call{Prompt: testPrompt})
+			require.NoError(t, err)
+			var after []fantasy.StreamPartType
+			stopped := false
+			stream(func(part fantasy.StreamPart) bool {
+				if stopped {
+					after = append(after, part.Type)
+				}
+				if part.Type == stopAt {
+					stopped = true
+					return false
+				}
+				return true
+			})
+			require.True(t, stopped)
+			require.Empty(t, after, "nothing comes after the caller stops")
+		})
+	}
+}
+
+// compactedPrompt is a conversation whose assistant turn starts with a
+// compaction item, as the agent builds it from a reply's content.
+func compactedPrompt(assistant ...fantasy.MessagePart) fantasy.Prompt {
+	return fantasy.Prompt{
+		fantasy.NewUserMessage("Here is an inventory of 2,600 crates."),
+		{Role: fantasy.MessageRoleAssistant, Content: assistant},
+		fantasy.NewUserMessage("And item 12?"),
+	}
+}
+
+func compactionPart(item string) fantasy.ReasoningPart {
+	return fantasy.ReasoningPart{ProviderOptions: fantasy.ProviderOptions{
+		Name: &ResponsesCompactionMetadata{Item: json.RawMessage(item)},
+	}}
+}
+
+// inputItems are the request's input items, each as JSON.
+func inputItems(t *testing.T, body map[string]any) []string {
+	t.Helper()
+	input, ok := body["input"].([]any)
+	require.True(t, ok, "input is %v", body["input"])
+	var items []string
+	for _, item := range input {
+		data, err := json.Marshal(item)
+		require.NoError(t, err)
+		items = append(items, string(data))
+	}
+	return items
+}
+
+func TestResponsesGenerate_SendsCompactionBack(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		assistant []fantasy.MessagePart
+		// at is where the item lands among the input items.
+		at, count int
+	}{
+		"before the answer": {[]fantasy.MessagePart{compactionPart(compactionItem), fantasy.TextPart{Text: "Item 37 is a green crate."}}, 1, 4},
+		"on its own":        {[]fantasy.MessagePart{compactionPart(compactionItem)}, 1, 3},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, bodies := newCapturingResponsesServer(compactionReply(compactionItem))
+			defer server.Close()
+
+			response, err := newResponsesProvider(t, server.URL).Generate(context.Background(), fantasy.Call{Prompt: compactedPrompt(tt.assistant...)})
+			require.NoError(t, err)
+			for _, w := range response.Warnings {
+				require.NotContains(t, w.Message, "empty assistant message", "a turn holding only a compaction item is not empty")
+			}
+			items := inputItems(t, awaitBody(t, bodies))
+			require.Len(t, items, tt.count)
+			require.JSONEq(t, compactionItem, items[tt.at], "the item goes back exactly as it came")
+		})
+	}
+}
+
+func TestResponsesGenerate_OtherReasoningStillSkipped(t *testing.T) {
+	t.Parallel()
+
+	server, bodies := newCapturingResponsesServer(compactionReply(compactionItem))
+	defer server.Close()
+
+	encrypted := "opaque-reasoning"
+	reasoning := fantasy.ReasoningPart{Text: "thinking", ProviderOptions: fantasy.ProviderOptions{
+		Name: &ResponsesReasoningMetadata{ItemID: "rs_01", EncryptedContent: &encrypted},
+	}}
+	_, err := newResponsesProvider(t, server.URL).Generate(context.Background(), fantasy.Call{
+		Prompt: compactedPrompt(reasoning, fantasy.TextPart{Text: "Item 37 is a green crate."}),
+	})
+	require.NoError(t, err)
+	for _, item := range inputItems(t, awaitBody(t, bodies)) {
+		require.NotContains(t, item, `"type":"compaction"`)
+		require.NotContains(t, item, "opaque-reasoning", "reasoning other than compaction is not replayed")
+	}
+}
+
+// TestResponses_CompactionRoundTrip takes a compacting reply through what
+// a caller does with it: the agent's step into the next prompt, and the
+// prompt stored as JSON in between, as crush stores a session. The next
+// request must carry the item exactly as the reply had it.
+func TestResponses_CompactionRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	server, bodies := newCapturingResponsesServer(compactionReply(compactionItem))
+	defer server.Close()
+	model := newResponsesProvider(t, server.URL)
+
+	response, err := model.Generate(context.Background(), fantasy.Call{Prompt: testPrompt, ProviderOptions: compactionOptions(nil)})
+	require.NoError(t, err)
+	awaitBody(t, bodies)
+
+	// The agent's step: each piece of content becomes a part of the
+	// assistant message, its metadata becoming the part's options.
+	var assistant []fantasy.MessagePart
+	for _, c := range response.Content {
+		switch v := c.(type) {
+		case fantasy.ReasoningContent:
+			assistant = append(assistant, fantasy.ReasoningPart{Text: v.Text, ProviderOptions: fantasy.ProviderOptions(v.ProviderMetadata)})
+		case fantasy.TextContent:
+			assistant = append(assistant, fantasy.TextPart{Text: v.Text, ProviderOptions: fantasy.ProviderOptions(v.ProviderMetadata)})
+		}
+	}
+	data, err := json.Marshal(fantasy.Message{Role: fantasy.MessageRoleAssistant, Content: assistant})
+	require.NoError(t, err)
+	var stored fantasy.Message
+	require.NoError(t, json.Unmarshal(data, &stored))
+
+	_, err = model.Generate(context.Background(), fantasy.Call{
+		Prompt:          fantasy.Prompt{testPrompt[0], stored, fantasy.NewUserMessage("And item 12?")},
+		ProviderOptions: compactionOptions(nil),
+	})
+	require.NoError(t, err)
+	items := inputItems(t, awaitBody(t, bodies))
+	require.Len(t, items, 4)
+	require.JSONEq(t, compactionItem, items[1])
+}
+
+func TestResponsesCompactionMetadata_RoundTrip(t *testing.T) {
+	t.Parallel()
+
+	in := fantasy.ProviderMetadata{Name: &ResponsesCompactionMetadata{Item: json.RawMessage(compactionItem)}}
+	data, err := json.Marshal(in)
+	require.NoError(t, err)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &raw))
+	back, err := fantasy.UnmarshalProviderMetadata(raw)
+	require.NoError(t, err)
+	got, ok := back[Name].(*ResponsesCompactionMetadata)
+	require.True(t, ok)
+	require.JSONEq(t, compactionItem, string(got.Item))
+
+	_, err = fantasy.UnmarshalProviderMetadata(map[string]json.RawMessage{
+		Name: json.RawMessage(`{"type":"` + TypeResponsesCompactionMetadata + `","data":"not an object"}`),
+	})
+	require.Error(t, err)
+}
+
+func TestGetCompactionMetadata_OnlyACompaction(t *testing.T) {
+	t.Parallel()
+
+	require.Nil(t, GetCompactionMetadata(nil))
+	require.Nil(t, GetCompactionMetadata(fantasy.ProviderOptions{Name: &ResponsesReasoningMetadata{ItemID: "rs_01"}}))
+	require.NotNil(t, GetCompactionMetadata(fantasy.ProviderOptions{Name: &ResponsesCompactionMetadata{}}))
+}

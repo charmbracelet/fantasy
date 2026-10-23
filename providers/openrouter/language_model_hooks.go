@@ -67,12 +67,20 @@ func languagePrepareModelCall(_ fantasy.LanguageModel, params *openaisdk.ChatCom
 		params.ParallelToolCalls = param.NewOpt(*providerOptions.ParallelToolCalls)
 	}
 
+	// plugins are OpenRouter's request plugins. Every plugin an option
+	// turns on joins this one list, so none replaces another.
+	var plugins []any
+	// ContextCompression: on, a prompt longer than the model's context is
+	// cut from the middle; off overrides OpenRouter's default.
 	if providerOptions.ContextCompression != nil {
 		plugin := map[string]any{"id": "context-compression"}
 		if !*providerOptions.ContextCompression {
 			plugin["enabled"] = false
 		}
-		extraFields["plugins"] = []any{plugin}
+		plugins = append(plugins, plugin)
+	}
+	if len(plugins) > 0 {
+		extraFields["plugins"] = plugins
 	}
 
 	maps.Copy(extraFields, providerOptions.ExtraBody)

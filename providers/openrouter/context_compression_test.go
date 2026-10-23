@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newBodyServer answers like chat completions and hands back each request
+// newBodyServer answers like chat completions. It hands back each request
 // body it saw.
 func newBodyServer() (*httptest.Server, <-chan map[string]any) {
 	bodies := make(chan map[string]any, 4)

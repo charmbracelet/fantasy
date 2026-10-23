@@ -19,12 +19,13 @@ import (
 )
 
 // Bedrock and Vertex reach Claude through this provider. On the way out,
-// the SDK's middleware for each cloud rewrites the request: a new path, the
-// model taken out of the body, and on Bedrock the beta flags moved from the
-// header into the body. These tests send context management through each
-// cloud to a fake server and check that it arrives whole, and that replies
-// come back the same way they do from the Messages API. They can't show
-// that AWS or Google accept the request. Only a live call can.
+// the SDK's middleware for each cloud rewrites the request. It sets a new
+// path and takes the model out of the body. On Bedrock it also moves the
+// beta flags from the header into the body. These tests send context
+// management through each cloud to a fake server. They check that the
+// context management arrives whole. They check that replies come back the
+// same way they do from the Messages API. They can't show that AWS or
+// Google accept the request. Only a live call can.
 
 const (
 	bedrockTestModel  = "anthropic.claude-sonnet-4-5-20250929-v1:0"
@@ -47,12 +48,12 @@ type cloud struct {
 	model func(t *testing.T, server *httptest.Server) fantasy.LanguageModel
 	// path is where a messages request lands, streamed or not.
 	path func(stream bool) string
-	// version is the anthropic_version this cloud's middleware puts in
-	// the body. The cloud requires it.
+	// version is the anthropic_version this cloud's middleware puts in the
+	// body. The cloud requires it.
 	version string
-	// betas are the beta flags a request carried, wherever this cloud
-	// puts them. It fails when a flag is in the place this cloud doesn't
-	// use.
+	// betas are the beta flags a request carried, from wherever this cloud
+	// puts them. The check fails when a flag is in a place this cloud
+	// doesn't use.
 	betas func(call cloudRequest) ([]string, error)
 	// stream writes payloads to w as this cloud streams a reply.
 	stream func(w http.ResponseWriter, payloads []map[string]any) error
@@ -62,7 +63,8 @@ var clouds = map[string]cloud{
 	"bedrock": {
 		model: func(t *testing.T, server *httptest.Server) fantasy.LanguageModel {
 			t.Helper()
-			// An API key sends a bearer token, so no AWS credentials are needed.
+			// With an API key the SDK sends a bearer token, so AWS credentials
+			// aren't needed.
 			provider, err := New(WithBedrock(), WithAPIKey("test-api-key"), WithBaseURL(server.URL))
 			require.NoError(t, err)
 			model, err := provider.LanguageModel(context.Background(), bedrockTestModel)
@@ -96,10 +98,9 @@ var clouds = map[string]cloud{
 	"vertex": {
 		model: func(t *testing.T, server *httptest.Server) fantasy.LanguageModel {
 			t.Helper()
-			// Vertex sets Google's address itself and ignores a base URL, so
-			// the fake server is reached through the HTTP client instead.
-			// WithSkipAuth sends a dummy token, so no Google credentials are
-			// looked up.
+			// Vertex sets Google's address itself and ignores a base URL. So the fake
+			// server is reached through the HTTP client instead. WithSkipAuth sends a
+			// dummy token, so Google credentials aren't looked up.
 			target, err := url.Parse(server.URL)
 			require.NoError(t, err)
 			provider, err := New(
@@ -131,8 +132,8 @@ var clouds = map[string]cloud{
 	},
 }
 
-// toServer sends every request to host over plain HTTP, whatever address
-// it was made for.
+// toServer sends every request to host over plain HTTP. It ignores the
+// address the request was made for.
 type toServer struct{ host string }
 
 func (s toServer) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -143,8 +144,8 @@ func (s toServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// bedrockStream writes payloads as Bedrock streams them: AWS event stream
-// frames, each a chunk event whose bytes are one event's JSON.
+// bedrockStream sends payloads as Bedrock streams them. It uses AWS event
+// stream frames. Each frame is a chunk event. Its bytes are one event's JSON.
 func bedrockStream(w http.ResponseWriter, payloads []map[string]any) error {
 	w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
 	w.WriteHeader(http.StatusOK)
@@ -168,8 +169,8 @@ func bedrockStream(w http.ResponseWriter, payloads []map[string]any) error {
 	return nil
 }
 
-// vertexStream writes payloads as Vertex streams them: server-sent events,
-// the same as the Messages API.
+// vertexStream sends payloads as Vertex streams them. It uses server-sent
+// events. This is the same format as the Messages API.
 func vertexStream(w http.ResponseWriter, payloads []map[string]any) error {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
@@ -181,9 +182,9 @@ func vertexStream(w http.ResponseWriter, payloads []map[string]any) error {
 	return nil
 }
 
-// newCloudServer answers like c: with reply as JSON, or, when payloads
-// isn't empty, with payloads streamed. A nil reply is a plain text answer.
-// It hands back each request it saw.
+// newCloudServer answers like c. It answers with reply as JSON, or with
+// payloads streamed when payloads isn't empty. The nil reply is a plain
+// text answer. The server hands back each request it saw.
 func newCloudServer(c cloud, reply map[string]any, payloads []map[string]any) (*httptest.Server, <-chan cloudRequest) {
 	if reply == nil {
 		reply = mockAnthropicGenerateResponse()
@@ -218,13 +219,13 @@ func awaitCloud(t *testing.T, calls <-chan cloudRequest) cloudRequest {
 	}
 }
 
-// plainStream is a streamed reply with no content, for tests that only
-// look at the request.
+// plainStream is a streamed reply without content. Tests that only look
+// at the request use it.
 func plainStream() []map[string]any {
 	return replyEvents(messageDelta("end_turn", nil))
 }
 
-// send makes one request through model, streamed or not, and reads the
+// send makes one request through model, streamed or not. It reads the
 // whole reply.
 func send(t *testing.T, model fantasy.LanguageModel, stream bool, c fantasy.Call) {
 	t.Helper()
@@ -471,9 +472,9 @@ func countOf(betas []string, flag string) int {
 }
 
 // TestCloudBetas_FailWhenTheFlagsAreInTheWrongPlace hands each cloud's
-// beta check a request with its flags where that cloud doesn't take them,
-// and requires the check to fail, so the request tests can't pass on
-// flags in the wrong place.
+// beta check a request with its flags where that cloud doesn't take them.
+// The check must fail. So the request tests can't pass on flags in the
+// wrong place.
 func TestCloudBetas_FailWhenTheFlagsAreInTheWrongPlace(t *testing.T) {
 	t.Parallel()
 

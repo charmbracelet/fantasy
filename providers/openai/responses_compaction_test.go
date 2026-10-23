@@ -13,17 +13,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// compactionItem is a compaction output item with every field of the
-// SDK's ResponseCompactionItem. Live replies carry only type, id and
-// encrypted_content; created_by is the SDK's, kept here so sending the
-// item back is shown to pass on a field the provider doesn't know.
+// compactionItem is a compaction output item. It has all fields of the
+// SDK's ResponseCompactionItem. Live replies include only type, id and
+// encrypted_content. created_by is from the SDK. It's kept here so sending
+// the item back shows that a field the provider doesn't know is passed on.
 const compactionItem = `{"type":"compaction","id":"cmp_01","encrypted_content":"gAAAAB-opaque-1","created_by":"server"}`
 
 // compactionItemNoID is the item with the optional id left out.
 const compactionItemNoID = `{"type":"compaction","encrypted_content":"gAAAAB-opaque-2"}`
 
-// compactionReply is a whole reply: the compaction item, then the answer
-// the turn carried on to.
+// compactionReply is a whole reply. It holds the compaction item, then
+// the answer the turn went on to.
 func compactionReply(item string) map[string]any {
 	var compaction map[string]any
 	if err := json.Unmarshal([]byte(item), &compaction); err != nil {
@@ -45,8 +45,8 @@ func compactionReply(item string) map[string]any {
 	}
 }
 
-// newCapturingResponsesServer answers every request with reply and hands
-// back each request body it saw.
+// newCapturingResponsesServer answers every request with reply. It returns
+// a channel that sends each request body it sees.
 func newCapturingResponsesServer(reply map[string]any) (*httptest.Server, <-chan map[string]any) {
 	bodies := make(chan map[string]any, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +114,7 @@ func TestParseResponsesOptions_ContextManagement(t *testing.T) {
 	t.Parallel()
 
 	// crush hands provider options over as a map decoded from its JSON
-	// config, so numbers arrive as float64.
+	// config. Numbers in that map arrive as float64.
 	var config map[string]any
 	require.NoError(t, json.Unmarshal([]byte(`{"context_management":[{"type":"compaction","compact_threshold":150000}]}`), &config))
 	options, err := ParseResponsesOptions(config)
@@ -152,9 +152,9 @@ func TestResponsesGenerate_CompactionBecomesReasoning(t *testing.T) {
 }
 
 // compactionStream is a streamed reply that compacts first. As in live
-// streams, the item comes with encrypted content when added that isn't
-// yet its last, and whole when done; the compacting event, which live
-// streams of short compactions leave out, comes between.
+// streams, the item is added with encrypted content that isn't final.
+// The item is whole when done. The compacting event comes between. Live
+// streams of short compactions leave that event out.
 func compactionStream(item string) []string {
 	var whole map[string]any
 	if err := json.Unmarshal([]byte(item), &whole); err != nil {
@@ -269,7 +269,8 @@ func TestResponsesStream_CompactionStopsWhenTheCallerStops(t *testing.T) {
 }
 
 // compactedPrompt is a conversation whose assistant turn starts with a
-// compaction item, as the agent builds it from a reply's content.
+// compaction item. It has the shape the agent builds from a reply's
+// content.
 func compactedPrompt(assistant ...fantasy.MessagePart) fantasy.Prompt {
 	return fantasy.Prompt{
 		fantasy.NewUserMessage("Here is an inventory of 2,600 crates."),
@@ -299,9 +300,9 @@ func inputItems(t *testing.T, body map[string]any) []string {
 }
 
 // TestResponsesGenerate_CompactionOnBothSidesOfTheAnswer uses the shape
-// live replies had: at a low threshold the server compacts before the
-// answer and again after it. Both items are kept, and both go back, in
-// order, around the answer.
+// live replies had. At a low threshold the server compacts before the
+// answer. The server compacts again after the answer. Both items are kept.
+// They go back in order around the answer.
 func TestResponsesGenerate_CompactionOnBothSidesOfTheAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -394,9 +395,9 @@ func TestResponsesGenerate_OtherReasoningStillSkipped(t *testing.T) {
 }
 
 // TestResponses_CompactionRoundTrip takes a compacting reply through what
-// a caller does with it: the agent's step into the next prompt, and the
-// prompt stored as JSON in between, as crush stores a session. The next
-// request must carry the item exactly as the reply had it.
+// a caller does with it. The agent's step makes the next prompt. The
+// prompt is stored as JSON in between, as crush stores a session. The
+// next request must carry the item exactly as the reply had it.
 func TestResponses_CompactionRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -408,8 +409,8 @@ func TestResponses_CompactionRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	awaitBody(t, bodies)
 
-	// The agent's step: each piece of content becomes a part of the
-	// assistant message, its metadata becoming the part's options.
+	// In the agent's step, each piece of content becomes a part of the
+	// assistant message. Its metadata becomes the part's options.
 	var assistant []fantasy.MessagePart
 	for _, c := range response.Content {
 		switch v := c.(type) {
@@ -463,12 +464,12 @@ func TestGetCompactionMetadata_OnlyACompaction(t *testing.T) {
 }
 
 // TestResponsesPrompt_WhichTurnsAreEmpty pins the check that drops an
-// assistant turn with nothing to send, which compaction items now pass:
-// a turn of only a compaction item is kept, and so is a stored turn of
-// only a provider-executed tool call, sent as an item reference. Without
-// store that call can't be referenced, so its turn is empty and dropped.
-// The stored case is the one that fails if the item-reference test is
-// broken; the other two pin the edges.
+// assistant turn with nothing to send. The turn of only a compaction item
+// is kept. So is a stored turn of only a provider-executed tool call,
+// which is sent as an item reference. Without store that call can't be
+// referenced, so its turn is empty and dropped. The stored case is the
+// one that fails if the item-reference test is broken. The other two pin
+// the edges.
 func TestResponsesPrompt_WhichTurnsAreEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -507,8 +508,8 @@ func TestResponsesPrompt_WhichTurnsAreEmpty(t *testing.T) {
 	}
 }
 
-// onDemandItem is the item a compaction trigger got back live: a summary,
-// a third the size of a threshold item.
+// onDemandItem is the item a compaction trigger got back live. The item
+// is a summary, a third the size of a threshold item.
 const onDemandItem = `{"type":"compaction","id":"cmp_od","encrypted_content":"gAAAAB-summary"}`
 
 func onDemandReply() map[string]any {
@@ -596,7 +597,7 @@ func TestResponsesGenerate_NoTriggerWithoutCompact(t *testing.T) {
 }
 
 // The API refuses a compaction trigger beside max_output_tokens under
-// 20,000, so a smaller one is left out, with a warning.
+// 20,000. Smaller limits are left out, with a warning.
 func TestResponsesGenerate_CompactionLeavesOutASmallMaxOutput(t *testing.T) {
 	t.Parallel()
 
@@ -645,8 +646,9 @@ func TestResponsesGenerate_CompactionLeavesOutASmallMaxOutput(t *testing.T) {
 	}
 }
 
-// The API fails a compaction request whose tool choice is required or a
-// named tool, so those are dropped, with a warning. The tools still go.
+// The API fails a compaction request whose tool choice is required or
+// names a tool. Those tool choices are dropped, with a warning. The tools
+// are still sent.
 func TestResponsesGenerate_CompactionDropsAForcedToolChoice(t *testing.T) {
 	t.Parallel()
 

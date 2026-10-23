@@ -13,10 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Azure OpenAI runs the OpenAI provider's Responses model unchanged, so
-// compaction goes through it the same way. These tests check the parts
-// Azure changes: its own provider and its address. Its options keep the
-// OpenAI provider's name.
+// Azure OpenAI runs the OpenAI provider's Responses model unchanged. So
+// compaction goes through that model the same way. These tests check the
+// two parts Azure changes, its own provider and its address. Its options
+// keep the OpenAI provider's name.
 
 const azureCompactionItem = `{"type":"compaction","id":"cmp_az","encrypted_content":"gAAAAB-azure-1"}`
 

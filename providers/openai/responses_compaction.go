@@ -111,8 +111,8 @@ func compactionContent(raw string) fantasy.ReasoningContent {
 }
 
 // compactionStreamID names a streamed compaction item's reasoning parts.
-// The API may leave the item's id out. Then the output index replaces the
-// id.
+// The API may leave the item's id out. Then the output index names the
+// reasoning parts instead.
 func compactionStreamID(itemID string, outputIndex int64) string {
 	if itemID != "" {
 		return itemID

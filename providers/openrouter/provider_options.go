@@ -153,6 +153,11 @@ type ProviderOptions struct {
 	User *string `json:"user,omitempty"`
 	// Provider routing preferences to control request routing behavior
 	Provider *Provider `json:"provider,omitempty"`
+	// ContextCompression turns OpenRouter's context-compression plugin on
+	// or off. On, a prompt longer than the model's context is cut from the
+	// middle instead of refused. Left nil, OpenRouter's default holds: on
+	// for endpoints with 8,192 tokens of context or less, off above that.
+	ContextCompression *bool `json:"context_compression,omitempty"`
 	// TODO: add the web search plugin config
 }
 

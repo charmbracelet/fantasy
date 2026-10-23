@@ -67,6 +67,14 @@ func languagePrepareModelCall(_ fantasy.LanguageModel, params *openaisdk.ChatCom
 		params.ParallelToolCalls = param.NewOpt(*providerOptions.ParallelToolCalls)
 	}
 
+	if providerOptions.ContextCompression != nil {
+		plugin := map[string]any{"id": "context-compression"}
+		if !*providerOptions.ContextCompression {
+			plugin["enabled"] = false
+		}
+		extraFields["plugins"] = []any{plugin}
+	}
+
 	maps.Copy(extraFields, providerOptions.ExtraBody)
 	params.SetExtraFields(extraFields)
 	return nil, nil

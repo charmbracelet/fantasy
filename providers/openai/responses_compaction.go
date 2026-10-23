@@ -88,7 +88,10 @@ func GetCompactionMetadata(providerOptions fantasy.ProviderOptions) *ResponsesCo
 // contextManagementParams is the request's context_management. It has
 // one entry for each entry the caller set.
 func contextManagementParams(entries []ResponsesContextManagement) []responses.ResponseNewParamsContextManagement {
-	var out []responses.ResponseNewParamsContextManagement
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]responses.ResponseNewParamsContextManagement, 0, len(entries))
 	for _, e := range entries {
 		entry := responses.ResponseNewParamsContextManagement{Type: string(e.Type)}
 		if e.CompactThreshold != nil {

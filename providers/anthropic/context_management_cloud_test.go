@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -50,8 +51,9 @@ type cloud struct {
 	// the body. The cloud requires it.
 	version string
 	// betas are the beta flags a request carried, wherever this cloud
-	// puts them.
-	betas func(t *testing.T, call cloudRequest) []string
+	// puts them. It fails when a flag is in the place this cloud doesn't
+	// use.
+	betas func(call cloudRequest) ([]string, error)
 	// stream writes payloads to w as this cloud streams a reply.
 	stream func(w http.ResponseWriter, payloads []map[string]any) error
 }
@@ -73,17 +75,20 @@ var clouds = map[string]cloud{
 			}
 			return "/model/" + bedrockTestModel + "/invoke"
 		},
-		betas: func(t *testing.T, call cloudRequest) []string {
-			t.Helper()
-			require.Empty(t, call.header.Values("Anthropic-Beta"), "Bedrock takes beta flags in the body, so the header must be empty")
+		betas: func(call cloudRequest) ([]string, error) {
+			if h := call.header.Values("Anthropic-Beta"); len(h) > 0 {
+				return nil, fmt.Errorf("beta flags go in the body on Bedrock, so the header must be empty; it has %v", h)
+			}
 			var betas []string
 			list, _ := call.body["anthropic_beta"].([]any)
 			for _, b := range list {
 				s, ok := b.(string)
-				require.True(t, ok, "anthropic_beta holds %v", b)
+				if !ok {
+					return nil, fmt.Errorf("anthropic_beta holds %v, not a flag", b)
+				}
 				betas = append(betas, s)
 			}
-			return betas
+			return betas, nil
 		},
 		version: "bedrock-2023-05-31",
 		stream:  bedrockStream,
@@ -115,10 +120,11 @@ var clouds = map[string]cloud{
 			return "/v1/projects/" + vertexTestProject + "/locations/" + vertexTestRegion +
 				"/publishers/anthropic/models/" + vertexTestModel + ":" + method
 		},
-		betas: func(t *testing.T, call cloudRequest) []string {
-			t.Helper()
-			require.NotContains(t, call.body, "anthropic_beta", "Vertex takes beta flags in a header, so the body must have none")
-			return call.header.Values("Anthropic-Beta")
+		betas: func(call cloudRequest) ([]string, error) {
+			if b, ok := call.body["anthropic_beta"]; ok {
+				return nil, fmt.Errorf("beta flags go in a header on Vertex, so the body must have none; it has %v", b)
+			}
+			return call.header.Values("Anthropic-Beta"), nil
 		},
 		version: "vertex-2023-10-16",
 		stream:  vertexStream,
@@ -262,7 +268,9 @@ func TestClouds_SendContextManagement(t *testing.T) {
 				require.NotContains(t, sent.body, "model", "the model goes in the path")
 				require.Equal(t, c.version, sent.body["anthropic_version"])
 				require.Equal(t, bothEditsWire(), sent.body["context_management"])
-				require.Contains(t, c.betas(t, sent), wantContextManagementBeta)
+				betas, err := c.betas(sent)
+				require.NoError(t, err)
+				require.Contains(t, betas, wantContextManagementBeta)
 				require.Contains(t, sent.query, "beta=true")
 			})
 		}
@@ -320,7 +328,8 @@ func TestClouds_SendCompaction(t *testing.T) {
 				send(t, c.model(t, server), false, tt.call)
 				sent := awaitCloud(t, calls)
 				require.Equal(t, c.path(false), sent.path)
-				betas := c.betas(t, sent)
+				betas, err := c.betas(sent)
+				require.NoError(t, err)
 				require.Contains(t, betas, tt.beta)
 				require.Equal(t, 1, countOf(betas, tt.beta), "the beta is sent once")
 				require.Contains(t, sent.query, "beta=true")
@@ -459,4 +468,36 @@ func countOf(betas []string, flag string) int {
 		}
 	}
 	return n
+}
+
+// TestCloudBetas_FailWhenTheFlagsAreInTheWrongPlace hands each cloud's
+// beta check a request with its flags where that cloud doesn't take them,
+// and requires the check to fail, so the request tests can't pass on
+// flags in the wrong place.
+func TestCloudBetas_FailWhenTheFlagsAreInTheWrongPlace(t *testing.T) {
+	t.Parallel()
+
+	inHeader := cloudRequest{header: http.Header{"Anthropic-Beta": {wantContextManagementBeta}}, body: map[string]any{}}
+	inBody := cloudRequest{header: http.Header{}, body: map[string]any{"anthropic_beta": []any{wantContextManagementBeta}}}
+	notAFlag := cloudRequest{header: http.Header{}, body: map[string]any{"anthropic_beta": []any{float64(1)}}}
+	tests := []struct {
+		cloud string
+		call  cloudRequest
+		ok    bool
+	}{
+		{"bedrock", inBody, true},
+		{"bedrock", inHeader, false},
+		{"bedrock", notAFlag, false},
+		{"vertex", inHeader, true},
+		{"vertex", inBody, false},
+	}
+	for _, tt := range tests {
+		betas, err := clouds[tt.cloud].betas(tt.call)
+		if tt.ok {
+			require.NoError(t, err, tt.cloud)
+			require.Equal(t, []string{wantContextManagementBeta}, betas, tt.cloud)
+			continue
+		}
+		require.Error(t, err, "%s with %v and %v", tt.cloud, tt.call.header, tt.call.body)
+	}
 }

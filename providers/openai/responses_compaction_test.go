@@ -113,8 +113,8 @@ func TestResponsesGenerate_SendsContextManagement(t *testing.T) {
 func TestParseResponsesOptions_ContextManagement(t *testing.T) {
 	t.Parallel()
 
-	// crush hands provider options over as a map decoded from its JSON
-	// config. Numbers in that map arrive as float64.
+	// Provider options kept in a JSON config come over as a map decoded
+	// from it. Numbers in that map arrive as float64.
 	var config map[string]any
 	require.NoError(t, json.Unmarshal([]byte(`{"context_management":[{"type":"compaction","compact_threshold":150000}]}`), &config))
 	options, err := ParseResponsesOptions(config)
@@ -396,7 +396,7 @@ func TestResponsesGenerate_OtherReasoningStillSkipped(t *testing.T) {
 
 // TestResponses_CompactionRoundTrip takes a compacting reply through what
 // a caller does with it. The agent's step makes the next prompt. The
-// prompt is stored as JSON in between, as crush stores a session. The
+// prompt is stored as JSON in between, as a caller stores a session. The
 // next request must carry the item exactly as the reply had it.
 func TestResponses_CompactionRoundTrip(t *testing.T) {
 	t.Parallel()

@@ -978,7 +978,9 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 
 		// Start step stream
 		if opts.OnStepStart != nil {
-			_ = opts.OnStepStart(stepNumber)
+			if err := opts.OnStepStart(stepNumber); err != nil {
+				return nil, err
+			}
 		}
 		// Create streaming call
 		streamCall := Call{

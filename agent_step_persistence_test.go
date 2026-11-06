@@ -39,39 +39,11 @@ func TestStreamPropagatesStepPersistenceErrors(t *testing.T) {
 }
 
 func TestStepPersistenceAssertionRejectsIgnoredErrors(t *testing.T) {
-	path, err := filepath.Abs("agent.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	guard := "if err := opts.OnStepFinish(result.StepResult); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}"
-	if strings.Count(string(raw), guard) != 1 {
-		t.Fatal("step guard no longer matches")
-	}
-	broken := strings.Replace(string(raw), guard, "_ = opts.OnStepFinish(result.StepResult)", 1)
-	dir := t.TempDir()
-	source := filepath.Join(dir, "agent.go")
-	if err := os.WriteFile(source, []byte(broken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{path: source}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest := filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(manifest, overlay, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1",
-		"-overlay="+manifest, "-run=^TestStreamPropagatesStepPersistenceErrors$", ".")
-	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "step persistence failure concealed") ||
-		!strings.Contains(string(out), "--- FAIL: TestStreamPropagatesStepPersistenceErrors") {
-		t.Fatalf("persistence assertion did not catch ignored callback errors: %v\n%s", err, out)
-	}
+	rejectsAgentMutation(t, "agent.go", guard,
+		"_ = opts.OnStepFinish(result.StepResult)",
+		"TestStreamPropagatesStepPersistenceErrors",
+		"step persistence failure concealed")
 }
 
 func TestStreamRefusesUnsavedStepStart(t *testing.T) {
@@ -99,7 +71,15 @@ func TestStreamRefusesUnsavedStepStart(t *testing.T) {
 }
 
 func TestStepStartAssertionRejectsIgnoredErrors(t *testing.T) {
-	path, err := filepath.Abs("agent.go")
+	guard := "if err := opts.OnStepStart(stepNumber); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}"
+	rejectsAgentMutation(t, "agent.go", guard,
+		"_ = opts.OnStepStart(stepNumber)",
+		"TestStreamRefusesUnsavedStepStart", "unsaved step started")
+}
+
+func rejectsAgentMutation(t *testing.T, file, from, to, test, marker string) {
+	t.Helper()
+	path, err := filepath.Abs(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,13 +87,12 @@ func TestStepStartAssertionRejectsIgnoredErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guard := "if err := opts.OnStepStart(stepNumber); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}"
-	if strings.Count(string(raw), guard) != 1 {
-		t.Fatal("step start guard no longer matches")
+	if strings.Count(string(raw), from) != 1 {
+		t.Fatal("mutation anchor changed")
 	}
-	broken := strings.Replace(string(raw), guard, "_ = opts.OnStepStart(stepNumber)", 1)
 	dir := t.TempDir()
-	source := filepath.Join(dir, "agent.go")
+	source := filepath.Join(dir, file)
+	broken := strings.Replace(string(raw), from, to, 1)
 	if err := os.WriteFile(source, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +105,10 @@ func TestStepStartAssertionRejectsIgnoredErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1",
-		"-overlay="+manifest, "-run=^TestStreamRefusesUnsavedStepStart$", ".")
+		"-overlay="+manifest, "-run=^"+test+"$", ".")
 	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "unsaved step started") ||
-		!strings.Contains(string(out), "--- FAIL: TestStreamRefusesUnsavedStepStart") {
-		t.Fatalf("step start assertion did not catch ignored errors: %v\n%s", err, out)
+	if err == nil || !strings.Contains(string(out), marker) ||
+		!strings.Contains(string(out), "--- FAIL: "+test) {
+		t.Fatalf("behavioral assertion did not catch mutation: %v\n%s", err, out)
 	}
 }

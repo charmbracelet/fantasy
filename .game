@@ -1,4 +1,4 @@
 name fantasy
 run check-core . :: go test -count=1 -coverprofile=bin/core.out .
-run format-step . :: go run mvdan.cc/gofumpt@v0.12.0 -w agent.go agent_step_persistence_test.go
+run format-step . :: go run mvdan.cc/gofumpt@v0.12.0 -w agent.go agent_step_persistence_test.go tool.go tool_definition_test.go
 run check-step-start . :: go test -count=1 -run ^TestStreamRefusesUnsavedStepStart$ .

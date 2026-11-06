@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	"charm.land/fantasy/jsonrepair"
-	"charm.land/fantasy/schema"
 	"github.com/charmbracelet/x/exp/slice"
 )
 
@@ -1104,19 +1103,7 @@ func (a *agent) prepareTools(tools []AgentTool, providerDefinedTools []ProviderD
 		if len(activeTools) > 0 && !slices.Contains(activeTools, tool.Info().Name) {
 			continue
 		}
-		info := tool.Info()
-		inputSchema := map[string]any{
-			"type":       "object",
-			"properties": info.Parameters,
-			"required":   info.Required,
-		}
-		schema.Normalize(inputSchema)
-		preparedTools = append(preparedTools, FunctionTool{
-			Name:            info.Name,
-			Description:     info.Description,
-			InputSchema:     inputSchema,
-			ProviderOptions: tool.ProviderOptions(),
-		})
+		preparedTools = append(preparedTools, ToolDefinition(tool))
 	}
 	for _, tool := range providerDefinedTools {
 		// If activeTools has items, only include tools in the list. If

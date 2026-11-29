@@ -18,6 +18,7 @@ type mockTool struct {
 	description     string
 	parameters      map[string]any
 	required        []string
+	inputSchema     map[string]any
 	executeFunc     func(ctx context.Context, call ToolCall) (ToolResponse, error)
 }
 
@@ -35,6 +36,7 @@ func (m *mockTool) Info() ToolInfo {
 		Description: m.description,
 		Parameters:  m.parameters,
 		Required:    m.required,
+		InputSchema: m.inputSchema,
 	}
 }
 
@@ -89,6 +91,41 @@ func (m *mockLanguageModel) GenerateObject(ctx context.Context, call ObjectCall)
 
 func (m *mockLanguageModel) StreamObject(ctx context.Context, call ObjectCall) (ObjectStreamResponse, error) {
 	return nil, fmt.Errorf("mock StreamObject not implemented")
+}
+
+func TestAgent_PrepareTools_PreservesFullInputSchema(t *testing.T) {
+	t.Parallel()
+
+	originalDef := map[string]any{"type": []any{"string", "null"}}
+	tool := &mockTool{
+		name: "ref-tool",
+		inputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"left": map[string]any{"$ref": "#/$defs/__schema0"},
+			},
+			"$defs": map[string]any{"__schema0": originalDef},
+		},
+	}
+
+	prepared := (&agent{}).prepareTools([]AgentTool{tool}, nil, nil, false)
+	require.Len(t, prepared, 1)
+	functionTool, ok := prepared[0].(FunctionTool)
+	require.True(t, ok)
+
+	properties, ok := functionTool.InputSchema["properties"].(map[string]any)
+	require.True(t, ok)
+	left, ok := properties["left"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "#/$defs/__schema0", left["$ref"])
+	require.Contains(t, functionTool.InputSchema, "$defs")
+
+	defs, ok := functionTool.InputSchema["$defs"].(map[string]any)
+	require.True(t, ok)
+	normalizedDef, ok := defs["__schema0"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, normalizedDef, "anyOf")
+	require.Equal(t, []any{"string", "null"}, originalDef["type"])
 }
 
 // Test result.content - comprehensive content types (matches TS test)

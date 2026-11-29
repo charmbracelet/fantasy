@@ -19,6 +19,8 @@ type ToolInfo struct {
 	Parameters  map[string]any `json:"parameters"`
 	Required    []string       `json:"required"`
 	Parallel    bool           `json:"parallel"` // Whether this tool can run in parallel with other tools
+	// InputSchema preserves complete schemas, including root keys such as $defs.
+	InputSchema map[string]any `json:"input_schema,omitempty"`
 }
 
 // ToolCall represents a tool invocation, matching the existing pattern.

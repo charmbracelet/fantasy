@@ -92,6 +92,41 @@ func TestDefaultToPrompt_ToolResultMedia(t *testing.T) {
 		}, parts)
 	})
 
+	t.Run("gif and webp are attached", func(t *testing.T) {
+		t.Parallel()
+
+		for _, mediaType := range []string{"image/gif", "image/webp"} {
+			messages, warnings := DefaultToPrompt(prompt(
+				media("call_1", mediaType, png, ""),
+			), "", "")
+
+			require.Empty(t, warnings)
+			parts, ok := messages[1]["content"].([]model.D)
+			require.True(t, ok)
+			require.Equal(t, "image_url", parts[0]["type"])
+			require.Equal(t, "data:"+mediaType+";base64,"+png, parts[0]["image_url"].(model.D)["url"])
+		}
+	})
+
+	for _, mediaType := range []string{"image/svg+xml", "image/bmp", "image/tiff", "image/avif"} {
+		t.Run(mediaType+" stays text and warns", func(t *testing.T) {
+			t.Parallel()
+
+			messages, warnings := DefaultToPrompt(prompt(
+				media("call_1", mediaType, png, ""),
+			), "", "")
+
+			require.Len(t, warnings, 1)
+			require.Contains(t, warnings[0].Message, mediaType)
+			require.Len(t, messages, 2)
+			require.Equal(t, "call_1", messages[1]["tool_call_id"])
+			text, ok := messages[1]["content"].(string)
+			require.True(t, ok)
+			require.NotEmpty(t, text)
+			require.Contains(t, text, mediaType)
+		})
+	}
+
 	for name, result := range map[string]fantasy.ToolResultPart{
 		"unsupported media type": media("call_1", "application/zip", png, ""),
 		"invalid base64":         media("call_1", "image/png", "%%%", ""),

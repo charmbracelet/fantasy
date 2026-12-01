@@ -346,8 +346,8 @@ func DefaultToPrompt(prompt fantasy.Prompt, _ string, _ string) ([]model.D, []fa
 //
 // Kronk keeps the tool role and tool_call_id, and turns OpenAI content parts
 // into the bytes the model sees. The media part comes first, matching
-// ImageMessage and AudioMessage. A text part is always present so a text-only
-// model still receives a non-empty tool result.
+// ImageMessage and AudioMessage. The text part carries the tool's own text
+// or a short description of the payload.
 func toolResultMediaContent(output fantasy.ToolResultOutputContentMedia) (any, *fantasy.CallWarning) {
 	part, warning := toolResultMediaPart(output)
 	if part == nil {
@@ -382,8 +382,13 @@ func toolResultMediaPart(output fantasy.ToolResultOutputContentMedia) (model.D, 
 	}
 
 	dataURL := "data:" + output.MediaType + ";base64," + output.Data
+	// decodeMediaData accepts only JPEG, PNG, GIF, and WEBP bytes. Any other
+	// image/* fails the whole request, so those stay text with a warning.
 	switch {
-	case strings.HasPrefix(output.MediaType, "image/"):
+	case output.MediaType == "image/jpeg",
+		output.MediaType == "image/png",
+		output.MediaType == "image/gif",
+		output.MediaType == "image/webp":
 		return model.D{
 			"type": "image_url",
 			"image_url": model.D{

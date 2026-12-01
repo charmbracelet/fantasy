@@ -134,6 +134,8 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 		}
 	}
 
+	compact := openaiOptions != nil && openaiOptions.Compact != nil && *openaiOptions.Compact
+
 	if openaiOptions != nil && openaiOptions.Store != nil {
 		params.Store = param.NewOpt(*openaiOptions.Store)
 	} else {
@@ -150,9 +152,16 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 		params.PreviousResponseID = param.NewOpt(*openaiOptions.PreviousResponseID)
 	}
 
+	if openaiOptions != nil {
+		params.ContextManagement = contextManagementParams(openaiOptions.ContextManagement)
+	}
+
 	storeEnabled := openaiOptions != nil && openaiOptions.Store != nil && *openaiOptions.Store
 	input, inputWarnings := toResponsesPrompt(call.Prompt, modelConfig.systemMessageMode, storeEnabled)
 	warnings = append(warnings, inputWarnings...)
+	if compact {
+		input = append(input, compactionTriggerItem())
+	}
 
 	var include []IncludeType
 
@@ -190,7 +199,15 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 		params.TopP = param.NewOpt(*call.TopP)
 	}
 	if call.MaxOutputTokens != nil {
-		params.MaxOutputTokens = param.NewOpt(*call.MaxOutputTokens)
+		if compact && *call.MaxOutputTokens < compactionTriggerMinOutput {
+			warnings = append(warnings, fantasy.CallWarning{
+				Type:    fantasy.CallWarningTypeUnsupportedSetting,
+				Setting: "MaxOutputTokens",
+				Details: fmt.Sprintf("below %d not supported with compaction, so left out; the API's own limit applies", compactionTriggerMinOutput),
+			})
+		} else {
+			params.MaxOutputTokens = param.NewOpt(*call.MaxOutputTokens)
+		}
 	}
 
 	if openaiOptions != nil {
@@ -296,6 +313,9 @@ func (o responsesLanguageModel) prepareParams(call fantasy.Call) (*responses.Res
 	if len(tools) > 0 {
 		params.Tools = tools
 		params.ToolChoice = toolChoice
+		if compact {
+			params.ToolChoice, warnings = compactionToolChoice(toolChoice, warnings)
+		}
 	}
 
 	return params, warnings, nil
@@ -513,7 +533,15 @@ func toResponsesPrompt(prompt fantasy.Prompt, systemMessageMode string, store bo
 					// recognised Responses API input type; skip.
 					continue
 				case fantasy.ContentTypeReasoning:
-					// Reasoning items are always skipped during replay.
+					// The compaction item goes back exactly as it came,
+					// with store on or off. The item holds the
+					// conversation it replaced. Unlike other reasoning,
+					// the item is meant to be sent back.
+					if compaction := GetCompactionMetadata(c.Options()); compaction != nil {
+						input = append(input, compactionInputItem(compaction.Item))
+						continue
+					}
+					// Other reasoning items are always skipped during replay.
 					// When store is enabled, the API already has them
 					// persisted server-side. When store is disabled, the
 					// item IDs are ephemeral and referencing them causes
@@ -642,7 +670,7 @@ func hasVisibleResponsesUserContent(content responses.ResponseInputMessageConten
 func hasVisibleResponsesAssistantContent(items []responses.ResponseInputItemUnionParam, startIdx int) bool {
 	// Check if we added any assistant content parts from this message
 	for i := startIdx; i < len(items); i++ {
-		if items[i].OfMessage != nil || items[i].OfFunctionCall != nil || items[i].OfItemReference != nil {
+		if items[i].OfMessage != nil || items[i].OfFunctionCall != nil || items[i].OfItemReference != nil || items[i].OfCompaction != nil {
 			return true
 		}
 	}
@@ -854,6 +882,8 @@ func (o responsesLanguageModel) Generate(ctx context.Context, call fantasy.Call)
 					Name: metadata,
 				},
 			})
+		case "compaction":
+			content = append(content, compactionContent(outputItem.RawJSON()))
 		}
 	}
 
@@ -1104,6 +1134,21 @@ func (o responsesLanguageModel) Stream(ctx context.Context, call fantasy.Call) (
 							return
 						}
 						delete(activeReasoning, done.Item.ID)
+					}
+
+				case "compaction":
+					// The item is whole only when it is done, so its
+					// reasoning parts start and end here.
+					id := compactionStreamID(done.Item.ID, done.OutputIndex)
+					if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeReasoningStart, ID: id}) {
+						return
+					}
+					if !yield(fantasy.StreamPart{
+						Type:             fantasy.StreamPartTypeReasoningEnd,
+						ID:               id,
+						ProviderMetadata: compactionContent(done.Item.RawJSON()).ProviderMetadata,
+					}) {
+						return
 					}
 				}
 

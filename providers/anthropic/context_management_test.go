@@ -493,12 +493,17 @@ func events(payloads ...map[string]any) []string {
 // replyStream is a streamed reply. The content events come after its
 // message_start. Its message_delta is end.
 func replyStream(end map[string]any, content ...map[string]any) []string {
+	return events(replyEvents(end, content...)...)
+}
+
+// replyEvents are the payloads of replyStream, before they become events.
+func replyEvents(end map[string]any, content ...map[string]any) []map[string]any {
 	start := map[string]any{"type": "message_start", "message": map[string]any{
 		"id": "msg_1", "type": "message", "role": "assistant", "content": []any{},
 		"model": "claude-sonnet-4-20250514", "usage": map[string]any{"input_tokens": 10, "output_tokens": 0},
 	}}
 	all := append([]map[string]any{start}, content...)
-	return events(append(all, end, map[string]any{"type": "message_stop"})...)
+	return append(all, end, map[string]any{"type": "message_stop"})
 }
 
 // messageDelta is a message_delta with stopReason. It carries

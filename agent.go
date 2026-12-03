@@ -1101,17 +1101,18 @@ func (a *agent) prepareTools(tools []AgentTool, providerDefinedTools []ProviderD
 			continue
 		}
 		info := tool.Info()
-		inputSchema := info.InputSchema
+		var inputSchema map[string]any
+		if p, ok := tool.(InputSchemaProvider); ok {
+			inputSchema = p.InputSchema()
+		}
 		if inputSchema == nil {
 			inputSchema = map[string]any{
 				"type":       "object",
 				"properties": info.Parameters,
 				"required":   info.Required,
 			}
-		} else {
-			inputSchema = cloneJSONSchema(inputSchema)
+			schema.Normalize(inputSchema)
 		}
-		schema.Normalize(inputSchema)
 		preparedTools = append(preparedTools, FunctionTool{
 			Name:            info.Name,
 			Description:     info.Description,
@@ -1128,27 +1129,6 @@ func (a *agent) prepareTools(tools []AgentTool, providerDefinedTools []ProviderD
 		preparedTools = append(preparedTools, tool)
 	}
 	return preparedTools
-}
-
-func cloneJSONSchema(node map[string]any) map[string]any {
-	cloned := maps.Clone(node)
-	for key, value := range cloned {
-		switch v := value.(type) {
-		case map[string]any:
-			cloned[key] = cloneJSONSchema(v)
-		case []any:
-			items := make([]any, len(v))
-			for i, item := range v {
-				if nested, ok := item.(map[string]any); ok {
-					items[i] = cloneJSONSchema(nested)
-				} else {
-					items[i] = item
-				}
-			}
-			cloned[key] = items
-		}
-	}
-	return cloned
 }
 
 // validateAndRepairToolCall validates a tool call and attempts repair if validation fails.

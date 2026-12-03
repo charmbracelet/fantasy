@@ -13,12 +13,15 @@ application that drops empty reasoning will lose it. OpenRouter's
 `ContextCompression` configures a provider plugin; it does not return a
 checkpoint with the same contract. See the provider files and tests.
 
-`contextmanagement.Project` is a host-neutral version of Carrie's active
-context projection: it proposes the suffix from the last Anthropic or
-OpenAI provider block and keeps later content in order. It never changes the
-journal or adopts the proposal. Pass history without system messages and
-check the provider result and host policy before accepting the boundary.
-It is not a replacement for Crush's chosen cut or its preview and undo.
+`contextmanagement.Project(history, destination)` proposes the suffix from
+the latest provider block and keeps later content in order. Pass
+`anthropic.Name` for a destination that accepts Anthropic compaction blocks
+or `openai.Name` for OpenAI Responses. If the latest block belongs to a
+different provider, the helper returns the entire history with
+`found == false`, even if an older block matches. The host can then rebuild
+the prompt from its journal or use its own checkpoint. Pass history
+without system messages and validate the provider result and boundary before
+using any proposed view. Crush owns its cut, preview and undo.
 
 For a direct provider call, `fantasy.ToolDefinition` uses the same tool
 schema conversion as the agent. Stream step-start and step-finish callback
@@ -27,16 +30,24 @@ failed durable write.
 
 This branch exposes Anthropic's API. It does not change Crush or enable any
 edit by default. The host owns session storage, policy, checkpoint adoption,
-and the user experience. The comparison below refers to Crush PR 4059 at
-`4b625f82a87148bfcd48e88544b2c81a432116f8`.
+and the user experience. The comparison below refers to
+[Crush PR 4059](https://github.com/charmbracelet/crush/pull/4059) at
+`c203377fe77ea434d3d06d96d5280d187fbf5f24`.
 
 ## Request and observation
 
 `ProviderOptions.ContextManagement` sends clearing or threshold compaction
 edits. `ProviderOptions.Compaction` requests an on-demand summary instead of
 an ordinary reply. See `providers/anthropic/context_management.go` for fields,
-beta flags and incompatible combinations. The host chooses whether and when
-to set these options; Fantasy does not decide that on its behalf.
+beta flags and incompatible combinations.
+
+Set Anthropic's `ProviderOptions.Compaction` or OpenAI's
+`ResponsesProviderOptions.Compact` on a dedicated one-shot request that
+expects a provider checkpoint. Keep these options out of shared
+`provider_options`. Crush passes ordinary turn options to its automatic
+summarizer, which expects prose and appends its own ledger and footer.
+An inherited on-demand option can replace an ordinary reply with a provider
+block or leave the summarizer with only its own appendix and footer.
 
 In Crush, the ordinary turn receives provider options in
 `internal/agent/agent.go` (`AgentStreamCall.ProviderOptions`). Its local
@@ -84,14 +95,17 @@ is present and the edit is missing, without mutating existing options. It
 does not restore a custom trigger or instructions; store those separately.
 It refuses to combine a carried threshold block with on-demand compaction.
 
-Crush's `OnReasoningEnd` currently persists known reasoning signatures,
-and `internal/message/content.go` reconstructs those signatures. Neither
-stores `CompactionMetadata`. A host integration must store the whole
-checkpoint, preserve its position relative to other content, and reconstruct
-the part on every replay, including after restart. Saving only `Text` loses
-the provider block and its signature. A raw `LanguageModel.Stream` consumer
-can construct a `ReasoningContent` from its accumulated deltas and the
-metadata on the matching reasoning-end event.
+Crush's `OnReasoningEnd` currently persists known reasoning signatures and
+ordinary OpenAI Responses reasoning metadata.
+`internal/message/content.go` reconstructs those fields. The Anthropic and
+OpenAI compaction payloads each need their own storage and replay path.
+Store each complete provider block in order alongside Crush's cut and
+verbatim tail, and reconstruct the part at the same position on replay.
+Verify that restart, preview acceptance, and undo each replay the checkpoint
+and tail selected by the active session pointers. Saving only `Text` loses
+the provider payload. A raw `LanguageModel.Stream` consumer can construct a
+`ReasoningContent` from its accumulated deltas and the metadata on the
+matching reasoning-end event.
 
 ## Checkpoint ownership
 
@@ -105,7 +119,7 @@ this branch does not demonstrate that end-to-end Crush workflow.
 
 The focused test `TestCheckpointStreamStorageAndRequest` exercises an
 agent stream, JSON storage and a captured follow-up request. It does not
-test Crush's database, UI, undo, hooks, or a live Anthropic request. Crush PR
-4059 used Fantasy `v0.48.3` at the inspected revision. This branch also
-contains upstream Fantasy `v0.48.4`; a Crush integration still needs its own
-dependency update and end-to-end tests.
+test Crush's database, UI, undo, hooks, or a live Anthropic request. At the
+inspected revision, Crush PR 4059 pins Fantasy `v0.48.3` and uses its own
+compaction path. A Crush integration of these provider checkpoints needs
+a Fantasy dependency update and end-to-end tests.

@@ -1031,10 +1031,30 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 							if !ok {
 								continue
 							}
-							contentBlocks := []anthropic.ToolResultBlockParamContentUnion{
-								{
+							var contentBlocks []anthropic.ToolResultBlockParamContentUnion
+							switch {
+							case strings.HasPrefix(content.MediaType, "image/"):
+								contentBlocks = append(contentBlocks, anthropic.ToolResultBlockParamContentUnion{
 									OfImage: anthropic.NewImageBlockBase64(content.MediaType, content.Data).OfImage,
-								},
+								})
+							case content.MediaType == "application/pdf":
+								contentBlocks = append(contentBlocks, anthropic.ToolResultBlockParamContentUnion{
+									OfDocument: anthropic.NewDocumentBlock(anthropic.Base64PDFSourceParam{
+										Data: content.Data,
+									}).OfDocument,
+								})
+							default:
+								warnings = append(warnings, fantasy.CallWarning{
+									Type:    fantasy.CallWarningTypeOther,
+									Message: fmt.Sprintf("tool result media type %s not supported, sending text only", content.MediaType),
+								})
+								if content.Text == "" {
+									contentBlocks = append(contentBlocks, anthropic.ToolResultBlockParamContentUnion{
+										OfText: &anthropic.TextBlockParam{
+											Text: fmt.Sprintf("The tool returned %s content, which cannot be displayed.", content.MediaType),
+										},
+									})
+								}
 							}
 							if content.Text != "" {
 								contentBlocks = append(contentBlocks, anthropic.ToolResultBlockParamContentUnion{

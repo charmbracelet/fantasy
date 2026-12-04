@@ -332,6 +332,110 @@ func TestStreamTerminalWithoutDelta(t *testing.T) {
 	}
 }
 
+func TestStreamToolCallDeltaOnFinishReasonTool(t *testing.T) {
+	toolFinish := model.FinishReasonTool
+	client := fakeChatModel{
+		streamResponse: []model.ChatResponse{
+			{Choices: []model.Choice{{Delta: &model.ResponseMessage{ToolCallDeltas: []model.ResponseToolCallDelta{
+				{ID: "call-1", Index: 0, Function: model.ResponseToolCallDeltaFunction{Name: "weather", Arguments: `{"city":`}},
+			}}}}},
+			{Choices: []model.Choice{{
+				FinishReasonPtr: &toolFinish,
+				Delta: &model.ResponseMessage{ToolCallDeltas: []model.ResponseToolCallDelta{
+					{Index: 0, Function: model.ResponseToolCallDeltaFunction{Arguments: `"Paris"}`}},
+				}},
+			}}},
+		},
+	}
+	lm := newLanguageModel("model", Name, &client)
+
+	stream, err := lm.Stream(t.Context(), fantasy.Call{})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+
+	var parts []fantasy.StreamPart
+	for part := range stream {
+		parts = append(parts, part)
+	}
+
+	wantTypes := []fantasy.StreamPartType{
+		fantasy.StreamPartTypeToolInputStart,
+		fantasy.StreamPartTypeToolInputDelta,
+		fantasy.StreamPartTypeToolInputDelta,
+		fantasy.StreamPartTypeToolInputEnd,
+		fantasy.StreamPartTypeToolCall,
+		fantasy.StreamPartTypeFinish,
+	}
+	gotTypes := make([]fantasy.StreamPartType, len(parts))
+	for i := range parts {
+		gotTypes[i] = parts[i].Type
+	}
+	if !reflect.DeepEqual(gotTypes, wantTypes) {
+		t.Fatalf("part types: got %v, want %v", gotTypes, wantTypes)
+	}
+	if got, want := parts[4].ToolCallName, "weather"; got != want {
+		t.Errorf("ToolCallName: got %q, want %q", got, want)
+	}
+	if got, want := parts[4].ToolCallInput, `{"city":"Paris"}`; got != want {
+		t.Errorf("ToolCallInput: got %q, want %q", got, want)
+	}
+	if got, want := parts[5].FinishReason, fantasy.FinishReasonToolCalls; got != want {
+		t.Errorf("FinishReason: got %q, want %q", got, want)
+	}
+}
+
+func TestStreamToolCallWithoutArguments(t *testing.T) {
+	toolFinish := model.FinishReasonTool
+	client := fakeChatModel{
+		streamResponse: []model.ChatResponse{
+			{Choices: []model.Choice{{
+				FinishReasonPtr: &toolFinish,
+				Delta: &model.ResponseMessage{ToolCallDeltas: []model.ResponseToolCallDelta{
+					{ID: "call-1", Index: 0, Function: model.ResponseToolCallDeltaFunction{Name: "ping"}},
+				}},
+			}}},
+		},
+	}
+	lm := newLanguageModel("model", Name, &client)
+
+	stream, err := lm.Stream(t.Context(), fantasy.Call{})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+
+	var parts []fantasy.StreamPart
+	for part := range stream {
+		parts = append(parts, part)
+	}
+
+	wantTypes := []fantasy.StreamPartType{
+		fantasy.StreamPartTypeToolInputStart,
+		fantasy.StreamPartTypeToolInputEnd,
+		fantasy.StreamPartTypeToolCall,
+		fantasy.StreamPartTypeFinish,
+	}
+	gotTypes := make([]fantasy.StreamPartType, len(parts))
+	for i := range parts {
+		gotTypes[i] = parts[i].Type
+	}
+	if !reflect.DeepEqual(gotTypes, wantTypes) {
+		t.Fatalf("part types: got %v, want %v", gotTypes, wantTypes)
+	}
+	if got, want := parts[2].ID, "call-1"; got != want {
+		t.Errorf("ToolCall.ID: got %q, want %q", got, want)
+	}
+	if got, want := parts[2].ToolCallName, "ping"; got != want {
+		t.Errorf("ToolCallName: got %q, want %q", got, want)
+	}
+	if got, want := parts[2].ToolCallInput, `{}`; got != want {
+		t.Errorf("ToolCallInput: got %q, want %q", got, want)
+	}
+	if got, want := parts[3].FinishReason, fantasy.FinishReasonToolCalls; got != want {
+		t.Errorf("FinishReason: got %q, want %q", got, want)
+	}
+}
+
 func canceledContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

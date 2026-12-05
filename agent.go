@@ -1038,7 +1038,12 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 
 		// Call step finished callback
 		if opts.OnStepFinish != nil {
-			_ = opts.OnStepFinish(result.StepResult)
+			if err := opts.OnStepFinish(result.StepResult); err != nil {
+				if opts.OnError != nil {
+					opts.OnError(err)
+				}
+				return nil, err
+			}
 		}
 
 		// Add step messages to response messages

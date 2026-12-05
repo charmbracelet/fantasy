@@ -1476,10 +1476,8 @@ func (o responsesLanguageModel) generateObjectWithJSONMode(ctx context.Context, 
 	finishReason := mapResponsesFinishReason(response.IncompleteDetails.Reason, false)
 
 	if err != nil {
-		// Add usage info to error
-		if nogErr, ok := err.(*fantasy.NoObjectGeneratedError); ok {
-			nogErr.Usage = usage
-			nogErr.FinishReason = finishReason
+		if nogErr := object.ParseFailure(err, usage, finishReason); nogErr != nil {
+			return nil, nogErr
 		}
 		return nil, err
 	}

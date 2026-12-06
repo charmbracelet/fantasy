@@ -25,6 +25,10 @@ func TestPrepareStepSystemPreservesMessages(t *testing.T) {
 		{name: "replace with custom messages", system: "default instructions", replacement: []Message{user, extra}, change: new("step instructions"), want: []Message{override, user, extra}},
 		{name: "clear with custom messages", system: "default instructions", replacement: []Message{user, extra}, change: new(""), want: []Message{user, extra}},
 		{name: "keep", system: "default instructions", want: []Message{base, user, extra}},
+		{name: "restore default on custom messages", system: "default instructions", replacement: []Message{user, extra}, change: new("default instructions"), want: []Message{base, user, extra}},
+		{name: "use default instead of custom system", system: "default instructions", replacement: []Message{override, user, extra}, change: new("default instructions"), want: []Message{base, user, extra}},
+		{name: "clear custom system with empty default", replacement: []Message{override, user, extra}, change: new(""), want: []Message{user, extra}},
+		{name: "keep custom system without override", system: "default instructions", replacement: []Message{override, user, extra}, want: []Message{override, user, extra}},
 	} {
 		for _, method := range []string{"generate", "stream"} {
 			t.Run(tc.name+"/"+method, func(t *testing.T) {
@@ -63,7 +67,9 @@ func TestPrepareStepSystemPreservesMessages(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, Prompt(tc.want), sent)
 				wantOriginal := Prompt{user, extra}
-				if tc.system != "" && tc.replacement == nil {
+				if tc.replacement != nil {
+					wantOriginal = Prompt(tc.replacement)
+				} else if tc.system != "" {
 					wantOriginal = append(Prompt{base}, wantOriginal...)
 				}
 				require.Equal(t, wantOriginal, supplied, "the override must not mutate the source prompt")

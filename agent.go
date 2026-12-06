@@ -105,8 +105,10 @@ type PrepareStepFunctionOptions struct {
 
 // PrepareStepResult contains the result of preparing a step in an agent execution.
 type PrepareStepResult struct {
-	Model           LanguageModel
-	Messages        []Message
+	Model    LanguageModel
+	Messages []Message
+	// System overrides the leading system message after Messages is applied.
+	// Nil leaves the prompt unchanged; an empty string removes that message.
 	System          *string
 	ToolChoice      *ToolChoice
 	ActiveTools     []string
@@ -479,6 +481,7 @@ func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, err
 			}
 			if prepared.System != nil {
 				stepSystemPrompt = *prepared.System
+				stepInputMessages = withStepSystemPrompt(stepInputMessages, stepSystemPrompt)
 			}
 			if prepared.ToolChoice != nil {
 				stepToolChoice = *prepared.ToolChoice
@@ -490,10 +493,6 @@ func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, err
 			if prepared.Tools != nil {
 				stepTools = prepared.Tools
 			}
-		}
-
-		if stepSystemPrompt != a.settings.systemPrompt {
-			stepInputMessages = withStepSystemPrompt(stepInputMessages, stepSystemPrompt)
 		}
 
 		preparedTools := a.prepareTools(stepTools, a.settings.providerDefinedTools, stepActiveTools, disableAllTools)
@@ -907,7 +906,6 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 	for stepNumber := 0; ; stepNumber++ {
 		stepInputMessages := append(initialPrompt, responseMessages...)
 		stepModel := a.settings.model
-		stepSystemPrompt := a.settings.systemPrompt
 		stepActiveTools := call.ActiveTools
 		stepToolChoice := ToolChoiceAuto
 		if call.ToolChoice != nil {
@@ -936,7 +934,7 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 				stepModel = prepared.Model
 			}
 			if prepared.System != nil {
-				stepSystemPrompt = *prepared.System
+				stepInputMessages = withStepSystemPrompt(stepInputMessages, *prepared.System)
 			}
 			if prepared.ToolChoice != nil {
 				stepToolChoice = *prepared.ToolChoice
@@ -948,10 +946,6 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 			if prepared.Tools != nil {
 				stepTools = prepared.Tools
 			}
-		}
-
-		if stepSystemPrompt != a.settings.systemPrompt {
-			stepInputMessages = withStepSystemPrompt(stepInputMessages, stepSystemPrompt)
 		}
 
 		preparedTools := a.prepareTools(stepTools, a.settings.providerDefinedTools, stepActiveTools, disableAllTools)

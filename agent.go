@@ -198,7 +198,8 @@ type (
 	// OnAgentFinishFunc is called when agent finishes.
 	OnAgentFinishFunc func(result *AgentResult) error
 
-	// OnStepStartFunc is called when a step starts.
+	// OnStepStartFunc is called before a step sends a model request. A non-nil
+	// error aborts the stream without starting or retrying that request.
 	OnStepStartFunc func(stepNumber int) error
 
 	// OnStepFinishFunc is called when a step finishes.
@@ -978,7 +979,12 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 
 		// Start step stream
 		if opts.OnStepStart != nil {
-			_ = opts.OnStepStart(stepNumber)
+			if err := opts.OnStepStart(stepNumber); err != nil {
+				if opts.OnError != nil {
+					opts.OnError(err)
+				}
+				return nil, err
+			}
 		}
 		// Create streaming call
 		streamCall := Call{

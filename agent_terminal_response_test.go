@@ -12,7 +12,7 @@ func TestAgentGenerateKeepsTerminalStepWithoutTextOnAbnormalFinish(t *testing.T)
 
 	for _, reason := range []FinishReason{
 		FinishReasonLength, FinishReasonError, FinishReasonContentFilter,
-		FinishReasonUnknown, FinishReasonStop,
+		FinishReasonUnknown, FinishReasonOther, FinishReasonStop,
 	} {
 		t.Run(string(reason), func(t *testing.T) {
 			calls := 0

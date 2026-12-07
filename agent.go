@@ -342,7 +342,7 @@ func finalResponse(steps []StepResult) Response {
 	}
 	final := steps[len(steps)-1].Response
 	switch final.FinishReason {
-	case FinishReasonLength, FinishReasonError, FinishReasonContentFilter, FinishReasonUnknown:
+	case FinishReasonLength, FinishReasonError, FinishReasonContentFilter, FinishReasonOther, FinishReasonUnknown:
 		return final
 	}
 	for i := len(steps) - 1; i >= 0; i-- {

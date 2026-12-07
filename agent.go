@@ -906,6 +906,7 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 	for stepNumber := 0; ; stepNumber++ {
 		stepInputMessages := append(initialPrompt, responseMessages...)
 		stepModel := a.settings.model
+		stepSystemPrompt := a.settings.systemPrompt
 		stepActiveTools := call.ActiveTools
 		stepToolChoice := ToolChoiceAuto
 		if call.ToolChoice != nil {
@@ -934,7 +935,8 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 				stepModel = prepared.Model
 			}
 			if prepared.System != nil {
-				stepInputMessages = withStepSystemPrompt(stepInputMessages, *prepared.System)
+				stepSystemPrompt = *prepared.System
+				stepInputMessages = withStepSystemPrompt(stepInputMessages, stepSystemPrompt)
 			}
 			if prepared.ToolChoice != nil {
 				stepToolChoice = *prepared.ToolChoice
@@ -999,7 +1001,7 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 			}
 
 			// Process the stream
-			result, err := a.processStepStream(ctx, stream, opts, steps, stepTools, stepExecProviderTools, stepInputMessages)
+			result, err := a.processStepStream(ctx, stream, opts, steps, stepTools, stepExecProviderTools, stepSystemPrompt, stepInputMessages)
 			if err != nil {
 				return stepExecutionResult{}, err
 			}
@@ -1371,7 +1373,7 @@ func WithOnRetry(callback OnRetryCallback) AgentOption {
 }
 
 // processStepStream processes a single step's stream and returns the step result.
-func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, opts AgentStreamCall, _ []StepResult, stepTools []AgentTool, execProviderTools []ExecutableProviderTool, stepInputMessages []Message) (stepExecutionResult, error) {
+func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, opts AgentStreamCall, _ []StepResult, stepTools []AgentTool, execProviderTools []ExecutableProviderTool, stepSystemPrompt string, stepInputMessages []Message) (stepExecutionResult, error) {
 	var stepContent []Content
 	var stepToolCalls []ToolCallContent
 	var stepUsage Usage
@@ -1665,7 +1667,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			continue
 		}
 		// Validate and potentially repair the tool call
-		validatedToolCall := a.validateAndRepairToolCall(ctx, toolCall, stepTools, execProviderTools, a.settings.systemPrompt, stepInputMessages, opts.RepairToolCall)
+		validatedToolCall := a.validateAndRepairToolCall(ctx, toolCall, stepTools, execProviderTools, stepSystemPrompt, stepInputMessages, opts.RepairToolCall)
 		stepToolCalls = append(stepToolCalls, validatedToolCall)
 		insertContent(at, validatedToolCall)
 		inserted++

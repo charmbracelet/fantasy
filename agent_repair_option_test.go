@@ -3,8 +3,10 @@ package fantasy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,13 +23,16 @@ func TestAgent_RepairCallbackPrecedence(t *testing.T) {
 			wantValue string
 			wantAgent int
 			wantCall  int
+			reject    string
 		}{
-			{"agent-default", `{}`, true, false, FinishReasonToolCalls, "agent", 1, 0},
-			{"call-only", `{}`, false, true, FinishReasonToolCalls, "call", 0, 1},
-			{"call-overrides-agent", `{}`, true, true, FinishReasonToolCalls, "call", 0, 1},
-			{"valid-input", `{"value":"original"}`, true, true, FinishReasonToolCalls, "original", 0, 0},
-			{"builtin-repair", `{"value":"builtin",}`, false, false, FinishReasonToolCalls, "builtin", 0, 0},
-			{"abnormal-finish", `{}`, true, true, FinishReasonLength, "", 0, 0},
+			{"agent-default", `{}`, true, false, FinishReasonToolCalls, "agent", 1, 0, ""},
+			{"call-only", `{}`, false, true, FinishReasonToolCalls, "call", 0, 1, ""},
+			{"call-overrides-agent", `{}`, true, true, FinishReasonToolCalls, "call", 0, 1, ""},
+			{"valid-input", `{"value":"original"}`, true, true, FinishReasonToolCalls, "original", 0, 0, ""},
+			{"builtin-repair", `{"value":"builtin",}`, false, false, FinishReasonToolCalls, "builtin", 0, 0, ""},
+			{"abnormal-finish", `{}`, true, true, FinishReasonLength, "", 0, 0, ""},
+			{"agent-declines-repair", `{"value":"builtin",}`, true, false, FinishReasonToolCalls, "", 1, 0, "agent"},
+			{"call-declines-repair", `{"value":"builtin",}`, true, true, FinishReasonToolCalls, "", 0, 1, "call"},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -39,6 +44,9 @@ func TestAgent_RepairCallbackPrecedence(t *testing.T) {
 						(*calls)++
 						require.Equal(t, tc.input, opts.OriginalToolCall.Input)
 						require.Error(t, opts.ValidationError)
+						if value == tc.reject {
+							return nil, errors.New("tool-call repair disabled")
+						}
 						repaired := opts.OriginalToolCall
 						repaired.Input = `{"value":"` + value + `"}`
 						return &repaired, nil
@@ -94,10 +102,21 @@ func TestAgent_RepairCallbackPrecedence(t *testing.T) {
 				}
 				require.NoError(t, err)
 				require.Len(t, result.Steps, 1)
+				if tc.reject != "" {
+					assert.Empty(t, executed, "declined repair must not run the tool")
+				}
 				require.Equal(t, tc.wantAgent, fromAgent, "agent callback calls")
 				require.Equal(t, tc.wantCall, fromCall, "per-call callback calls")
+				if tc.reject != "" {
+					calls := result.Steps[0].Content.ToolCalls()
+					require.Len(t, calls, 1)
+					require.True(t, calls[0].Invalid)
+					require.Equal(t, tc.input, calls[0].Input)
+				}
 				if tc.wantValue == "" {
-					require.Empty(t, executed)
+					if tc.reject == "" {
+						require.Empty(t, executed)
+					}
 				} else {
 					require.Equal(t, []string{tc.wantValue}, executed)
 				}

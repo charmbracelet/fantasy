@@ -393,6 +393,7 @@ func TestProviderRegistry_AllTypesRegistered(t *testing.T) {
 		{"OpenAI Web Search Call Metadata", openai.Name, &openai.WebSearchCallMetadata{}},
 		{"Anthropic Reasoning Metadata", anthropic.Name, &anthropic.ReasoningOptionMetadata{}},
 		{"Anthropic Web Search Result Metadata", anthropic.Name, &anthropic.WebSearchResultMetadata{}},
+		{"Anthropic Metadata", anthropic.Name, &anthropic.ProviderMetadata{}},
 		{"Google Reasoning Metadata", google.Name, &google.ReasoningMetadata{}},
 		{"OpenRouter Metadata", openrouter.Name, &openrouter.ProviderMetadata{}},
 	}

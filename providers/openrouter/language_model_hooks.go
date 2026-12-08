@@ -659,7 +659,7 @@ func languageModelToPrompt(prompt fantasy.Prompt, _, model string) ([]openaisdk.
 					}
 
 					switch {
-					case strings.HasPrefix(filePart.MediaType, "text/"):
+					case strings.HasPrefix(strings.ToLower(filePart.MediaType), "text/"):
 						part := openaisdk.ChatCompletionContentPartUnionParam{
 							OfText: &openaisdk.ChatCompletionContentPartTextParam{
 								Text: string(filePart.Data),

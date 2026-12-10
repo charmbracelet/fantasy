@@ -659,6 +659,21 @@ func languageModelToPrompt(prompt fantasy.Prompt, _, model string) ([]openaisdk.
 					}
 
 					switch {
+					case strings.HasPrefix(strings.ToLower(filePart.MediaType), "text/"):
+						part := openaisdk.ChatCompletionContentPartUnionParam{
+							OfText: &openaisdk.ChatCompletionContentPartTextParam{
+								Text: string(filePart.Data),
+							},
+						}
+						if cacheControl != nil {
+							part.OfText.SetExtraFields(map[string]any{
+								"cache_control": map[string]string{
+									"type": cacheControl.Type,
+								},
+							})
+						}
+						content = append(content, part)
+
 					case strings.HasPrefix(filePart.MediaType, "image/"):
 						// Handle image files
 						base64Encoded := base64.StdEncoding.EncodeToString(filePart.Data)

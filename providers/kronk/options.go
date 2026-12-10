@@ -194,9 +194,16 @@ func WithProjFile(v string) Option {
 	return withModelOption(model.WithProjFile(v))
 }
 
+// WithDrafterFile configures the companion drafter file.
+func WithDrafterFile(v string) Option {
+	return withModelOption(model.WithDrafterFile(v))
+}
+
 // WithMTPDrafterFile configures the MTP drafter file.
+//
+// Deprecated: Use WithDrafterFile instead.
 func WithMTPDrafterFile(v string) Option {
-	return withModelOption(model.WithMTPDrafterFile(v))
+	return WithDrafterFile(v)
 }
 
 // WithProjOnCPU configures projection execution on the CPU.

@@ -508,6 +508,25 @@ func GetCacheControl(providerOptions fantasy.ProviderOptions) *CacheControl {
 	return nil
 }
 
+// responseProviderMetadata returns a response's provider metadata: the
+// split of its cache writes by TTL, when it reports any.
+func responseProviderMetadata(writes anthropic.CacheCreation) fantasy.ProviderMetadata {
+	if writes.Ephemeral5mInputTokens == 0 && writes.Ephemeral1hInputTokens == 0 {
+		return fantasy.ProviderMetadata{}
+	}
+	return fantasy.ProviderMetadata{Name: &ProviderMetadata{
+		CacheCreation5mTokens: writes.Ephemeral5mInputTokens,
+		CacheCreation1hTokens: writes.Ephemeral1hInputTokens,
+	}}
+}
+
+// ephemeralParam returns the API's cache marker for c.
+func (c *CacheControl) ephemeralParam() anthropic.CacheControlEphemeralParam {
+	param := anthropic.NewCacheControlEphemeralParam()
+	param.TTL = anthropic.CacheControlEphemeralTTL(c.TTL)
+	return param
+}
+
 // GetReasoningMetadata extracts reasoning metadata from provider options.
 func GetReasoningMetadata(providerOptions fantasy.ProviderOptions) *ReasoningOptionMetadata {
 	if anthropicOptions, ok := providerOptions[Name]; ok {
@@ -740,7 +759,7 @@ func (a languageModel) toTools(tools []fantasy.Tool, toolChoice *fantasy.ToolCho
 				},
 			}
 			if cacheControl != nil {
-				anthropicTool.CacheControl = anthropic.NewCacheControlEphemeralParam()
+				anthropicTool.CacheControl = cacheControl.ephemeralParam()
 			}
 			raw, err := json.Marshal(anthropic.ToolUnionParam{OfTool: &anthropicTool})
 			if err != nil {
@@ -924,7 +943,7 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 						Text: text.Text,
 					}
 					if cacheControl != nil {
-						textBlock.CacheControl = anthropic.NewCacheControlEphemeralParam()
+						textBlock.CacheControl = cacheControl.ephemeralParam()
 					}
 					systemBlocks = append(systemBlocks, textBlock)
 				}
@@ -950,7 +969,7 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 								Text: text.Text,
 							}
 							if cacheControl != nil {
-								textBlock.CacheControl = anthropic.NewCacheControlEphemeralParam()
+								textBlock.CacheControl = cacheControl.ephemeralParam()
 							}
 							anthropicContent = append(anthropicContent, anthropic.ContentBlockParamUnion{
 								OfText: textBlock,
@@ -969,7 +988,7 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 								base64Encoded := base64.StdEncoding.EncodeToString(file.Data)
 								imageBlock := anthropic.NewImageBlockBase64(file.MediaType, base64Encoded)
 								if cacheControl != nil {
-									imageBlock.OfImage.CacheControl = anthropic.NewCacheControlEphemeralParam()
+									imageBlock.OfImage.CacheControl = cacheControl.ephemeralParam()
 								}
 								anthropicContent = append(anthropicContent, imageBlock)
 							case file.MediaType == "application/pdf":
@@ -979,7 +998,7 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 								})
 								docBlock.OfDocument.Title = anthropic.String(sanitizeAnthropicDocumentTitle(file.Filename))
 								if cacheControl != nil {
-									docBlock.OfDocument.CacheControl = anthropic.NewCacheControlEphemeralParam()
+									docBlock.OfDocument.CacheControl = cacheControl.ephemeralParam()
 								}
 								anthropicContent = append(anthropicContent, docBlock)
 							case strings.HasPrefix(file.MediaType, "text/"):
@@ -988,7 +1007,7 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 								})
 								documentBlock.OfDocument.Title = anthropic.String(sanitizeAnthropicDocumentTitle(file.Filename))
 								if cacheControl != nil {
-									documentBlock.OfDocument.CacheControl = anthropic.NewCacheControlEphemeralParam()
+									documentBlock.OfDocument.CacheControl = cacheControl.ephemeralParam()
 								}
 								anthropicContent = append(anthropicContent, documentBlock)
 							default:
@@ -1059,7 +1078,7 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 							toolResultBlock.IsError = param.NewOpt(true)
 						}
 						if cacheControl != nil {
-							toolResultBlock.CacheControl = anthropic.NewCacheControlEphemeralParam()
+							toolResultBlock.CacheControl = cacheControl.ephemeralParam()
 						}
 						anthropicContent = append(anthropicContent, anthropic.ContentBlockParamUnion{
 							OfToolResult: &toolResultBlock,
@@ -1094,7 +1113,7 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 							Text: text.Text,
 						}
 						if cacheControl != nil {
-							textBlock.CacheControl = anthropic.NewCacheControlEphemeralParam()
+							textBlock.CacheControl = cacheControl.ephemeralParam()
 						}
 						anthropicContent = append(anthropicContent, anthropic.ContentBlockParamUnion{
 							OfText: textBlock,
@@ -1158,7 +1177,7 @@ func toPrompt(prompt fantasy.Prompt, sendReasoningData bool) ([]anthropic.TextBl
 						}
 						toolUseBlock := anthropic.NewToolUseBlock(toolCall.ToolCallID, inputMap, toolCall.ToolName)
 						if cacheControl != nil {
-							toolUseBlock.OfToolUse.CacheControl = anthropic.NewCacheControlEphemeralParam()
+							toolUseBlock.OfToolUse.CacheControl = cacheControl.ephemeralParam()
 						}
 						anthropicContent = append(anthropicContent, toolUseBlock)
 					case fantasy.ContentTypeToolResult:
@@ -1451,7 +1470,7 @@ func (a languageModel) Generate(ctx context.Context, call fantasy.Call) (*fantas
 			CacheReadTokens:     response.Usage.CacheReadInputTokens,
 		},
 		FinishReason:     mapFinishReason(string(response.StopReason)),
-		ProviderMetadata: fantasy.ProviderMetadata{},
+		ProviderMetadata: responseProviderMetadata(response.Usage.CacheCreation),
 		Warnings:         warnings,
 	}, nil
 }
@@ -1744,7 +1763,7 @@ func (a languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 				CacheCreationTokens: acc.Usage.CacheCreationInputTokens,
 				CacheReadTokens:     acc.Usage.CacheReadInputTokens,
 			},
-			ProviderMetadata: fantasy.ProviderMetadata{},
+			ProviderMetadata: responseProviderMetadata(acc.Usage.CacheCreation),
 		})
 	}, nil
 }

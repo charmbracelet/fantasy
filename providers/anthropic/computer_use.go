@@ -122,6 +122,22 @@ func computerUseBetaFlag(version ComputerUseToolVersion) (string, error) {
 	}
 }
 
+// computerUseCacheControl returns the cache marker for a computer use
+// tool's cache_control arg: a CacheControl, or a map once the tool has been
+// through JSON.
+func computerUseCacheControl(arg any) anthropicsdk.BetaCacheControlEphemeralParam {
+	param := anthropicsdk.NewBetaCacheControlEphemeralParam()
+	switch v := arg.(type) {
+	case CacheControl:
+		param.TTL = anthropicsdk.BetaCacheControlEphemeralTTL(v.TTL)
+	case map[string]any:
+		if ttl, ok := v["ttl"].(string); ok {
+			param.TTL = anthropicsdk.BetaCacheControlEphemeralTTL(ttl)
+		}
+	}
+	return param
+}
+
 // computerUseToolJSON builds the JSON representation of a computer
 // use tool from a ProviderDefinedTool's Args, using the beta SDK
 // types for serialization.
@@ -150,8 +166,8 @@ func computerUseToolJSON(pdt fantasy.ProviderDefinedTool) (json.RawMessage, erro
 			}
 			tool.OfComputerUseTool20250124.DisplayNumber = param.NewOpt(dn)
 		}
-		if _, ok := pdt.Args["cache_control"]; ok {
-			tool.OfComputerUseTool20250124.CacheControl = anthropicsdk.NewBetaCacheControlEphemeralParam()
+		if arg, ok := pdt.Args["cache_control"]; ok {
+			tool.OfComputerUseTool20250124.CacheControl = computerUseCacheControl(arg)
 		}
 		return json.Marshal(tool)
 	case ComputerUse20251124:
@@ -168,8 +184,8 @@ func computerUseToolJSON(pdt fantasy.ProviderDefinedTool) (json.RawMessage, erro
 				tool.OfComputerUseTool20251124.EnableZoom = param.NewOpt(b)
 			}
 		}
-		if _, ok := pdt.Args["cache_control"]; ok {
-			tool.OfComputerUseTool20251124.CacheControl = anthropicsdk.NewBetaCacheControlEphemeralParam()
+		if arg, ok := pdt.Args["cache_control"]; ok {
+			tool.OfComputerUseTool20251124.CacheControl = computerUseCacheControl(arg)
 		}
 		return json.Marshal(tool)
 	default:

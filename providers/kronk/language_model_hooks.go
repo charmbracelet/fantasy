@@ -1,6 +1,7 @@
 package kronk
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"strings"
@@ -304,7 +305,7 @@ func DefaultToPrompt(prompt fantasy.Prompt, _ string, _ string) ([]model.D, []fa
 					continue
 				}
 
-				var resultContent string
+				var resultContent any = ""
 				switch toolResultPart.Output.GetType() {
 				case fantasy.ToolResultContentTypeText:
 					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](toolResultPart.Output)
@@ -316,6 +317,16 @@ func DefaultToPrompt(prompt fantasy.Prompt, _ string, _ string) ([]model.D, []fa
 					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](toolResultPart.Output)
 					if ok {
 						resultContent = output.Error.Error()
+					}
+
+				case fantasy.ToolResultContentTypeMedia:
+					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](toolResultPart.Output)
+					if ok {
+						var warning *fantasy.CallWarning
+						resultContent, warning = toolResultMediaContent(output)
+						if warning != nil {
+							warnings = append(warnings, *warning)
+						}
 					}
 				}
 
@@ -329,4 +340,73 @@ func DefaultToPrompt(prompt fantasy.Prompt, _ string, _ string) ([]model.D, []fa
 	}
 
 	return messages, warnings
+}
+
+// toolResultMediaContent maps a media tool result onto Kronk message content.
+//
+// Kronk keeps the tool role and tool_call_id, and turns OpenAI content parts
+// into the bytes the model sees. The media part comes first, matching
+// ImageMessage and AudioMessage. The text part carries the tool's own text
+// or a short description of the payload.
+func toolResultMediaContent(output fantasy.ToolResultOutputContentMedia) (any, *fantasy.CallWarning) {
+	part, warning := toolResultMediaPart(output)
+	if part == nil {
+		return cmp.Or(output.Text, fmt.Sprintf("The tool returned %s content, which cannot be displayed.", output.MediaType)), warning
+	}
+
+	text := cmp.Or(output.Text, fmt.Sprintf("The tool returned %s content.", output.MediaType))
+	return []model.D{
+		part,
+		{
+			"type": "text",
+			"text": text,
+		},
+	}, nil
+}
+
+// toolResultMediaPart builds the OpenAI content part Kronk accepts for this
+// media, or a warning when the payload cannot be sent.
+func toolResultMediaPart(output fantasy.ToolResultOutputContentMedia) (model.D, *fantasy.CallWarning) {
+	warn := func(message string) (model.D, *fantasy.CallWarning) {
+		return nil, &fantasy.CallWarning{
+			Type:    fantasy.CallWarningTypeOther,
+			Message: message,
+		}
+	}
+
+	if output.Data == "" {
+		return warn("tool result media is not valid base64")
+	}
+	if _, err := base64.StdEncoding.DecodeString(output.Data); err != nil {
+		return warn("tool result media is not valid base64")
+	}
+
+	dataURL := "data:" + output.MediaType + ";base64," + output.Data
+	// decodeMediaData accepts only JPEG, PNG, GIF, and WEBP bytes. Any other
+	// image/* fails the whole request, so those stay text with a warning.
+	switch {
+	case output.MediaType == "image/jpeg",
+		output.MediaType == "image/png",
+		output.MediaType == "image/gif",
+		output.MediaType == "image/webp":
+		return model.D{
+			"type": "image_url",
+			"image_url": model.D{
+				"url": dataURL,
+			},
+		}, nil
+	case output.MediaType == "audio/wav",
+		output.MediaType == "audio/mpeg",
+		output.MediaType == "audio/mp3",
+		output.MediaType == "audio/ogg",
+		output.MediaType == "audio/flac":
+		return model.D{
+			"type": "input_audio",
+			"input_audio": model.D{
+				"data": dataURL,
+			},
+		}, nil
+	default:
+		return warn(fmt.Sprintf("tool result media type %s not supported, sending text only", output.MediaType))
+	}
 }

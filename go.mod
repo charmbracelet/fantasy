@@ -17,12 +17,12 @@ require (
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
-	github.com/kaptinlin/jsonschema v0.9.10
+	github.com/kaptinlin/jsonschema v0.9.12
 	github.com/molecule-man/go-brrr v1.3.1
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
-	google.golang.org/genai v1.76.0
+	google.golang.org/genai v1.80.0
 )
 
 require (

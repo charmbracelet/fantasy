@@ -184,6 +184,46 @@ func TestGenerateResponse(t *testing.T) {
 	}
 }
 
+func TestGenerateReasoning(t *testing.T) {
+	stopReason := model.FinishReasonStop
+	client := fakeChatModel{
+		modelInfo: model.ModelInfo{ID: "loaded-model", Type: "Dense"},
+		chatResponse: model.ChatResponse{
+			Model: "response-model",
+			Choices: []model.Choice{
+				{
+					FinishReasonPtr: &stopReason,
+					Message: &model.ResponseMessage{
+						Reasoning: "step by step reasoning",
+						Content:   "final answer",
+					},
+				},
+			},
+		},
+	}
+	lm := newLanguageModel("model", Name, &client)
+
+	response, err := lm.Generate(t.Context(), fantasy.Call{})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if got, want := response.Content.ReasoningText(), "step by step reasoning"; got != want {
+		t.Errorf("Content.ReasoningText: got %q, want %q", got, want)
+	}
+	if got, want := response.Content.Text(), "final answer"; got != want {
+		t.Errorf("Content.Text: got %q, want %q", got, want)
+	}
+	if len(response.Content) != 2 {
+		t.Fatalf("len(Content): got %d, want 2", len(response.Content))
+	}
+	if got, want := response.Content[0].GetType(), fantasy.ContentTypeReasoning; got != want {
+		t.Errorf("Content[0].GetType: got %q, want %q", got, want)
+	}
+	if got, want := response.Content[1].GetType(), fantasy.ContentTypeText; got != want {
+		t.Errorf("Content[1].GetType: got %q, want %q", got, want)
+	}
+}
+
 func TestStreamResponse(t *testing.T) {
 	toolFinish := model.FinishReasonTool
 	client := fakeChatModel{

@@ -1430,7 +1430,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 		if opts.OnChunk != nil {
 			err := opts.OnChunk(part)
 			if err != nil {
-				return stepExecutionResult{}, err
+				return stepExecutionResult{}, stopRetryError{err}
 			}
 		}
 
@@ -1440,7 +1440,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnWarnings != nil {
 				err := opts.OnWarnings(part.Warnings)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1449,7 +1449,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnTextStart != nil {
 				err := opts.OnTextStart(part.ID)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1460,7 +1460,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnTextDelta != nil {
 				err := opts.OnTextDelta(part.ID, part.Delta)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1475,7 +1475,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnTextEnd != nil {
 				err := opts.OnTextEnd(part.ID)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1488,7 +1488,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 				}
 				err := opts.OnReasoningStart(part.ID, content)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1503,7 +1503,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnReasoningDelta != nil {
 				err := opts.OnReasoningDelta(part.ID, part.Delta)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1520,7 +1520,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 				if opts.OnReasoningEnd != nil {
 					err := opts.OnReasoningEnd(part.ID, content)
 					if err != nil {
-						return stepExecutionResult{}, err
+						return stepExecutionResult{}, stopRetryError{err}
 					}
 				}
 				delete(activeReasoningContent, part.ID)
@@ -1536,7 +1536,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnToolInputStart != nil {
 				err := opts.OnToolInputStart(part.ID, part.ToolCallName)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1547,7 +1547,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnToolInputDelta != nil {
 				err := opts.OnToolInputDelta(part.ID, part.Delta)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1555,7 +1555,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnToolInputEnd != nil {
 				err := opts.OnToolInputEnd(part.ID)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1611,7 +1611,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnSource != nil {
 				err := opts.OnSource(sourceContent)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1622,7 +1622,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnStreamFinish != nil {
 				err := opts.OnStreamFinish(part.Usage, part.FinishReason, part.ProviderMetadata)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 
@@ -1668,7 +1668,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			if opts.OnToolCall != nil {
 				err := opts.OnToolCall(toolCall)
 				if err != nil {
-					return stepExecutionResult{}, err
+					return stepExecutionResult{}, stopRetryError{err}
 				}
 			}
 			continue
@@ -1682,7 +1682,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 		if opts.OnToolCall != nil {
 			err := opts.OnToolCall(validatedToolCall)
 			if err != nil {
-				return stepExecutionResult{}, err
+				return stepExecutionResult{}, stopRetryError{err}
 			}
 		}
 

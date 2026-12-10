@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"reflect"
 	"slices"
 	"strconv"
@@ -499,6 +500,15 @@ func (p *parser) parseNumber() (any, error) {
 			return numberValue{raw: numberStr}, nil
 		}
 		formatted := formatFloat(floatVal)
+		if formatted != numberStr && json.Valid([]byte(numberStr)) {
+			// Preserve the input if formatting through float64 changes its exact
+			// decimal value. Keep the existing formatting for equivalent values.
+			original, originalOK := new(big.Rat).SetString(numberStr)
+			rounded, roundedOK := new(big.Rat).SetString(formatted)
+			if !originalOK || !roundedOK || original.Cmp(rounded) != 0 {
+				return numberValue{raw: numberStr}, nil
+			}
+		}
 		return numberValue{raw: formatted}, nil
 	}
 	return numberValue{raw: numberStr}, nil

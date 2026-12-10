@@ -577,7 +577,7 @@ func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, err
 					continue
 				}
 				// Validate and potentially repair the tool call
-				validatedToolCall := a.validateAndRepairToolCall(ctx, toolCall, stepTools, stepExecProviderTools, stepSystemPrompt, stepInputMessages, a.settings.repairToolCall)
+				validatedToolCall := a.validateAndRepairToolCall(ctx, toolCall, stepTools, stepExecProviderTools, stepSystemPrompt, stepInputMessages, opts.RepairToolCall)
 				stepToolCalls = append(stepToolCalls, validatedToolCall)
 			}
 		}
@@ -897,6 +897,7 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 	}
 
 	call = a.prepareCall(call)
+	opts.RepairToolCall = call.RepairToolCall
 
 	initialPrompt, err := a.createPrompt(a.settings.systemPrompt, call.Prompt, call.Messages, call.Files...)
 	if err != nil {

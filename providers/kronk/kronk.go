@@ -3,6 +3,7 @@
 package kronk
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sync"
@@ -164,8 +165,8 @@ func (p *provider) modelConfig(mp models.Path) model.Config {
 	if cfg.ProjFile == "" {
 		cfg.ProjFile = mp.ProjFile
 	}
-	if cfg.MTPDrafterFile == "" {
-		cfg.MTPDrafterFile = mp.MTPFile
+	if cfg.DrafterFile == "" {
+		cfg.DrafterFile = cmp.Or(mp.DraftFile, mp.MTPFile)
 	}
 
 	return cfg

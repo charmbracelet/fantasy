@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -89,6 +90,91 @@ func (m *mockLanguageModel) GenerateObject(ctx context.Context, call ObjectCall)
 
 func (m *mockLanguageModel) StreamObject(ctx context.Context, call ObjectCall) (ObjectStreamResponse, error) {
 	return nil, fmt.Errorf("mock StreamObject not implemented")
+}
+
+func TestAgent_PrepareTools_PreservesFullInputSchema(t *testing.T) {
+	t.Parallel()
+
+	originalDef := map[string]any{"type": []any{"string", "null"}}
+	inputSchema := map[string]any{
+		"type":     "object",
+		"required": []any{"left"},
+		"properties": map[string]any{
+			"left": map[string]any{"$ref": "#/$defs/__schema0"},
+		},
+		"$defs": map[string]any{"__schema0": originalDef},
+	}
+	tool := NewSchemaAgentTool("ref-tool", "reference tool", inputSchema,
+		func(ctx context.Context, call ToolCall) (ToolResponse, error) {
+			return NewTextResponse("ok"), nil
+		})
+
+	agent := &agent{}
+	prepared := agent.prepareTools([]AgentTool{tool}, nil, nil, false)
+	require.Len(t, prepared, 1)
+	functionTool, ok := prepared[0].(FunctionTool)
+	require.True(t, ok)
+
+	// The wire schema keeps $defs and the $ref, so strict providers (for
+	// example Google's schema conversion in the Vercel AI Gateway) can
+	// resolve it.
+	require.Contains(t, functionTool.InputSchema, "$defs")
+	defs, ok := functionTool.InputSchema["$defs"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, defs["__schema0"].(map[string]any), "anyOf")
+	properties, ok := functionTool.InputSchema["properties"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "#/$defs/__schema0", properties["left"].(map[string]any)["$ref"])
+
+	// The caller's schema document is never mutated: normalization ran on
+	// the clone.
+	require.Equal(t, []any{"string", "null"}, originalDef["type"])
+	require.Equal(t, []any{"left"}, inputSchema["required"])
+
+	// Preparing again reuses the same normalized schema instead of
+	// re-cloning it on every step.
+	preparedAgain := agent.prepareTools([]AgentTool{tool}, nil, nil, false)
+	ftAgain := preparedAgain[0].(FunctionTool)
+	require.Equal(t,
+		reflect.ValueOf(functionTool.InputSchema).Pointer(),
+		reflect.ValueOf(ftAgain.InputSchema).Pointer(),
+	)
+
+	// Required names are read from the schema for validation.
+	require.Equal(t, []string{"left"}, tool.Info().Required)
+
+	err := agent.validateToolCall(
+		ToolCallContent{ToolName: "ref-tool", Input: `{}`},
+		[]AgentTool{tool}, nil,
+	)
+	require.ErrorContains(t, err, "missing required parameter: left")
+}
+
+func TestCloneJSONSchema_ClonesNestedSlices(t *testing.T) {
+	t.Parallel()
+
+	nested := []any{[]any{"a", "b"}}
+	cloned := cloneJSONSchema(map[string]any{"enum": nested})
+
+	require.Equal(t, map[string]any{"enum": nested}, cloned)
+	clonedEnum := cloned["enum"].([]any)
+	require.NotSame(t, &nested, &clonedEnum)
+	clonedInner := clonedEnum[0].([]any)
+	require.NotSame(t, &nested[0], &clonedInner)
+	require.Equal(t, nested[0], clonedInner)
+}
+
+func TestNewSchemaAgentTool_NilSchema(t *testing.T) {
+	t.Parallel()
+
+	tool := NewSchemaAgentTool("nil-schema", "empty", nil,
+		func(ctx context.Context, call ToolCall) (ToolResponse, error) {
+			return NewTextResponse("ok"), nil
+		})
+	prepared := (&agent{}).prepareTools([]AgentTool{tool}, nil, nil, false)
+	require.Len(t, prepared, 1)
+	functionTool := prepared[0].(FunctionTool)
+	require.Equal(t, "object", functionTool.InputSchema["type"])
 }
 
 // Test result.content - comprehensive content types (matches TS test)

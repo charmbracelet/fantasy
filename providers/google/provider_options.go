@@ -53,6 +53,7 @@ type ThinkingConfig struct {
 
 // ReasoningMetadata represents reasoning metadata for the Google provider.
 type ReasoningMetadata struct {
+	// Signature is the thought signature, encoded as standard base64.
 	Signature string `json:"signature"`
 	ToolID    string `json:"tool_id"`
 }

@@ -2,6 +2,7 @@ package object
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -42,6 +43,35 @@ func (m *warningsStreamModel) Model() string    { return "mock" }
 
 type testRecipe struct {
 	Name string `json:"name"`
+}
+
+func TestStreamWithToolKeepsToolInputSeparateFromText(t *testing.T) {
+	streamErr := errors.New("stream disconnected before the tool call completed")
+	for _, preamble := range []string{"", "1. Let me choose a recipe. "} {
+		t.Run(fmt.Sprintf("preamble=%q", preamble), func(t *testing.T) {
+			model := &warningsStreamModel{parts: []fantasy.StreamPart{
+				{Type: fantasy.StreamPartTypeTextDelta, Delta: preamble},
+				{Type: fantasy.StreamPartTypeToolInputStart, ID: "recipe", ToolCallName: "generate_object"},
+				{Type: fantasy.StreamPartTypeToolInputDelta, ID: "recipe", Delta: `{"name":"risotto"}`},
+				{Type: fantasy.StreamPartTypeError, Error: streamErr},
+			}}
+			stream, err := StreamWithTool(t.Context(), model, fantasy.ObjectCall{
+				Prompt: fantasy.Prompt{fantasy.NewUserMessage("choose a recipe")},
+				Schema: schema.Generate(reflect.TypeOf(testRecipe{})),
+			})
+			require.NoError(t, err)
+
+			var parts []fantasy.ObjectStreamPart
+			for part := range stream {
+				parts = append(parts, part)
+			}
+			require.Len(t, parts, 2)
+			require.Equal(t, fantasy.ObjectStreamPartTypeObject, parts[0].Type)
+			require.Equal(t, map[string]any{"name": "risotto"}, parts[0].Object)
+			require.Equal(t, fantasy.ObjectStreamPartTypeError, parts[1].Type)
+			require.ErrorIs(t, parts[1].Error, streamErr)
+		})
+	}
 }
 
 func TestStreamWithToolAccumulatesWarnings(t *testing.T) {

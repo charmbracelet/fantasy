@@ -332,6 +332,167 @@ func TestStreamTerminalWithoutDelta(t *testing.T) {
 	}
 }
 
+func TestStreamToolCallCompletion(t *testing.T) {
+	tests := []struct {
+		name         string
+		arguments    []string
+		finishReason string
+		terminalArgs bool
+		mappedFinish fantasy.FinishReason
+		wantInput    string
+		wantFinish   fantasy.FinishReason
+		wantError    bool
+	}{
+		{name: "arguments on terminal chunk", arguments: []string{`{"city":`, `"Paris"}`}, terminalArgs: true, finishReason: model.FinishReasonTool, wantInput: `{"city":"Paris"}`, wantFinish: fantasy.FinishReasonToolCalls},
+		{name: "no arguments", finishReason: model.FinishReasonTool, wantInput: `{}`, wantFinish: fantasy.FinishReasonToolCalls},
+		{name: "no arguments on terminal chunk", terminalArgs: true, finishReason: model.FinishReasonTool, wantInput: `{}`, wantFinish: fantasy.FinishReasonToolCalls},
+		{name: "invalid arguments", arguments: []string{`{"city":`}, finishReason: model.FinishReasonTool, wantError: true},
+		{name: "missing terminal", arguments: []string{`{"city":"Paris"}`}, wantError: true},
+		{name: "length with complete arguments", arguments: []string{`{"city":"Paris"}`}, finishReason: model.FinishReasonLength, wantFinish: fantasy.FinishReasonLength},
+		{name: "length with partial arguments", arguments: []string{`{"city":`}, finishReason: model.FinishReasonLength, wantFinish: fantasy.FinishReasonLength},
+		{name: "length without arguments", finishReason: model.FinishReasonLength, wantFinish: fantasy.FinishReasonLength},
+		{name: "error with complete arguments", arguments: []string{`{"city":"Paris"}`}, finishReason: model.FinishReasonError, wantError: true},
+		{name: "content filter", arguments: []string{`{"city":"Paris"}`}, finishReason: "content_filter", mappedFinish: fantasy.FinishReasonContentFilter, wantFinish: fantasy.FinishReasonContentFilter},
+		{name: "unknown finish", arguments: []string{`{"city":"Paris"}`}, finishReason: "unexpected", wantFinish: fantasy.FinishReasonUnknown},
+		{name: "stop is not a tool turn", arguments: []string{`{"city":"Paris"}`}, finishReason: model.FinishReasonStop, wantFinish: fantasy.FinishReasonStop},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			responses := []model.ChatResponse{{Choices: []model.Choice{{Delta: &model.ResponseMessage{ToolCallDeltas: []model.ResponseToolCallDelta{
+				{ID: "call-1", Index: 0, Function: model.ResponseToolCallDeltaFunction{Name: "weather"}},
+			}}}}}}
+			for _, args := range tt.arguments {
+				responses = append(responses, model.ChatResponse{Choices: []model.Choice{{Delta: &model.ResponseMessage{ToolCallDeltas: []model.ResponseToolCallDelta{
+					{Index: 0, Function: model.ResponseToolCallDeltaFunction{Arguments: args}},
+				}}}}})
+			}
+			if tt.finishReason != "" {
+				if tt.terminalArgs {
+					responses[len(responses)-1].Choices[0].FinishReasonPtr = &tt.finishReason
+					responses[len(responses)-1].Choices[0].Delta.Content = "ready"
+					responses[len(responses)-1].Choices[0].Delta.Reasoning = "thinking"
+				} else {
+					responses = append(responses, model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: &tt.finishReason}}})
+				}
+			}
+			lm := newLanguageModel("model", Name, &fakeChatModel{streamResponse: responses})
+			if tt.mappedFinish != "" {
+				WithLanguageModelMapFinishReasonFunc(func(string) fantasy.FinishReason {
+					return tt.mappedFinish
+				})(lm)
+			}
+			stream, err := lm.Stream(t.Context(), fantasy.Call{})
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			var calls []fantasy.StreamPart
+			var finish fantasy.FinishReason
+			var streamErr error
+			var starts, ends int
+			var text, reasoning string
+			for part := range stream {
+				switch part.Type {
+				case fantasy.StreamPartTypeTextDelta:
+					text += part.Delta
+				case fantasy.StreamPartTypeReasoningDelta:
+					reasoning += part.Delta
+				case fantasy.StreamPartTypeToolInputStart:
+					starts++
+				case fantasy.StreamPartTypeToolInputEnd:
+					ends++
+				case fantasy.StreamPartTypeToolCall:
+					calls = append(calls, part)
+				case fantasy.StreamPartTypeFinish:
+					finish = part.FinishReason
+				case fantasy.StreamPartTypeError:
+					streamErr = part.Error
+				}
+			}
+			if (streamErr != nil) != tt.wantError {
+				t.Errorf("stream error: got %v, want error %v", streamErr, tt.wantError)
+			}
+			if finish != tt.wantFinish {
+				t.Errorf("finish reason: got %q, want %q", finish, tt.wantFinish)
+			}
+			if tt.terminalArgs && (text != "ready" || reasoning != "thinking") {
+				t.Errorf("terminal content: got text %q and reasoning %q, want ready and thinking", text, reasoning)
+			}
+			if tt.wantInput == "" {
+				if len(calls) != 0 {
+					t.Errorf("tool calls: got %v, want none", calls)
+				}
+			} else {
+				if len(calls) != 1 {
+					t.Fatalf("tool calls: got %d, want 1", len(calls))
+				}
+				if calls[0].ID != "call-1" || calls[0].ToolCallName != "weather" || calls[0].ToolCallInput != tt.wantInput {
+					t.Errorf("tool call: got %+v, want call-1 weather %s", calls[0], tt.wantInput)
+				}
+			}
+			if !tt.wantError && (starts != 1 || ends != 1) {
+				t.Errorf("input lifecycle: got %d starts and %d ends, want 1 each", starts, ends)
+			}
+		})
+	}
+}
+
+func TestStreamMultipleToolCalls(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		name := "ordered complete calls"
+		secondArgs := `{"city":"Rome"}`
+		if invalid {
+			name = "invalid second call suppresses entire turn"
+			secondArgs = `{"city":`
+		}
+		t.Run(name, func(t *testing.T) {
+			finishReason := model.FinishReasonTool
+			lm := newLanguageModel("model", Name, &fakeChatModel{streamResponse: []model.ChatResponse{
+				{Choices: []model.Choice{{Delta: &model.ResponseMessage{ToolCallDeltas: []model.ResponseToolCallDelta{
+					{ID: "call-2", Index: 1, Function: model.ResponseToolCallDeltaFunction{Name: "forecast", Arguments: secondArgs}},
+					{ID: "call-1", Index: 0, Function: model.ResponseToolCallDeltaFunction{Name: "weather", Arguments: `{"city":"Paris"}`}},
+				}}}}},
+				{Choices: []model.Choice{{FinishReasonPtr: &finishReason}}},
+			}})
+			stream, err := lm.Stream(t.Context(), fantasy.Call{})
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			var calls []fantasy.StreamPart
+			var ends []string
+			var streamErr error
+			for part := range stream {
+				switch part.Type {
+				case fantasy.StreamPartTypeToolCall:
+					calls = append(calls, part)
+				case fantasy.StreamPartTypeToolInputEnd:
+					ends = append(ends, part.ID)
+				case fantasy.StreamPartTypeError:
+					streamErr = part.Error
+				}
+			}
+			if invalid {
+				if streamErr == nil || len(calls) != 0 {
+					t.Errorf("invalid turn: got error %v and calls %v, want error and no calls", streamErr, calls)
+				}
+				return
+			}
+			if streamErr != nil {
+				t.Fatalf("stream error: %v", streamErr)
+			}
+			if len(calls) != 2 {
+				t.Fatalf("tool calls: got %d, want 2", len(calls))
+			}
+			if calls[0].ID != "call-1" || calls[0].ToolCallName != "weather" || calls[0].ToolCallInput != `{"city":"Paris"}` ||
+				calls[1].ID != "call-2" || calls[1].ToolCallName != "forecast" || calls[1].ToolCallInput != secondArgs {
+				t.Errorf("tool calls: got %v, want weather Paris then forecast Rome", calls)
+			}
+			if !reflect.DeepEqual(ends, []string{"call-1", "call-2"}) {
+				t.Errorf("input ends: got %v, want [call-1 call-2]", ends)
+			}
+		})
+	}
+}
+
 func canceledContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

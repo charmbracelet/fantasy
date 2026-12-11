@@ -440,25 +440,11 @@ func (l *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 
 		mappedFinishReason := l.mapFinishReasonFunc(finishReason)
 		indices := slices.Sorted(maps.Keys(toolCalls))
-		// Validate the entire tool turn before exposing any executable calls.
-		// A valid JSON prefix alone does not prove that the stream completed.
-		if mappedFinishReason == fantasy.FinishReasonToolCalls {
-			for _, idx := range indices {
-				tc := toolCalls[idx]
-				tc.arguments = cmp.Or(tc.arguments, "{}")
-				if !json.Valid([]byte(tc.arguments)) {
-					yield(fantasy.StreamPart{
-						Type: fantasy.StreamPartTypeError,
-						Error: &fantasy.Error{
-							Title:   "invalid tool call",
-							Message: "kronk returned invalid JSON arguments for tool " + tc.name,
-						},
-					})
-					return
-				}
-				toolCalls[idx] = tc
-			}
-		}
+		// Match the OpenAI provider: suppress calls on truncated or filtered
+		// turns, but leave argument validation and repair to consumers.
+		suppressToolCalls := mappedFinishReason == fantasy.FinishReasonLength ||
+			mappedFinishReason == fantasy.FinishReasonError ||
+			mappedFinishReason == fantasy.FinishReasonContentFilter
 		for _, idx := range indices {
 			tc := toolCalls[idx]
 			if !yield(fantasy.StreamPart{
@@ -467,12 +453,12 @@ func (l *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 			}) {
 				return
 			}
-			if mappedFinishReason == fantasy.FinishReasonToolCalls {
+			if !suppressToolCalls {
 				if !yield(fantasy.StreamPart{
 					Type:          fantasy.StreamPartTypeToolCall,
 					ID:            tc.id,
 					ToolCallName:  tc.name,
-					ToolCallInput: tc.arguments,
+					ToolCallInput: cmp.Or(tc.arguments, "{}"),
 				}) {
 					return
 				}

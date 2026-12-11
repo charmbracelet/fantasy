@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -140,6 +141,11 @@ type streamToolCall struct {
 	arguments   string
 	hasFinished bool
 }
+
+// firstUnindexedToolCallKey starts index-less call keys at math.MinInt64,
+// far below any wire index providers send so they sort before indexed calls
+// in arrival order.
+const firstUnindexedToolCallKey int64 = math.MinInt64
 
 // responseCapture holds the raw HTTP response of a call so response headers
 // can be surfaced through provider metadata. Capturing is only enabled when
@@ -466,6 +472,14 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 	stream := o.client.Chat.Completions.NewStreaming(ctx, *params, capture.requestOptions(o.headerFunc, append(callUARequestOptions(call), callHeadersRequestOptions(call)...))...)
 	isActiveText := false
 	toolCalls := make(map[int64]streamToolCall)
+	nextUnindexedKey := firstUnindexedToolCallKey
+	// latestKey tracks the most recently created or appended call (indexed or
+	// not); its starting key is unused until the first call is created.
+	latestKey := firstUnindexedToolCallKey
+	// toolCallKeysByWireID maps each provider-sent id to the key of the first
+	// call created with it (indexed or index-less); synthesized tool-call-N
+	// fallback ids are never stored and existing entries are not overwritten.
+	toolCallKeysByWireID := make(map[string]int64)
 
 	providerMetadata := fantasy.ProviderMetadata{
 		Name: &ProviderMetadata{},
@@ -547,6 +561,34 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 					}
 
 					for _, toolCallDelta := range choice.Delta.ToolCalls {
+						fallbackNumber := toolCallDelta.Index
+
+						// Omitted tool_calls[].index decodes as 0. Route index-less entries in
+						// order: a provider-sent id matching an earlier call continues that
+						// call; a nameless entry continues latestKey when one exists; otherwise
+						// the entry takes a fresh key outside the wire-index range for the
+						// new-call path. Continuing appends arguments only. This assumes the
+						// standard delta shape where a call's first delta carries its name and
+						// id and later deltas carry neither; any id-less entry that repeats a
+						// function name starts a new call (dispatched with "{}" if its
+						// arguments are empty).
+						if !toolCallDelta.JSON.Index.Valid() {
+							_, hasLatest := toolCalls[latestKey]
+							if key, ok := toolCallKeysByWireID[toolCallDelta.ID]; ok {
+								toolCallDelta.Index = key
+							} else if hasLatest && toolCallDelta.Function.Name == "" {
+								toolCallDelta.Index = latestKey
+							} else {
+								// Advance only after a call is stored so a skipped empty
+								// delta consumes no fallback number.
+								if _, used := toolCalls[nextUnindexedKey]; used {
+									nextUnindexedKey++
+								}
+								toolCallDelta.Index = nextUnindexedKey
+								fallbackNumber = nextUnindexedKey - firstUnindexedToolCallKey
+							}
+						}
+
 						if existingToolCall, ok := toolCalls[toolCallDelta.Index]; ok {
 							if toolCallDelta.Function.Arguments != "" {
 								existingToolCall.arguments += toolCallDelta.Function.Arguments
@@ -557,6 +599,7 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 								}) {
 									return
 								}
+								latestKey = toolCallDelta.Index
 							}
 							toolCalls[toolCallDelta.Index] = existingToolCall
 						} else {
@@ -566,7 +609,8 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 								continue
 							}
 							toolCallDelta.Type = cmp.Or(toolCallDelta.Type, "function")
-							toolCallDelta.ID = cmp.Or(toolCallDelta.ID, fmt.Sprintf("tool-call-%d", toolCallDelta.Index))
+							wireID := toolCallDelta.ID
+							toolCallDelta.ID = cmp.Or(toolCallDelta.ID, fmt.Sprintf("tool-call-%d", fallbackNumber))
 
 							if toolCallDelta.Type != "function" {
 								yield(fantasy.StreamPart{
@@ -587,6 +631,10 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 								id:        toolCallDelta.ID,
 								name:      toolCallDelta.Function.Name,
 								arguments: toolCallDelta.Function.Arguments,
+							}
+							latestKey = toolCallDelta.Index
+							if _, seen := toolCallKeysByWireID[wireID]; wireID != "" && !seen {
+								toolCallKeysByWireID[wireID] = toolCallDelta.Index
 							}
 
 							if toolCallDelta.Function.Arguments != "" {
@@ -687,9 +735,10 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 				return
 			}
 
-			// Finalize tool calls in index order after the stream completes.
-			// When truncated, skip ToolCall parts to prevent agents from
-			// dispatching calls with incomplete arguments.
+			// Finalize tool calls in key order (index-less calls in arrival
+			// order, then indexed calls by wire index). When truncated,
+			// skip ToolCall parts to prevent agents from dispatching calls
+			// with incomplete arguments.
 			indices := make([]int64, 0, len(toolCalls))
 			for idx := range toolCalls {
 				indices = append(indices, idx)

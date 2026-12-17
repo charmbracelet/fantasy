@@ -428,7 +428,7 @@ func TestClientRequest(t *testing.T) {
 	defer srv.Close()
 	c := &Client{
 		Client: transport.Client{BaseURL: srv.URL + "/v1", HTTP: srv.Client(), Auth: transport.Bearer("k")},
-		Adapter: Adapter{Prepare: func(_ context.Context, r *Request) (string, error) {
+		Adapter: Adapter{Prepare: func(_ context.Context, r *Request, _ http.Header) (string, error) {
 			r.User = "u1"
 			return "/v1/custom/chat", nil
 		}},

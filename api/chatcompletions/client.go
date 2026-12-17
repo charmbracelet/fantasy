@@ -18,9 +18,9 @@ const DefaultPath = "/chat/completions"
 
 // Adapter customizes the client for one provider.
 type Adapter struct {
-	// Prepare edits the wire request before it is encoded and returns the
+	// Prepare edits the wire request and headers before encoding and returns the
 	// path to POST it to; "" means DefaultPath.
-	Prepare func(ctx context.Context, req *Request) (path string, err error)
+	Prepare func(ctx context.Context, req *Request, header http.Header) (path string, err error)
 	// Events reads the response body; nil means SSE.
 	Events func(body io.Reader) sse.Source
 }
@@ -50,9 +50,14 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		wire.Stream = true
 		wire.StreamOptions = &StreamOptions{IncludeUsage: true}
+		header := make(http.Header, len(req.Headers)+1)
+		for k, v := range req.Headers {
+			header[k] = v
+		}
+		header.Set("Accept", "text/event-stream")
 		path := DefaultPath
 		if c.Adapter.Prepare != nil {
-			p, err := c.Adapter.Prepare(ctx, wire)
+			p, err := c.Adapter.Prepare(ctx, wire, header)
 			if err != nil {
 				if _, ok := errors.AsType[*fantasy.Error](err); !ok {
 					err = &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "prepare request", Cause: err}
@@ -69,24 +74,12 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encode request", Cause: err})
 			return
 		}
-		header := make(http.Header, len(req.Headers)+1)
-		for k, v := range req.Headers {
-			header[k] = v
-		}
-		header.Set("Accept", "text/event-stream")
-		resp, err := c.Post(ctx, API, path, body.Bytes(), header)
+		resp, err := c.Post(ctx, API, path, body.Bytes(), header, body.Release)
 		if err != nil {
-			// The transport may still hold the body after an early error
-			// response, so let the GC have this buffer.
 			yield(fantasy.Event{}, httpError(err))
 			return
 		}
-		defer func() {
-			resp.Body.Close()
-			// A server answering 2xx has read the request, so the transport
-			// is done with the body bytes.
-			body.Release()
-		}()
+		defer resp.Body.Close()
 		var src sse.Source
 		if c.Adapter.Events != nil {
 			src = c.Adapter.Events(resp.Body)

@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.33.1 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant\",\"role\":\"system\"},{\"content\":\"Say hi in Portuguese\",\"role\":\"user\"}],\"model\":\"gpt-4o\",\"max_tokens\":4000}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"chatcmpl-DuLdCrhIZ5WekmJNOuiNyelYjQqZk\",\n  \"object\": \"chat.completion\",\n  \"created\": 1782321890,\n  \"model\": \"gpt-4o-2024-08-06\",\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\n        \"role\": \"assistant\",\n        \"content\": \"Oi!\",\n        \"refusal\": null,\n        \"annotations\": []\n      },\n      \"logprobs\": null,\n      \"finish_reason\": \"stop\"\n    }\n  ],\n  \"usage\": {\n    \"prompt_tokens\": 20,\n    \"completion_tokens\": 2,\n    \"total_tokens\": 22,\n    \"prompt_tokens_details\": {\n      \"cached_tokens\": 0,\n      \"audio_tokens\": 0\n    },\n    \"completion_tokens_details\": {\n      \"reasoning_tokens\": 0,\n      \"audio_tokens\": 0,\n      \"accepted_prediction_tokens\": 0,\n      \"rejected_prediction_tokens\": 0\n    }\n  },\n  \"service_tier\": \"default\",\n  \"system_fingerprint\": \"fp_86f87dc6f1\"\n}\n"
+  }
+ }
+]

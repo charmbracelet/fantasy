@@ -1,0 +1,56 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.33.1 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\",\"role\":\"system\"},{\"content\":\"Add and multiply the number 2 and 3\",\"role\":\"user\"}],\"model\":\"gpt-5\",\"max_completion_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"add\",\"strict\":false,\"description\":\"Add two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"multiply\",\"strict\":false,\"description\":\"Multiply two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"chatcmpl-DuLdwG9dovOoGcPewSoHPH2zgGXdJ\",\n  \"object\": \"chat.completion\",\n  \"created\": 1782321936,\n  \"model\": \"gpt-5-2025-08-07\",\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\n        \"role\": \"assistant\",\n        \"content\": null,\n        \"tool_calls\": [\n          {\n            \"id\": \"call_JbtEJLdy2rnO1a0MncDXg7en\",\n            \"type\": \"function\",\n            \"function\": {\n              \"name\": \"add\",\n              \"arguments\": \"{\\\"a\\\": 2, \\\"b\\\": 3}\"\n            }\n          },\n          {\n            \"id\": \"call_8KLhmbfdG4JIj3NXaa2ycNiK\",\n            \"type\": \"function\",\n            \"function\": {\n              \"name\": \"multiply\",\n              \"arguments\": \"{\\\"a\\\": 2, \\\"b\\\": 3}\"\n            }\n          }\n        ],\n        \"refusal\": null,\n        \"annotations\": []\n      },\n      \"finish_reason\": \"tool_calls\"\n    }\n  ],\n  \"usage\": {\n    \"prompt_tokens\": 194,\n    \"completion_tokens\": 315,\n    \"total_tokens\": 509,\n    \"prompt_tokens_details\": {\n      \"cached_tokens\": 0,\n      \"audio_tokens\": 0\n    },\n    \"completion_tokens_details\": {\n      \"reasoning_tokens\": 256,\n      \"audio_tokens\": 0,\n      \"accepted_prediction_tokens\": 0,\n      \"rejected_prediction_tokens\": 0\n    }\n  },\n  \"service_tier\": \"default\",\n  \"system_fingerprint\": null\n}\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.33.1 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\",\"role\":\"system\"},{\"content\":\"Add and multiply the number 2 and 3\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"call_JbtEJLdy2rnO1a0MncDXg7en\",\"function\":{\"arguments\":\"{\\\"a\\\": 2, \\\"b\\\": 3}\",\"name\":\"add\"},\"type\":\"function\"},{\"id\":\"call_8KLhmbfdG4JIj3NXaa2ycNiK\",\"function\":{\"arguments\":\"{\\\"a\\\": 2, \\\"b\\\": 3}\",\"name\":\"multiply\"},\"type\":\"function\"}],\"role\":\"assistant\"},{\"content\":\"5\",\"tool_call_id\":\"call_JbtEJLdy2rnO1a0MncDXg7en\",\"role\":\"tool\"},{\"content\":\"6\",\"tool_call_id\":\"call_8KLhmbfdG4JIj3NXaa2ycNiK\",\"role\":\"tool\"}],\"model\":\"gpt-5\",\"max_completion_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"add\",\"strict\":false,\"description\":\"Add two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"multiply\",\"strict\":false,\"description\":\"Multiply two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"chatcmpl-DuLe3V1Le0cl6NTcYRCfH8amBRaLS\",\n  \"object\": \"chat.completion\",\n  \"created\": 1782321943,\n  \"model\": \"gpt-5-2025-08-07\",\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\n        \"role\": \"assistant\",\n        \"content\": \"- Sum (2 + 3): 5\\n- Product (2 × 3): 6\",\n        \"refusal\": null,\n        \"annotations\": []\n      },\n      \"finish_reason\": \"stop\"\n    }\n  ],\n  \"usage\": {\n    \"prompt_tokens\": 266,\n    \"completion_tokens\": 24,\n    \"total_tokens\": 290,\n    \"prompt_tokens_details\": {\n      \"cached_tokens\": 0,\n      \"audio_tokens\": 0\n    },\n    \"completion_tokens_details\": {\n      \"reasoning_tokens\": 0,\n      \"audio_tokens\": 0,\n      \"accepted_prediction_tokens\": 0,\n      \"rejected_prediction_tokens\": 0\n    }\n  },\n  \"service_tier\": \"default\",\n  \"system_fingerprint\": null\n}\n"
+  }
+ }
+]

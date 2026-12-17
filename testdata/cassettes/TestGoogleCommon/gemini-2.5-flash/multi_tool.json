@@ -1,0 +1,52 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)",
+     "google-genai-sdk/1.49.0 gl-go/go1.26.1"
+    ]
+   },
+   "body": "{\"contents\":[{\"parts\":[{\"text\":\"Add and multiply the number 2 and 3\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":4000},\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\"}],\"role\":\"user\"},\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"tools\":[{\"functionDeclarations\":[{\"description\":\"Add two numbers\",\"name\":\"add\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"INTEGER\"},\"b\":{\"description\":\"second number\",\"type\":\"INTEGER\"}},\"required\":[\"a\",\"b\"],\"type\":\"OBJECT\"}},{\"description\":\"Multiply two numbers\",\"name\":\"multiply\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"INTEGER\"},\"b\":{\"description\":\"second number\",\"type\":\"INTEGER\"}},\"required\":[\"a\",\"b\"],\"type\":\"OBJECT\"}}]}]}\n"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json; charset=UTF-8"
+    ]
+   },
+   "body": "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"functionCall\": {\n              \"name\": \"add\",\n              \"args\": {\n                \"a\": 2,\n                \"b\": 3\n              }\n            },\n            \"thoughtSignature\": \"CuwBAb4+9vtZI+lrRvvljZUdJ6DU+6mx0MOBuaHeyYvynuM3jWA6+2QLszYeEbDE8DiwXn/ZAT193VbikJsMKQhtnfKfRBEBOX0+ubVHHOFBFJQtdbOgB/rUa60EsYG3tEz3IfShPYThhVkawFMK6pypIEeFkR6fz4ORTLkqD2LIDzASds2DgReWzjuQ5TxX2rVB/ZyGarvY5Wvg2TkeK2hAcVdJIjwLZFtxTKnd2DU6smy4Elld36CV8HsEd1P+qbChmOc7V473H9RyZbkojG0ItvQepZX7c0qcJRs2xGpz68rno2xpy+XlQOfnUXg=\"\n          },\n          {\n            \"functionCall\": {\n              \"name\": \"multiply\",\n              \"args\": {\n                \"a\": 2,\n                \"b\": 3\n              }\n            }\n          }\n        ],\n        \"role\": \"model\"\n      },\n      \"finishReason\": \"STOP\",\n      \"index\": 0,\n      \"finishMessage\": \"Model generated function call(s).\"\n    }\n  ],\n  \"usageMetadata\": {\n    \"promptTokenCount\": 125,\n    \"candidatesTokenCount\": 36,\n    \"totalTokenCount\": 234,\n    \"promptTokensDetails\": [\n      {\n        \"modality\": \"TEXT\",\n        \"tokenCount\": 125\n      }\n    ],\n    \"thoughtsTokenCount\": 73\n  },\n  \"modelVersion\": \"gemini-2.5-flash\",\n  \"responseId\": \"WwCzadOqH-mtz7IP8_Se8Ak\"\n}\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)",
+     "google-genai-sdk/1.49.0 gl-go/go1.26.1"
+    ]
+   },
+   "body": "{\"contents\":[{\"parts\":[{\"text\":\"Add and multiply the number 2 and 3\"}],\"role\":\"user\"},{\"parts\":[{\"functionCall\":{\"args\":{\"a\":2,\"b\":3},\"id\":\"1\",\"name\":\"add\"},\"thoughtSignature\":\"CuwBAb4+9vtZI+lrRvvljZUdJ6DU+6mx0MOBuaHeyYvynuM3jWA6+2QLszYeEbDE8DiwXn/ZAT193VbikJsMKQhtnfKfRBEBOX0+ubVHHOFBFJQtdbOgB/rUa60EsYG3tEz3IfShPYThhVkawFMK6pypIEeFkR6fz4ORTLkqD2LIDzASds2DgReWzjuQ5TxX2rVB/ZyGarvY5Wvg2TkeK2hAcVdJIjwLZFtxTKnd2DU6smy4Elld36CV8HsEd1P+qbChmOc7V473H9RyZbkojG0ItvQepZX7c0qcJRs2xGpz68rno2xpy+XlQOfnUXg=\"},{\"functionCall\":{\"args\":{\"a\":2,\"b\":3},\"id\":\"2\",\"name\":\"multiply\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"id\":\"1\",\"name\":\"add\",\"response\":{\"result\":\"5\"}}},{\"functionResponse\":{\"id\":\"2\",\"name\":\"multiply\",\"response\":{\"result\":\"6\"}}}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":4000},\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\"}],\"role\":\"user\"},\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"tools\":[{\"functionDeclarations\":[{\"description\":\"Add two numbers\",\"name\":\"add\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"INTEGER\"},\"b\":{\"description\":\"second number\",\"type\":\"INTEGER\"}},\"required\":[\"a\",\"b\"],\"type\":\"OBJECT\"}},{\"description\":\"Multiply two numbers\",\"name\":\"multiply\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"INTEGER\"},\"b\":{\"description\":\"second number\",\"type\":\"INTEGER\"}},\"required\":[\"a\",\"b\"],\"type\":\"OBJECT\"}}]}]}\n"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json; charset=UTF-8"
+    ]
+   },
+   "body": "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"text\": \"The sum of 2 and 3 is 5. The product of 2 and 3 is 6.\"\n          }\n        ],\n        \"role\": \"model\"\n      },\n      \"finishReason\": \"STOP\",\n      \"index\": 0\n    }\n  ],\n  \"usageMetadata\": {\n    \"promptTokenCount\": 185,\n    \"candidatesTokenCount\": 24,\n    \"totalTokenCount\": 209,\n    \"promptTokensDetails\": [\n      {\n        \"modality\": \"TEXT\",\n        \"tokenCount\": 185\n      }\n    ]\n  },\n  \"modelVersion\": \"gemini-2.5-flash\",\n  \"responseId\": \"XACzab6NJ-Hqz7IP6avj8Qs\"\n}\n"
+  }
+ }
+]

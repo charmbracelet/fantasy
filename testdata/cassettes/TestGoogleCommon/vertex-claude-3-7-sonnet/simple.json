@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://us-east5-aiplatform.googleapis.com/v1/projects/fantasy-playground-472418/locations/us-east5/publishers/anthropic/models/claude-3-7-sonnet@20250219:rawPredict",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_tokens\":4000,\"messages\":[{\"content\":[{\"text\":\"Say hi in Portuguese\",\"type\":\"text\"}],\"role\":\"user\"}],\"system\":[{\"text\":\"You are a helpful assistant\",\"type\":\"text\"}],\"anthropic_version\":\"vertex-2023-10-16\"}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"model\":\"claude-3-7-sonnet-20250219\",\"id\":\"msg_vrtx_011eLZnjY8pFUmGNwLPxrGHH\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Olá! Como posso ajudar você hoje?\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":16,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":16}}"
+  }
+ }
+]

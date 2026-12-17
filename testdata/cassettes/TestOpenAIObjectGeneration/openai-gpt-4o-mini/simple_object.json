@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"Generate information about a person named Alice who is 30 years old and lives in Paris.\",\"role\":\"user\"}],\"model\":\"gpt-4o-mini\",\"max_tokens\":4000,\"response_format\":{\"json_schema\":{\"name\":\"Person\",\"strict\":true,\"description\":\"A person with name, age, and city\",\"schema\":{\"additionalProperties\":false,\"properties\":{\"age\":{\"description\":\"The person's age\",\"type\":\"integer\"},\"city\":{\"description\":\"The city where the person lives\",\"type\":\"string\"},\"name\":{\"description\":\"The person's name\",\"type\":\"string\"}},\"required\":[\"name\",\"age\",\"city\"],\"type\":\"object\"}},\"type\":\"json_schema\"}}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"chatcmpl-DIgPsA589BSqZ5prDX7q3j0pCP35c\",\n  \"object\": \"chat.completion\",\n  \"created\": 1773345324,\n  \"model\": \"gpt-4o-mini-2024-07-18\",\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\n        \"role\": \"assistant\",\n        \"content\": \"{\\\"age\\\":30,\\\"city\\\":\\\"Paris\\\",\\\"name\\\":\\\"Alice\\\"}\",\n        \"refusal\": null,\n        \"annotations\": []\n      },\n      \"logprobs\": null,\n      \"finish_reason\": \"stop\"\n    }\n  ],\n  \"usage\": {\n    \"prompt_tokens\": 99,\n    \"completion_tokens\": 13,\n    \"total_tokens\": 112,\n    \"prompt_tokens_details\": {\n      \"cached_tokens\": 0,\n      \"audio_tokens\": 0\n    },\n    \"completion_tokens_details\": {\n      \"reasoning_tokens\": 0,\n      \"audio_tokens\": 0,\n      \"accepted_prediction_tokens\": 0,\n      \"rejected_prediction_tokens\": 0\n    }\n  },\n  \"service_tier\": \"default\",\n  \"system_fingerprint\": \"fp_4d98e63255\"\n}\n"
+  }
+ }
+]

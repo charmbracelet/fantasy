@@ -1,0 +1,56 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.x.ai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant\",\"role\":\"system\"},{\"content\":\"What's the weather in Florence,Italy?\",\"role\":\"user\"}],\"model\":\"grok-4-fast\",\"max_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"weather\",\"strict\":false,\"description\":\"Get weather information for a location\",\"parameters\":{\"properties\":{\"location\":{\"description\":\"the city\",\"type\":\"string\"}},\"required\":[\"location\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"546bcc82-b37d-ca5d-aee1-0f2d503ee0b8\",\"object\":\"chat.completion\",\"created\":1773345550,\"model\":\"grok-4-fast-reasoning\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_98286056\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"location\\\":\\\"Florence, Italy\\\"}\"},\"type\":\"function\"}],\"refusal\":null},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":361,\"completion_tokens\":26,\"total_tokens\":480,\"prompt_tokens_details\":{\"text_tokens\":361,\"audio_tokens\":0,\"image_tokens\":0,\"cached_tokens\":153},\"completion_tokens_details\":{\"reasoning_tokens\":93,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0},\"num_sources_used\":0,\"cost_in_usd_ticks\":1087500},\"system_fingerprint\":\"fp_3d7ed3b779\"}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.x.ai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant\",\"role\":\"system\"},{\"content\":\"What's the weather in Florence,Italy?\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"call_98286056\",\"function\":{\"arguments\":\"{\\\"location\\\":\\\"Florence, Italy\\\"}\",\"name\":\"weather\"},\"type\":\"function\"}],\"role\":\"assistant\"},{\"content\":\"40 C\",\"tool_call_id\":\"call_98286056\",\"role\":\"tool\"}],\"model\":\"grok-4-fast\",\"max_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"weather\",\"strict\":false,\"description\":\"Get weather information for a location\",\"parameters\":{\"properties\":{\"location\":{\"description\":\"the city\",\"type\":\"string\"}},\"required\":[\"location\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"533294f1-af60-2023-e993-8ab87543ed84\",\"object\":\"chat.completion\",\"created\":1773345552,\"model\":\"grok-4-fast-reasoning\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"The current weather in Florence, Italy, is 40°C. It feels quite hot—stay hydrated! If you need more details like forecast or conditions, let me know.\",\"refusal\":null},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":493,\"completion_tokens\":35,\"total_tokens\":582,\"prompt_tokens_details\":{\"text_tokens\":493,\"audio_tokens\":0,\"image_tokens\":0,\"cached_tokens\":481},\"completion_tokens_details\":{\"reasoning_tokens\":54,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0},\"num_sources_used\":0,\"cost_in_usd_ticks\":709500},\"system_fingerprint\":\"fp_3d7ed3b779\"}"
+  }
+ }
+]

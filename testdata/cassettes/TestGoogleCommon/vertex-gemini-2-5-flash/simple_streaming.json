@@ -1,0 +1,27 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://us-east5-aiplatform.googleapis.com/v1beta1/projects/fantasy-playground-472418/locations/us-east5/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)",
+     "google-genai-sdk/1.49.0 gl-go/go1.26.1"
+    ]
+   },
+   "body": "{\"contents\":[{\"parts\":[{\"text\":\"Say hi in Portuguese\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":4000},\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful assistant\"}],\"role\":\"user\"}}\n"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "text/event-stream"
+    ]
+   },
+   "body": "data: {\"candidates\": [{\"content\": {\"role\": \"model\",\"parts\": [{\"text\": \"Olá!\"}]}}],\"usageMetadata\": {\"trafficType\": \"ON_DEMAND\"},\"modelVersion\": \"gemini-2.5-flash\",\"createTime\": \"2026-03-12T18:05:56.457623Z\",\"responseId\": \"hACzaZf3G-Tjt8gPydPHkAI\"}\r\n\r\ndata: {\"candidates\": [{\"content\": {\"role\": \"model\",\"parts\": [{\"text\": \" (pronounced \\\"oh-LAH\\\")\"}]},\"finishReason\": \"STOP\"}],\"usageMetadata\": {\"promptTokenCount\": 9,\"candidatesTokenCount\": 9,\"totalTokenCount\": 54,\"trafficType\": \"ON_DEMAND\",\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\": 9}],\"candidatesTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\": 9}],\"thoughtsTokenCount\": 36},\"modelVersion\": \"gemini-2.5-flash\",\"createTime\": \"2026-03-12T18:05:56.457623Z\",\"responseId\": \"hACzaZf3G-Tjt8gPydPHkAI\"}\r\n\r\n"
+  }
+ }
+]

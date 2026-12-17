@@ -1,0 +1,27 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)",
+     "google-genai-sdk/1.49.0 gl-go/go1.26.1"
+    ]
+   },
+   "body": "{\"contents\":[{\"parts\":[{\"text\":\"Generate information about 'The Lord of the Rings' book by J.R.R. Tolkien, including genres like fantasy and adventure, and its publication year (1954).\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":4000,\"responseJsonSchema\":{\"properties\":{\"author\":{\"properties\":{\"name\":{\"description\":\"Author's name\",\"type\":\"string\"},\"nationality\":{\"description\":\"Author's nationality\",\"type\":\"string\"}},\"required\":[\"name\",\"nationality\"],\"type\":\"object\"},\"genres\":{\"description\":\"List of genres\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"published_year\":{\"description\":\"Year the book was published\",\"type\":\"integer\"},\"title\":{\"description\":\"The book title\",\"type\":\"string\"}},\"required\":[\"title\",\"author\",\"genres\",\"published_year\"],\"type\":\"object\"},\"responseMimeType\":\"application/json\"}}\n"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json; charset=UTF-8"
+    ]
+   },
+   "body": "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"text\": \"{\\n  \\\"author\\\": {\\n    \\\"name\\\": \\\"J.R.R. Tolkien\\\",\\n    \\\"nationality\\\": \\\"British\\\"\\n  },\\n  \\\"genres\\\": [\\n    \\\"Fantasy\\\",\\n    \\\"Adventure\\\"\\n  ],\\n  \\\"published_year\\\": 1954,\\n  \\\"title\\\": \\\"The Lord of the Rings\\\"\\n}\"\n          }\n        ],\n        \"role\": \"model\"\n      },\n      \"finishReason\": \"STOP\",\n      \"index\": 0\n    }\n  ],\n  \"usageMetadata\": {\n    \"promptTokenCount\": 38,\n    \"candidatesTokenCount\": 78,\n    \"totalTokenCount\": 401,\n    \"promptTokensDetails\": [\n      {\n        \"modality\": \"TEXT\",\n        \"tokenCount\": 38\n      }\n    ],\n    \"thoughtsTokenCount\": 285\n  },\n  \"modelVersion\": \"gemini-2.5-pro\",\n  \"responseId\": \"AAGzafvVCvHgz7IPsciD8AI\"\n}\n"
+  }
+ }
+]

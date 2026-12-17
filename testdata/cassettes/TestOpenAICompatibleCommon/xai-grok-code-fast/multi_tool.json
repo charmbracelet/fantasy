@@ -1,0 +1,56 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.x.ai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\",\"role\":\"system\"},{\"content\":\"Add and multiply the number 2 and 3\",\"role\":\"user\"}],\"model\":\"grok-code-fast-1\",\"max_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"add\",\"strict\":false,\"description\":\"Add two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"multiply\",\"strict\":false,\"description\":\"Multiply two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"9e68c68b-dc81-b4cc-2477-b238968f91ae\",\"object\":\"chat.completion\",\"created\":1773345591,\"model\":\"grok-code-fast-1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"## Interpreting user request  \\n- The user wants to add and multiply the numbers 2 and 3 together.  \\n- The system prompt requires both addition and multiplication to be used simultaneously.  \\n\\n## Planning function calls  \\n- Need to make separate calls for both add and multiply functions, using a=2 and b=3.  \\n- Each function call should follow the format using \u003cxai:function_call\u003e tags.  \\n\\n## Preparing response  \\n- The response will include two function calls: one for adding and one for multiplying.  \\n- Results will be presented after executing both functions.\",\"tool_calls\":[{\"id\":\"call_80180798\",\"function\":{\"name\":\"add\",\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\"},\"type\":\"function\"},{\"id\":\"call_25894979\",\"function\":{\"name\":\"multiply\",\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\"},\"type\":\"function\"}],\"refusal\":null},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":470,\"completion_tokens\":68,\"total_tokens\":723,\"prompt_tokens_details\":{\"text_tokens\":470,\"audio_tokens\":0,\"image_tokens\":0,\"cached_tokens\":192},\"completion_tokens_details\":{\"reasoning_tokens\":185,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0},\"num_sources_used\":0,\"cost_in_usd_ticks\":4389400},\"system_fingerprint\":\"fp_99052e9f23\"}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.x.ai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\",\"role\":\"system\"},{\"content\":\"Add and multiply the number 2 and 3\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"call_80180798\",\"function\":{\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\",\"name\":\"add\"},\"type\":\"function\"},{\"id\":\"call_25894979\",\"function\":{\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\",\"name\":\"multiply\"},\"type\":\"function\"}],\"role\":\"assistant\",\"reasoning_content\":\"## Interpreting user request  \\n- The user wants to add and multiply the numbers 2 and 3 together.  \\n- The system prompt requires both addition and multiplication to be used simultaneously.  \\n\\n## Planning function calls  \\n- Need to make separate calls for both add and multiply functions, using a=2 and b=3.  \\n- Each function call should follow the format using \\u003cxai:function_call\\u003e tags.  \\n\\n## Preparing response  \\n- The response will include two function calls: one for adding and one for multiplying.  \\n- Results will be presented after executing both functions.\"},{\"content\":\"5\",\"tool_call_id\":\"call_80180798\",\"role\":\"tool\"},{\"content\":\"6\",\"tool_call_id\":\"call_25894979\",\"role\":\"tool\"}],\"model\":\"grok-code-fast-1\",\"max_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"add\",\"strict\":false,\"description\":\"Add two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"multiply\",\"strict\":false,\"description\":\"Multiply two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"1645853d-f873-d90a-956d-e04428f2fc8e\",\"object\":\"chat.completion\",\"created\":1773345599,\"model\":\"grok-code-fast-1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"2 + 3 = 5  \\n2 * 3 = 6\",\"reasoning_content\":\"## Calculating Results  \\n- Adding 2 and 3 gives a result of 5.  \\n- Multiplying 2 and 3 gives a result of 6.  \\n\\n## Presenting Answer  \\n- The final answer combines both operations: 2 + 3 = 5, and 2 * 3 = 6.  \\n- This fulfills the task of providing both addition and multiplication results.\",\"refusal\":null},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":741,\"completion_tokens\":15,\"total_tokens\":866,\"prompt_tokens_details\":{\"text_tokens\":741,\"audio_tokens\":0,\"image_tokens\":0,\"cached_tokens\":640},\"completion_tokens_details\":{\"reasoning_tokens\":110,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0},\"num_sources_used\":0,\"cost_in_usd_ticks\":2205000},\"system_fingerprint\":\"fp_99052e9f23\"}"
+  }
+ }
+]

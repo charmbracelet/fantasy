@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://us-east5-aiplatform.googleapis.com/v1/projects/fantasy-playground-472418/locations/us-east5/publishers/anthropic/models/claude-3-7-sonnet@20250219:rawPredict",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_tokens\":4000,\"messages\":[{\"content\":[{\"text\":\"Generate information about a person named Alice who is 30 years old and lives in Paris.\",\"type\":\"text\"}],\"role\":\"user\"}],\"tool_choice\":{\"name\":\"Person\",\"disable_parallel_tool_use\":false,\"type\":\"tool\"},\"tools\":[{\"input_schema\":{\"properties\":{\"age\":{\"description\":\"The person's age\",\"type\":\"integer\"},\"city\":{\"description\":\"The city where the person lives\",\"type\":\"string\"},\"name\":{\"description\":\"The person's name\",\"type\":\"string\"}},\"required\":[\"name\",\"age\",\"city\"],\"type\":\"object\"},\"name\":\"Person\",\"description\":\"A person with name, age, and city\"}],\"anthropic_version\":\"vertex-2023-10-16\"}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"model\":\"claude-3-7-sonnet-20250219\",\"id\":\"msg_vrtx_01E4KA4WSm8m4kRkf8hCnhXX\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_vrtx_01HXsVRoRan74amQY6F2y8iC\",\"name\":\"Person\",\"input\":{\"name\":\"Alice\",\"age\":30,\"city\":\"Paris\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":453,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":67}}"
+  }
+ }
+]

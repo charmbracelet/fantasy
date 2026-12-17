@@ -1,0 +1,73 @@
+package sse
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestReader(t *testing.T) {
+	in := ": OPENROUTER PROCESSING\n\n" +
+		"data: {\"a\":1}\n\n" +
+		"event: message_start\r\ndata: x\r\ndata: y\r\n\r\n" +
+		"id: 7\nretry: 10\ndata: " + strings.Repeat("z", 70<<10) + "\n\n" +
+		"data: [DONE]" // unterminated
+	r := NewReader(strings.NewReader(in))
+	var got []string
+	for r.Next() {
+		d := string(r.Data())
+		if len(d) > 20 {
+			d = d[:3] + "..."
+		}
+		got = append(got, string(r.Event())+"|"+d)
+	}
+	if r.Err() != nil {
+		t.Fatal(r.Err())
+	}
+	want := []string{`|{"a":1}`, "message_start|x\ny", "|zzz...", "|[DONE]"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWriterReaderRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	w := NewWriter(&buf)
+	w.Comment("ping")
+	w.Event("content_block_delta", []byte(`{"t":"hi"}`))
+	w.Event("", []byte(`[DONE]`))
+	r := NewReader(&buf)
+	var got []string
+	for r.Next() {
+		got = append(got, string(r.Event())+"|"+string(r.Data()))
+	}
+	if strings.Join(got, ",") != `content_block_delta|{"t":"hi"},|[DONE]` {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func FuzzReader(f *testing.F) {
+	f.Add([]byte("data: a\n\nevent: b\ndata: c\n\n"))
+	f.Add([]byte(":\n\r\n\ndata"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		r := NewReader(bytes.NewReader(b))
+		for r.Next() {
+			_ = r.Data()
+		}
+	})
+}
+
+func BenchmarkReader(b *testing.B) {
+	var buf bytes.Buffer
+	for range 1000 {
+		buf.WriteString(`data: {"choices":[{"index":0,"delta":{"content":" the quick brown fox"}}]}` + "\n\n")
+	}
+	in := buf.Bytes()
+	b.SetBytes(int64(len(in)))
+	b.ReportAllocs()
+	for b.Loop() {
+		r := NewReader(bytes.NewReader(in))
+		for r.Next() {
+		}
+	}
+}

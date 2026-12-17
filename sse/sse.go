@@ -1,0 +1,142 @@
+// Package sse reads and writes Server-Sent Events.
+package sse
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"io"
+)
+
+// Reader yields events from an SSE stream without copying. Event and Data
+// are only valid until the next call to Next.
+type Reader struct {
+	r     *bufio.Reader
+	event []byte
+	data  []byte
+	long  []byte
+	err   error
+}
+
+// NewReader returns a Reader over r.
+func NewReader(r io.Reader) *Reader { return &Reader{r: bufio.NewReaderSize(r, 32<<10)} }
+
+// Event is the current event's name, empty for unnamed events.
+func (s *Reader) Event() []byte { return s.event }
+
+// Data is the current event's data; multiple data lines are joined by \n.
+func (s *Reader) Data() []byte { return s.data }
+
+// Err is the error that stopped Next, or nil at a clean end of stream.
+func (s *Reader) Err() error {
+	if errors.Is(s.err, io.EOF) {
+		return nil
+	}
+	return s.err
+}
+
+// Next advances to the next event that carries data. Comments, retry and
+// id fields are skipped.
+func (s *Reader) Next() bool {
+	s.event, s.data = s.event[:0], s.data[:0]
+	hasData := false
+	for {
+		line, err := s.readLine()
+		if err != nil {
+			s.err = err
+			return hasData // flush a final unterminated event
+		}
+		if len(line) == 0 {
+			if hasData {
+				return true
+			}
+			s.event = s.event[:0]
+			continue
+		}
+		if line[0] == ':' {
+			continue
+		}
+		field, value, _ := bytes.Cut(line, []byte(":"))
+		value = bytes.TrimPrefix(value, []byte(" "))
+		switch string(field) {
+		case "event":
+			s.event = append(s.event[:0], value...)
+		case "data":
+			if hasData {
+				s.data = append(s.data, '\n')
+			}
+			s.data = append(s.data, value...)
+			hasData = true
+		}
+	}
+}
+
+// readLine returns one line without its \n or \r\n.
+func (s *Reader) readLine() ([]byte, error) {
+	line, err := s.r.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		s.long = append(s.long[:0], line...)
+		for errors.Is(err, bufio.ErrBufferFull) {
+			line, err = s.r.ReadSlice('\n')
+			s.long = append(s.long, line...)
+		}
+		line = s.long
+	}
+	if len(line) == 0 && err != nil {
+		return nil, err
+	}
+	line = bytes.TrimSuffix(line, []byte("\n"))
+	return bytes.TrimSuffix(line, []byte("\r")), nil
+}
+
+// Writer writes SSE events, flushing after each one when w supports it.
+type Writer struct {
+	w   io.Writer
+	f   interface{ Flush() }
+	buf []byte
+}
+
+// NewWriter returns a Writer over w.
+func NewWriter(w io.Writer) *Writer {
+	f, _ := w.(interface{ Flush() })
+	return &Writer{w: w, f: f}
+}
+
+// Event writes one event. An empty name writes an unnamed event. data must
+// not contain newlines; JSON from encoding/json never does.
+func (w *Writer) Event(name string, data []byte) error {
+	b := w.buf[:0]
+	if name != "" {
+		b = append(append(append(b, "event: "...), name...), '\n')
+	}
+	b = append(append(append(b, "data: "...), data...), "\n\n"...)
+	w.buf = b
+	return w.write(b)
+}
+
+// Comment writes a comment line, useful as a keepalive.
+func (w *Writer) Comment(text string) error {
+	w.buf = append(append(append(w.buf[:0], ": "...), text...), "\n\n"...)
+	return w.write(w.buf)
+}
+
+func (w *Writer) write(b []byte) error {
+	if _, err := w.w.Write(b); err != nil {
+		return err
+	}
+	if w.f != nil {
+		w.f.Flush()
+	}
+	return nil
+}
+
+// Source is a stream of events. *Reader is one; adapters supply others,
+// such as a decoder for AWS eventstream framing.
+type Source interface {
+	Next() bool
+	Event() []byte
+	Data() []byte
+	Err() error
+}
+
+var _ Source = (*Reader)(nil)

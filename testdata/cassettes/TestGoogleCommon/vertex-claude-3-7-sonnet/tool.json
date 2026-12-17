@@ -1,0 +1,56 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://us-east5-aiplatform.googleapis.com/v1/projects/fantasy-playground-472418/locations/us-east5/publishers/anthropic/models/claude-3-7-sonnet@20250219:rawPredict",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_tokens\":4000,\"messages\":[{\"content\":[{\"text\":\"What's the weather in Florence,Italy?\",\"type\":\"text\"}],\"role\":\"user\"}],\"system\":[{\"text\":\"You are a helpful assistant\",\"type\":\"text\"}],\"tool_choice\":{\"disable_parallel_tool_use\":false,\"type\":\"auto\"},\"tools\":[{\"input_schema\":{\"properties\":{\"location\":{\"description\":\"the city\",\"type\":\"string\"}},\"required\":[\"location\"],\"type\":\"object\"},\"name\":\"weather\",\"description\":\"Get weather information for a location\"}],\"anthropic_version\":\"vertex-2023-10-16\"}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"model\":\"claude-3-7-sonnet-20250219\",\"id\":\"msg_vrtx_01L7SUBiWzE3rGECmhLHSZtU\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"I'll get the current weather information for Florence, Italy for you.\"},{\"type\":\"tool_use\",\"id\":\"toolu_vrtx_01PKrjavVyDh3fufyVCkCJ49\",\"name\":\"weather\",\"input\":{\"location\":\"Florence,Italy\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":394,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":68}}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://us-east5-aiplatform.googleapis.com/v1/projects/fantasy-playground-472418/locations/us-east5/publishers/anthropic/models/claude-3-7-sonnet@20250219:rawPredict",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_tokens\":4000,\"messages\":[{\"content\":[{\"text\":\"What's the weather in Florence,Italy?\",\"type\":\"text\"}],\"role\":\"user\"},{\"content\":[{\"text\":\"I'll get the current weather information for Florence, Italy for you.\",\"type\":\"text\"},{\"id\":\"toolu_vrtx_01PKrjavVyDh3fufyVCkCJ49\",\"input\":{\"location\":\"Florence,Italy\"},\"name\":\"weather\",\"type\":\"tool_use\"}],\"role\":\"assistant\"},{\"content\":[{\"tool_use_id\":\"toolu_vrtx_01PKrjavVyDh3fufyVCkCJ49\",\"content\":[{\"text\":\"40 C\",\"type\":\"text\"}],\"type\":\"tool_result\"}],\"role\":\"user\"}],\"system\":[{\"text\":\"You are a helpful assistant\",\"type\":\"text\"}],\"tool_choice\":{\"disable_parallel_tool_use\":false,\"type\":\"auto\"},\"tools\":[{\"input_schema\":{\"properties\":{\"location\":{\"description\":\"the city\",\"type\":\"string\"}},\"required\":[\"location\"],\"type\":\"object\"},\"name\":\"weather\",\"description\":\"Get weather information for a location\"}],\"anthropic_version\":\"vertex-2023-10-16\"}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"model\":\"claude-3-7-sonnet-20250219\",\"id\":\"msg_vrtx_01FsGwyqeLHKapS8XjDajNhG\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The current weather in Florence, Italy is quite hot at 40°C (104°F). This is extremely warm weather, typical of a summer heatwave in this region. If you're in Florence or planning to visit soon, I'd recommend staying hydrated, seeking shade when possible, and considering indoor activities during the hottest parts of the day.\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":476,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":77}}"
+  }
+ }
+]

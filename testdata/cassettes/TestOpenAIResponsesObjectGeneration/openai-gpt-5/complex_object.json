@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/responses",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_output_tokens\":4000,\"store\":false,\"input\":[{\"content\":[{\"text\":\"Generate information about 'The Lord of the Rings' book by J.R.R. Tolkien, including genres like fantasy and adventure, and its publication year (1954).\",\"type\":\"input_text\"}],\"role\":\"user\"}],\"model\":\"gpt-5\",\"text\":{\"format\":{\"name\":\"Book\",\"schema\":{\"additionalProperties\":false,\"properties\":{\"author\":{\"additionalProperties\":false,\"properties\":{\"name\":{\"description\":\"Author's name\",\"type\":\"string\"},\"nationality\":{\"description\":\"Author's nationality\",\"type\":\"string\"}},\"required\":[\"name\",\"nationality\"],\"type\":\"object\"},\"genres\":{\"description\":\"List of genres\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"published_year\":{\"description\":\"Year the book was published\",\"type\":\"integer\"},\"title\":{\"description\":\"The book title\",\"type\":\"string\"}},\"required\":[\"title\",\"author\",\"genres\",\"published_year\"],\"type\":\"object\"},\"type\":\"json_schema\"}}}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"resp_0847b706422580fd0169b319aac66c81a0856e18fe5f42e169\",\n  \"object\": \"response\",\n  \"created_at\": 1773345194,\n  \"status\": \"completed\",\n  \"background\": false,\n  \"billing\": {\n    \"payer\": \"developer\"\n  },\n  \"completed_at\": 1773345207,\n  \"error\": null,\n  \"frequency_penalty\": 0.0,\n  \"incomplete_details\": null,\n  \"instructions\": null,\n  \"max_output_tokens\": 4000,\n  \"max_tool_calls\": null,\n  \"model\": \"gpt-5-2025-08-07\",\n  \"output\": [\n    {\n      \"id\": \"rs_0847b706422580fd0169b319ab2dc081a08b7a1951374c3ca6\",\n      \"type\": \"reasoning\",\n      \"summary\": []\n    },\n    {\n      \"id\": \"msg_0847b706422580fd0169b319b6d08881a0ab5a70c7759e3ebb\",\n      \"type\": \"message\",\n      \"status\": \"completed\",\n      \"content\": [\n        {\n          \"type\": \"output_text\",\n          \"annotations\": [],\n          \"logprobs\": [],\n          \"text\": \"{\\\"author\\\":{\\\"name\\\":\\\"J.R.R. Tolkien\\\",\\\"nationality\\\":\\\"British\\\"},\\\"genres\\\":[\\\"Fantasy\\\",\\\"Adventure\\\",\\\"High fantasy\\\",\\\"Epic\\\"],\\\"published_year\\\":1954,\\\"title\\\":\\\"The Lord of the Rings\\\"}\"\n        }\n      ],\n      \"role\": \"assistant\"\n    }\n  ],\n  \"parallel_tool_calls\": true,\n  \"presence_penalty\": 0.0,\n  \"previous_response_id\": null,\n  \"prompt_cache_key\": null,\n  \"prompt_cache_retention\": null,\n  \"reasoning\": {\n    \"effort\": \"medium\",\n    \"summary\": null\n  },\n  \"safety_identifier\": null,\n  \"service_tier\": \"default\",\n  \"store\": false,\n  \"temperature\": 1.0,\n  \"text\": {\n    \"format\": {\n      \"type\": \"json_schema\",\n      \"description\": null,\n      \"name\": \"Book\",\n      \"schema\": {\n        \"additionalProperties\": false,\n        \"properties\": {\n          \"author\": {\n            \"additionalProperties\": false,\n            \"properties\": {\n              \"name\": {\n                \"description\": \"Author's name\",\n                \"type\": \"string\"\n              },\n              \"nationality\": {\n                \"description\": \"Author's nationality\",\n                \"type\": \"string\"\n              }\n            },\n            \"required\": [\n              \"name\",\n              \"nationality\"\n            ],\n            \"type\": \"object\"\n          },\n          \"genres\": {\n            \"description\": \"List of genres\",\n            \"items\": {\n              \"type\": \"string\"\n            },\n            \"type\": \"array\"\n          },\n          \"published_year\": {\n            \"description\": \"Year the book was published\",\n            \"type\": \"integer\"\n          },\n          \"title\": {\n            \"description\": \"The book title\",\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"title\",\n          \"author\",\n          \"genres\",\n          \"published_year\"\n        ],\n        \"type\": \"object\"\n      },\n      \"strict\": true\n    },\n    \"verbosity\": \"medium\"\n  },\n  \"tool_choice\": \"auto\",\n  \"tools\": [],\n  \"top_logprobs\": 0,\n  \"top_p\": 1.0,\n  \"truncation\": \"disabled\",\n  \"usage\": {\n    \"input_tokens\": 138,\n    \"input_tokens_details\": {\n      \"cached_tokens\": 0\n    },\n    \"output_tokens\": 664,\n    \"output_tokens_details\": {\n      \"reasoning_tokens\": 576\n    },\n    \"total_tokens\": 802\n  },\n  \"user\": null,\n  \"metadata\": {}\n}"
+  }
+ }
+]

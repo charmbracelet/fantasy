@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"Generate information about a person named Alice who is 30 years old and lives in Paris.\",\"role\":\"user\"}],\"model\":\"o4-mini\",\"max_completion_tokens\":4000,\"response_format\":{\"json_schema\":{\"name\":\"Person\",\"strict\":true,\"description\":\"A person with name, age, and city\",\"schema\":{\"additionalProperties\":false,\"properties\":{\"age\":{\"description\":\"The person's age\",\"type\":\"integer\"},\"city\":{\"description\":\"The city where the person lives\",\"type\":\"string\"},\"name\":{\"description\":\"The person's name\",\"type\":\"string\"}},\"required\":[\"name\",\"age\",\"city\"],\"type\":\"object\"}},\"type\":\"json_schema\"}}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"chatcmpl-DIgTJ1ouCm4Yvi5ScFjr91QgkVY20\",\n  \"object\": \"chat.completion\",\n  \"created\": 1773345537,\n  \"model\": \"o4-mini-2025-04-16\",\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\n        \"role\": \"assistant\",\n        \"content\": \"{\\\"age\\\":30,\\\"city\\\":\\\"Paris\\\",\\\"name\\\":\\\"Alice\\\"}\",\n        \"refusal\": null,\n        \"annotations\": []\n      },\n      \"finish_reason\": \"stop\"\n    }\n  ],\n  \"usage\": {\n    \"prompt_tokens\": 95,\n    \"completion_tokens\": 162,\n    \"total_tokens\": 257,\n    \"prompt_tokens_details\": {\n      \"cached_tokens\": 0,\n      \"audio_tokens\": 0\n    },\n    \"completion_tokens_details\": {\n      \"reasoning_tokens\": 128,\n      \"audio_tokens\": 0,\n      \"accepted_prediction_tokens\": 0,\n      \"rejected_prediction_tokens\": 0\n    }\n  },\n  \"service_tier\": \"default\",\n  \"system_fingerprint\": null\n}\n"
+  }
+ }
+]

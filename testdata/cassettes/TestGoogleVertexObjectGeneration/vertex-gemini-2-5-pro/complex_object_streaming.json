@@ -1,0 +1,27 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://us-east5-aiplatform.googleapis.com/v1beta1/projects/fantasy-playground-472418/locations/us-east5/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)",
+     "google-genai-sdk/1.49.0 gl-go/go1.26.1"
+    ]
+   },
+   "body": "{\"contents\":[{\"parts\":[{\"text\":\"Generate information about 'The Lord of the Rings' book by J.R.R. Tolkien, including genres like fantasy and adventure, and its publication year (1954).\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":4000,\"responseJsonSchema\":{\"properties\":{\"author\":{\"properties\":{\"name\":{\"description\":\"Author's name\",\"type\":\"string\"},\"nationality\":{\"description\":\"Author's nationality\",\"type\":\"string\"}},\"required\":[\"name\",\"nationality\"],\"type\":\"object\"},\"genres\":{\"description\":\"List of genres\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"published_year\":{\"description\":\"Year the book was published\",\"type\":\"integer\"},\"title\":{\"description\":\"The book title\",\"type\":\"string\"}},\"required\":[\"title\",\"author\",\"genres\",\"published_year\"],\"type\":\"object\"},\"responseMimeType\":\"application/json\"}}\n"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "text/event-stream"
+    ]
+   },
+   "body": "data: {\"candidates\": [{\"content\": {\"role\": \"model\",\"parts\": [{\"text\": \"{\\n  \\\"title\\\": \\\"The Lord of the Rings\\\",\\n  \\\"author\\\": {\\n    \\\"name\\\": \\\"J.R.R. Tolkien\\\",\\n    \\\"nationality\\\": \\\"British\\\"\\n  },\\n  \\\"genres\\\": [\\n    \\\"Fantasy\"}]}}],\"usageMetadata\": {\"trafficType\": \"ON_DEMAND\"},\"modelVersion\": \"gemini-2.5-pro\",\"createTime\": \"2026-03-12T18:08:22.490453Z\",\"responseId\": \"FgGzadX3HZ-Ew-UP4tT9sAY\"}\r\n\r\ndata: {\"candidates\": [{\"content\": {\"role\": \"model\",\"parts\": [{\"text\": \"\\\",\\n    \\\"Adventure\\\"\\n  ],\\n  \\\"published_year\\\": 1954\\n}\"}]},\"finishReason\": \"STOP\"}],\"usageMetadata\": {\"promptTokenCount\": 37,\"candidatesTokenCount\": 77,\"totalTokenCount\": 377,\"trafficType\": \"ON_DEMAND\",\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\": 37}],\"candidatesTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\": 77}],\"thoughtsTokenCount\": 263},\"modelVersion\": \"gemini-2.5-pro\",\"createTime\": \"2026-03-12T18:08:22.490453Z\",\"responseId\": \"FgGzadX3HZ-Ew-UP4tT9sAY\"}\r\n\r\n"
+  }
+ }
+]

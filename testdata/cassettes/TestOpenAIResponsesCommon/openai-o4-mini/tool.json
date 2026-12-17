@@ -1,0 +1,56 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/responses",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.33.1 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_output_tokens\":4000,\"store\":false,\"input\":[{\"content\":\"You are a helpful assistant\",\"role\":\"developer\"},{\"content\":[{\"text\":\"What's the weather in Florence,Italy?\",\"type\":\"input_text\"}],\"role\":\"user\"}],\"model\":\"o4-mini\",\"tool_choice\":\"auto\",\"tools\":[{\"strict\":false,\"parameters\":{\"properties\":{\"location\":{\"description\":\"the city\",\"type\":\"string\"}},\"required\":[\"location\"],\"type\":\"object\"},\"name\":\"weather\",\"description\":\"Get weather information for a location\",\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"resp_0ba36516ed812a52016a3c12380f80819f93a925db8fd1b650\",\n  \"object\": \"response\",\n  \"created_at\": 1782321720,\n  \"status\": \"completed\",\n  \"background\": false,\n  \"billing\": {\n    \"payer\": \"developer\"\n  },\n  \"completed_at\": 1782321722,\n  \"error\": null,\n  \"frequency_penalty\": 0.0,\n  \"incomplete_details\": null,\n  \"instructions\": null,\n  \"max_output_tokens\": 4000,\n  \"max_tool_calls\": null,\n  \"model\": \"o4-mini-2025-04-16\",\n  \"moderation\": null,\n  \"output\": [\n    {\n      \"id\": \"rs_0ba36516ed812a52016a3c1239082c819fa520dcf530ba1d0f\",\n      \"type\": \"reasoning\",\n      \"content\": [],\n      \"summary\": []\n    },\n    {\n      \"id\": \"fc_0ba36516ed812a52016a3c1239f854819f9cedba1904c99cfc\",\n      \"type\": \"function_call\",\n      \"status\": \"completed\",\n      \"arguments\": \"{\\\"location\\\":\\\"Florence, Italy\\\"}\",\n      \"call_id\": \"call_mNRPdaouMLQT0VFAO0oChvBL\",\n      \"name\": \"weather\"\n    }\n  ],\n  \"parallel_tool_calls\": true,\n  \"presence_penalty\": 0.0,\n  \"previous_response_id\": null,\n  \"prompt_cache_key\": null,\n  \"prompt_cache_retention\": \"in_memory\",\n  \"reasoning\": {\n    \"context\": \"current_turn\",\n    \"effort\": \"medium\",\n    \"summary\": null\n  },\n  \"safety_identifier\": null,\n  \"service_tier\": \"default\",\n  \"store\": false,\n  \"temperature\": 1.0,\n  \"text\": {\n    \"format\": {\n      \"type\": \"text\"\n    },\n    \"verbosity\": \"medium\"\n  },\n  \"tool_choice\": \"auto\",\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"description\": \"Get weather information for a location\",\n      \"name\": \"weather\",\n      \"parameters\": {\n        \"properties\": {\n          \"location\": {\n            \"description\": \"the city\",\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"location\"\n        ],\n        \"type\": \"object\"\n      },\n      \"strict\": false\n    }\n  ],\n  \"top_logprobs\": 0,\n  \"top_p\": 1.0,\n  \"truncation\": \"disabled\",\n  \"usage\": {\n    \"input_tokens\": 60,\n    \"input_tokens_details\": {\n      \"cached_tokens\": 0\n    },\n    \"output_tokens\": 176,\n    \"output_tokens_details\": {\n      \"reasoning_tokens\": 128\n    },\n    \"total_tokens\": 236\n  },\n  \"user\": null,\n  \"metadata\": {}\n}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/responses",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.33.1 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_output_tokens\":4000,\"store\":false,\"input\":[{\"content\":\"You are a helpful assistant\",\"role\":\"developer\"},{\"content\":[{\"text\":\"What's the weather in Florence,Italy?\",\"type\":\"input_text\"}],\"role\":\"user\"},{\"arguments\":\"{\\\"location\\\":\\\"Florence, Italy\\\"}\",\"call_id\":\"call_mNRPdaouMLQT0VFAO0oChvBL\",\"name\":\"weather\",\"type\":\"function_call\"},{\"call_id\":\"call_mNRPdaouMLQT0VFAO0oChvBL\",\"output\":\"40 C\",\"type\":\"function_call_output\"}],\"model\":\"o4-mini\",\"tool_choice\":\"auto\",\"tools\":[{\"strict\":false,\"parameters\":{\"properties\":{\"location\":{\"description\":\"the city\",\"type\":\"string\"}},\"required\":[\"location\"],\"type\":\"object\"},\"name\":\"weather\",\"description\":\"Get weather information for a location\",\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"resp_02f1d06fe2b66751016a3c123a6d5481a0bf4f10dddcb4574f\",\n  \"object\": \"response\",\n  \"created_at\": 1782321722,\n  \"status\": \"completed\",\n  \"background\": false,\n  \"billing\": {\n    \"payer\": \"developer\"\n  },\n  \"completed_at\": 1782321723,\n  \"error\": null,\n  \"frequency_penalty\": 0.0,\n  \"incomplete_details\": null,\n  \"instructions\": null,\n  \"max_output_tokens\": 4000,\n  \"max_tool_calls\": null,\n  \"model\": \"o4-mini-2025-04-16\",\n  \"moderation\": null,\n  \"output\": [\n    {\n      \"id\": \"msg_02f1d06fe2b66751016a3c123ad80881a089811753d80bdd48\",\n      \"type\": \"message\",\n      \"status\": \"completed\",\n      \"content\": [\n        {\n          \"type\": \"output_text\",\n          \"annotations\": [],\n          \"logprobs\": [],\n          \"text\": \"The current temperature in Florence, Italy, is 40\\u00b0C. It\\u2019s quite hot\\u2014be sure to stay hydrated and avoid prolonged sun exposure during peak afternoon hours. If you need more details like humidity, wind speed, or a forecast, just let me know!\"\n        }\n      ],\n      \"role\": \"assistant\"\n    }\n  ],\n  \"parallel_tool_calls\": true,\n  \"presence_penalty\": 0.0,\n  \"previous_response_id\": null,\n  \"prompt_cache_key\": null,\n  \"prompt_cache_retention\": \"in_memory\",\n  \"reasoning\": {\n    \"context\": \"current_turn\",\n    \"effort\": \"medium\",\n    \"summary\": null\n  },\n  \"safety_identifier\": null,\n  \"service_tier\": \"default\",\n  \"store\": false,\n  \"temperature\": 1.0,\n  \"text\": {\n    \"format\": {\n      \"type\": \"text\"\n    },\n    \"verbosity\": \"medium\"\n  },\n  \"tool_choice\": \"auto\",\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"description\": \"Get weather information for a location\",\n      \"name\": \"weather\",\n      \"parameters\": {\n        \"properties\": {\n          \"location\": {\n            \"description\": \"the city\",\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"location\"\n        ],\n        \"type\": \"object\"\n      },\n      \"strict\": false\n    }\n  ],\n  \"top_logprobs\": 0,\n  \"top_p\": 1.0,\n  \"truncation\": \"disabled\",\n  \"usage\": {\n    \"input_tokens\": 89,\n    \"input_tokens_details\": {\n      \"cached_tokens\": 0\n    },\n    \"output_tokens\": 57,\n    \"output_tokens_details\": {\n      \"reasoning_tokens\": 0\n    },\n    \"total_tokens\": 146\n  },\n  \"user\": null,\n  \"metadata\": {}\n}"
+  }
+ }
+]

@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.anthropic.com/v1/messages",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_tokens\":4000,\"messages\":[{\"content\":[{\"text\":\"Generate information about 'The Lord of the Rings' book by J.R.R. Tolkien, including genres like fantasy and adventure, and its publication year (1954).\",\"type\":\"text\"}],\"role\":\"user\"}],\"model\":\"claude-sonnet-4-20250514\",\"tool_choice\":{\"name\":\"Book\",\"disable_parallel_tool_use\":false,\"type\":\"tool\"},\"tools\":[{\"input_schema\":{\"properties\":{\"author\":{\"properties\":{\"name\":{\"description\":\"Author's name\",\"type\":\"string\"},\"nationality\":{\"description\":\"Author's nationality\",\"type\":\"string\"}},\"required\":[\"name\",\"nationality\"],\"type\":\"object\"},\"genres\":{\"description\":\"List of genres\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"published_year\":{\"description\":\"Year the book was published\",\"type\":\"integer\"},\"title\":{\"description\":\"The book title\",\"type\":\"string\"}},\"required\":[\"title\",\"author\",\"genres\",\"published_year\"],\"type\":\"object\"},\"name\":\"Book\",\"description\":\"A book with title, author, genres, and publication year\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"model\":\"claude-sonnet-4-20250514\",\"id\":\"msg_01HQZPasXEBKmgaBp3D6kdFd\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_01G8s8Xj75FJKwAQkFFAhRJy\",\"name\":\"Book\",\"input\":{\"title\":\"The Lord of the Rings\",\"author\":{\"name\":\"J.R.R. Tolkien\",\"nationality\":\"British\"},\"genres\":[\"fantasy\",\"adventure\"],\"published_year\":1954},\"caller\":{\"type\":\"direct\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":549,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"cache_creation\":{\"ephemeral_5m_input_tokens\":0,\"ephemeral_1h_input_tokens\":0},\"output_tokens\":116,\"service_tier\":\"standard\",\"inference_geo\":\"not_available\"}}"
+  }
+ }
+]

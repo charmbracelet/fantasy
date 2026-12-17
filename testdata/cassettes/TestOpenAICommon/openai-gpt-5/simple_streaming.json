@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.33.1 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant\",\"role\":\"system\"},{\"content\":\"Say hi in Portuguese\",\"role\":\"user\"}],\"model\":\"gpt-5\",\"max_completion_tokens\":4000,\"stream_options\":{\"include_usage\":true},\"stream\":true}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "text/event-stream; charset=utf-8"
+    ]
+   },
+   "body": "data: {\"id\":\"chatcmpl-DuLddZr4DRHJOM0r9PiSog78i9fIY\",\"object\":\"chat.completion.chunk\",\"created\":1782321917,\"model\":\"gpt-5-2025-08-07\",\"service_tier\":\"default\",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"refusal\":null},\"finish_reason\":null}],\"usage\":null,\"obfuscation\":\"mbRezgIrEH\"}\n\ndata: {\"id\":\"chatcmpl-DuLddZr4DRHJOM0r9PiSog78i9fIY\",\"object\":\"chat.completion.chunk\",\"created\":1782321917,\"model\":\"gpt-5-2025-08-07\",\"service_tier\":\"default\",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Olá\"},\"finish_reason\":null}],\"usage\":null,\"obfuscation\":\"6PfkJQFAw\"}\n\ndata: {\"id\":\"chatcmpl-DuLddZr4DRHJOM0r9PiSog78i9fIY\",\"object\":\"chat.completion.chunk\",\"created\":1782321917,\"model\":\"gpt-5-2025-08-07\",\"service_tier\":\"default\",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":null}],\"usage\":null,\"obfuscation\":\"NJwRWoooWcp\"}\n\ndata: {\"id\":\"chatcmpl-DuLddZr4DRHJOM0r9PiSog78i9fIY\",\"object\":\"chat.completion.chunk\",\"created\":1782321917,\"model\":\"gpt-5-2025-08-07\",\"service_tier\":\"default\",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null,\"obfuscation\":\"RZdMG9\"}\n\ndata: {\"id\":\"chatcmpl-DuLddZr4DRHJOM0r9PiSog78i9fIY\",\"object\":\"chat.completion.chunk\",\"created\":1782321917,\"model\":\"gpt-5-2025-08-07\",\"service_tier\":\"default\",\"system_fingerprint\":null,\"choices\":[],\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":75,\"total_tokens\":94,\"prompt_tokens_details\":{\"cached_tokens\":0,\"audio_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":64,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0}},\"obfuscation\":\"haKPyvbhUp\"}\n\ndata: [DONE]\n\n"
+  }
+ }
+]

@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.groq.com/openai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant\",\"role\":\"system\"},{\"content\":\"Say hi in Portuguese\",\"role\":\"user\"}],\"model\":\"moonshotai/kimi-k2-instruct-0905\",\"max_tokens\":4000}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"chatcmpl-6a0f3262-12b3-44b8-8253-8c1cad4415d5\",\"object\":\"chat.completion\",\"created\":1773345612,\"model\":\"moonshotai/kimi-k2-instruct-0905\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Olá!\"},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"queue_time\":0.194572138,\"prompt_tokens\":20,\"prompt_time\":0.010962163,\"completion_tokens\":4,\"completion_time\":0.009096914,\"total_tokens\":24,\"total_time\":0.020059077},\"usage_breakdown\":null,\"system_fingerprint\":\"fp_00c37775b7\",\"x_groq\":{\"id\":\"req_01kkht589efqdsj9kpsy67f2sk\",\"seed\":1322261444},\"service_tier\":\"on_demand\"}\n"
+  }
+ }
+]

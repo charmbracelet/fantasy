@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"Generate information about 'The Lord of the Rings' book by J.R.R. Tolkien, including genres like fantasy and adventure, and its publication year (1954).\",\"role\":\"user\"}],\"model\":\"gpt-4o\",\"max_tokens\":4000,\"response_format\":{\"json_schema\":{\"name\":\"Book\",\"strict\":true,\"description\":\"A book with title, author, genres, and publication year\",\"schema\":{\"additionalProperties\":false,\"properties\":{\"author\":{\"additionalProperties\":false,\"properties\":{\"name\":{\"description\":\"Author's name\",\"type\":\"string\"},\"nationality\":{\"description\":\"Author's nationality\",\"type\":\"string\"}},\"required\":[\"name\",\"nationality\"],\"type\":\"object\"},\"genres\":{\"description\":\"List of genres\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"published_year\":{\"description\":\"Year the book was published\",\"type\":\"integer\"},\"title\":{\"description\":\"The book title\",\"type\":\"string\"}},\"required\":[\"title\",\"author\",\"genres\",\"published_year\"],\"type\":\"object\"}},\"type\":\"json_schema\"}}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"chatcmpl-DIgPpnnBOUcrX4LrD5A74X9krJj97\",\n  \"object\": \"chat.completion\",\n  \"created\": 1773345321,\n  \"model\": \"gpt-4o-2024-08-06\",\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\n        \"role\": \"assistant\",\n        \"content\": \"{\\\"author\\\":{\\\"name\\\":\\\"J.R.R. Tolkien\\\",\\\"nationality\\\":\\\"British\\\"},\\\"genres\\\":[\\\"Fantasy\\\",\\\"Adventure\\\",\\\"Epic\\\",\\\"High Fantasy\\\"],\\\"published_year\\\":1954,\\\"title\\\":\\\"The Lord of the Rings\\\"}\",\n        \"refusal\": null,\n        \"annotations\": []\n      },\n      \"logprobs\": null,\n      \"finish_reason\": \"stop\"\n    }\n  ],\n  \"usage\": {\n    \"prompt_tokens\": 160,\n    \"completion_tokens\": 43,\n    \"total_tokens\": 203,\n    \"prompt_tokens_details\": {\n      \"cached_tokens\": 0,\n      \"audio_tokens\": 0\n    },\n    \"completion_tokens_details\": {\n      \"reasoning_tokens\": 0,\n      \"audio_tokens\": 0,\n      \"accepted_prediction_tokens\": 0,\n      \"rejected_prediction_tokens\": 0\n    }\n  },\n  \"service_tier\": \"default\",\n  \"system_fingerprint\": \"fp_4d96cd32fd\"\n}\n"
+  }
+ }
+]

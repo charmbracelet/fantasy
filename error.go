@@ -1,0 +1,98 @@
+package fantasy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+// ErrorKind classifies a failure so callers can decide what to do
+// without matching strings.
+type ErrorKind uint8
+
+const (
+	ErrUnknown           ErrorKind = iota
+	ErrAuth                        // bad or missing credentials, or forbidden
+	ErrRateLimit                   // slow down; RetryAfter may say how long
+	ErrQuota                       // out of credit or quota; retrying won't help
+	ErrOverloaded                  // the API is overloaded or unavailable
+	ErrTransient                   // network failure, reset, timeout or 5xx
+	ErrContextOverflow             // the prompt is too long for the model
+	ErrInvalidRequest              // the API rejected the request; see Param
+	ErrNotFound                    // unknown model or endpoint
+	ErrContentFilter               // blocked by a safety filter
+	ErrReasoningRejected           // replayed reasoning was not accepted
+	ErrCanceled                    // the context was canceled
+)
+
+var errorKindNames = [...]string{
+	ErrUnknown:           "unknown",
+	ErrAuth:              "auth",
+	ErrRateLimit:         "rate_limit",
+	ErrQuota:             "quota",
+	ErrOverloaded:        "overloaded",
+	ErrTransient:         "transient",
+	ErrContextOverflow:   "context_overflow",
+	ErrInvalidRequest:    "invalid_request",
+	ErrNotFound:          "not_found",
+	ErrContentFilter:     "content_filter",
+	ErrReasoningRejected: "reasoning_rejected",
+	ErrCanceled:          "canceled",
+}
+
+func (k ErrorKind) String() string {
+	if int(k) < len(errorKindNames) {
+		return errorKindNames[k]
+	}
+	return errorKindNames[ErrUnknown]
+}
+
+// Error is a failure from a model API.
+type Error struct {
+	Kind       ErrorKind
+	API        string // wire API, e.g. "messages"
+	Status     int    // HTTP status, 0 if none
+	Code       string // provider error code, e.g. "insufficient_quota"
+	Param      string // rejected request parameter, when reported
+	Message    string
+	RequestID  string
+	RetryAfter time.Duration
+	Header     http.Header
+	Body       []byte
+	Cause      error
+}
+
+func (e *Error) Error() string {
+	msg := e.Message
+	if msg == "" && e.Cause != nil {
+		msg = e.Cause.Error()
+	}
+	if e.Status != 0 {
+		return fmt.Sprintf("%s: %s (%d): %s", e.API, e.Kind, e.Status, msg)
+	}
+	return fmt.Sprintf("%s: %s: %s", e.API, e.Kind, msg)
+}
+
+func (e *Error) Unwrap() error { return e.Cause }
+
+// Retryable reports whether the same request may succeed later.
+func (e *Error) Retryable() bool {
+	switch e.Kind {
+	case ErrRateLimit, ErrOverloaded, ErrTransient:
+		return true
+	}
+	return false
+}
+
+// KindOf returns the kind of err, or ErrUnknown.
+func KindOf(err error) ErrorKind {
+	if e, ok := errors.AsType[*Error](err); ok {
+		return e.Kind
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ErrCanceled
+	}
+	return ErrUnknown
+}

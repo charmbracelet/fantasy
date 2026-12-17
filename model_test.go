@@ -1,0 +1,91 @@
+package fantasy
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"iter"
+	"reflect"
+	"testing"
+)
+
+func stream(events ...Event) Model {
+	return ModelFunc(func(context.Context, *Request) iter.Seq2[Event, error] {
+		return func(yield func(Event, error) bool) {
+			for _, e := range events {
+				if !yield(e, nil) {
+					return
+				}
+			}
+		}
+	})
+}
+
+func TestCollect(t *testing.T) {
+	text := TextPart("hello")
+	call := ToolCallPart(ToolCall{ID: "1", Name: "read", Input: []byte(`{"path":"a"}`)})
+	m := stream(
+		Event{Kind: EventStart, Info: &ResponseInfo{ID: "r1", Model: "m"}},
+		Event{Kind: EventPartStart, Index: 0, Part: &Part{Kind: PartText}},
+		Event{Kind: EventTextDelta, Index: 0, Delta: "hel"},
+		Event{Kind: EventTextDelta, Index: 0, Delta: "lo"},
+		Event{Kind: EventPartEnd, Index: 0, Part: &text},
+		Event{Kind: EventUsage, Usage: &Usage{InputTokens: 10}},
+		Event{Kind: EventPartStart, Index: 1, Part: &Part{Kind: PartToolCall, ToolCall: &ToolCall{ID: "1", Name: "read"}}},
+		Event{Kind: EventPartEnd, Index: 1, Part: &call},
+		Event{Kind: EventUsage, Usage: &Usage{OutputTokens: 5}},
+		Event{Kind: EventFinish, Finish: FinishToolCalls},
+	)
+	r, err := Generate(t.Context(), m, &Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Text() != "hello" || r.Finish != FinishToolCalls || r.Info.ID != "r1" {
+		t.Fatalf("%+v", r)
+	}
+	if r.Usage != (Usage{InputTokens: 10, OutputTokens: 5}) {
+		t.Fatalf("usage %+v", r.Usage)
+	}
+	if calls := r.Message.ToolCalls(); len(calls) != 1 || calls[0].Name != "read" {
+		t.Fatalf("calls %+v", calls)
+	}
+}
+
+func TestCollectNoFinish(t *testing.T) {
+	_, err := Collect(stream(Event{Kind: EventStart}).Stream(t.Context(), nil))
+	if !errors.Is(err, ErrNoFinish) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestMessageJSONRoundTrip(t *testing.T) {
+	in := []Message{
+		User("hi"),
+		{Role: RoleAssistant, Parts: []Part{
+			{Kind: PartReasoning, Reasoning: &Reasoning{Text: "hmm", Signature: []byte{0, 0xff, 'x'}, Producer: "messages/claude"}},
+			ToolCallPart(ToolCall{ID: "1", Name: "read", Input: []byte(`{"n":12345678901234567890}`)}),
+		}},
+		{Role: RoleTool, Parts: []Part{ToolResultPart(ToolResult{CallID: "1", Name: "read", Parts: []Part{TextPart("ok")}})}},
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []Message
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(in, out) {
+		t.Fatalf("round trip changed:\n%s", b)
+	}
+}
+
+func TestKindOf(t *testing.T) {
+	err := error(&Error{Kind: ErrRateLimit})
+	if KindOf(errors.Join(errors.New("x"), err)) != ErrRateLimit {
+		t.Fatal("wrapped kind lost")
+	}
+	if KindOf(context.Canceled) != ErrCanceled {
+		t.Fatal("canceled")
+	}
+}

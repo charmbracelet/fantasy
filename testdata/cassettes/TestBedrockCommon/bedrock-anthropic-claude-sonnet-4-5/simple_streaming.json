@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-4-5-20250929-v1%3A0/invoke-with-response-stream",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_tokens\":4000,\"messages\":[{\"content\":[{\"text\":\"Say hi in Portuguese\",\"type\":\"text\"}],\"role\":\"user\"}],\"system\":[{\"text\":\"You are a helpful assistant\",\"type\":\"text\"}],\"anthropic_version\":\"bedrock-2023-05-31\"}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/vnd.amazon.eventstream"
+    ]
+   },
+   "body": "\u0000\u0000\u0002�\u0000\u0000\u0000Ku\u00124�\u000b:event-type\u0007\u0000\u0005chunk\r:content-type\u0007\u0000\u0010application/json\r:message-type\u0007\u0000\u0005event{\"bytes\":\"eyJ0eXBlIjoibWVzc2FnZV9zdGFydCIsIm1lc3NhZ2UiOnsibW9kZWwiOiJjbGF1ZGUtc29ubmV0LTQtNS0yMDI1MDkyOSIsImlkIjoibXNnX2JkcmtfMDE4UW1YeHdmUXRyZUw1UzNtZDdORXVEIiwidHlwZSI6Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50IiwiY29udGVudCI6W10sInN0b3BfcmVhc29uIjpudWxsLCJzdG9wX3NlcXVlbmNlIjpudWxsLCJ1c2FnZSI6eyJpbnB1dF90b2tlbnMiOjE2LCJjYWNoZV9jcmVhdGlvbl9pbnB1dF90b2tlbnMiOjAsImNhY2hlX3JlYWRfaW5wdXRfdG9rZW5zIjowLCJjYWNoZV9jcmVhdGlvbiI6eyJlcGhlbWVyYWxfNW1faW5wdXRfdG9rZW5zIjowLCJlcGhlbWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfSwib3V0cHV0X3Rva2VucyI6NH19fQ==\",\"p\":\"abcdefghijklmnopqrs\"}���\u0006\u0000\u0000\u0001\u0015\u0000\u0000\u0000K�p�\u0026\u000b:event-type\u0007\u0000\u0005chunk\r:content-type\u0007\u0000\u0010application/json\r:message-type\u0007\u0000\u0005event{\"bytes\":\"eyJ0eXBlIjoiY29udGVudF9ibG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW50X2Jsb2NrIjp7InR5cGUiOiJ0ZXh0IiwidGV4dCI6IiJ9fQ==\",\"p\":\"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012\"}��G�\u0000\u0000\u0000�\u0000\u0000\u0000K\u0004��\\\u000b:event-type\u0007\u0000\u0005chunk\r:content-type\u0007\u0000\u0010application/json\r:message-type\u0007\u0000\u0005event{\"bytes\":\"eyJ0eXBlIjoiY29udGVudF9ibG9ja19kZWx0YSIsImluZGV4IjowLCJkZWx0YSI6eyJ0eXBlIjoidGV4dF9kZWx0YSIsInRleHQiOiJPbMOhISJ9fQ==\",\"p\":\"abcdefghijklmnopqrs\"}�Z��\u0000\u0000\u0000�\u0000\u0000\u0000K����\u000b:event-type\u0007\u0000\u0005chunk\r:content-type\u0007\u0000\u0010application/json\r:message-type\u0007\u0000\u0005event{\"bytes\":\"eyJ0eXBlIjoiY29udGVudF9ibG9ja19zdG9wIiwiaW5kZXgiOjB9\",\"p\":\"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345678\"}�x-h\u0000\u0000\u0001)\u0000\u0000\u0000K��١\u000b:event-type\u0007\u0000\u0005chunk\r:content-type\u0007\u0000\u0010application/json\r:message-type\u0007\u0000\u0005event{\"bytes\":\"eyJ0eXBlIjoibWVzc2FnZV9kZWx0YSIsImRlbHRhIjp7InN0b3BfcmVhc29uIjoiZW5kX3R1cm4iLCJzdG9wX3NlcXVlbmNlIjpudWxsfSwidXNhZ2UiOnsib3V0cHV0X3Rva2VucyI6N319\",\"p\":\"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\"}��x�\u0000\u0000\u0001L\u0000\u0000\u0000K�s!�\u000b:event-type\u0007\u0000\u0005chunk\r:content-type\u0007\u0000\u0010application/json\r:message-type\u0007\u0000\u0005event{\"bytes\":\"eyJ0eXBlIjoibWVzc2FnZV9zdG9wIiwiYW1hem9uLWJlZHJvY2staW52b2NhdGlvbk1ldHJpY3MiOnsiaW5wdXRUb2tlbkNvdW50IjoxNiwib3V0cHV0VG9rZW5Db3VudCI6NywiaW52b2NhdGlvbkxhdGVuY3kiOjE2MTMsImZpcnN0Qnl0ZUxhdGVuY3kiOjE0ODl9fQ==\",\"p\":\"abcdefghijklmnopqr\"}:\u001a�="
+  }
+ }
+]

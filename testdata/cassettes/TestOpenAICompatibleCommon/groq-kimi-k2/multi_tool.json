@@ -1,0 +1,56 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.groq.com/openai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\",\"role\":\"system\"},{\"content\":\"Add and multiply the number 2 and 3\",\"role\":\"user\"}],\"model\":\"moonshotai/kimi-k2-instruct-0905\",\"max_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"add\",\"strict\":false,\"description\":\"Add two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"multiply\",\"strict\":false,\"description\":\"Multiply two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"chatcmpl-062b781b-b680-460e-b8c9-ec1d8fce6df9\",\"object\":\"chat.completion\",\"created\":1773345614,\"model\":\"moonshotai/kimi-k2-instruct-0905\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"I'll add and multiply 2 and 3 for you.\",\"tool_calls\":[{\"id\":\"functions.add:0\",\"type\":\"function\",\"function\":{\"name\":\"add\",\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\"}},{\"id\":\"functions.multiply:1\",\"type\":\"function\",\"function\":{\"name\":\"multiply\",\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"queue_time\":0.199896963,\"prompt_tokens\":205,\"prompt_time\":0.042576435,\"completion_tokens\":53,\"completion_time\":0.149338403,\"total_tokens\":258,\"total_time\":0.191914838},\"usage_breakdown\":null,\"system_fingerprint\":\"fp_05df423bab\",\"x_groq\":{\"id\":\"req_01kkht5a6nfzxtkc3tsg6bsh65\",\"seed\":491682413},\"service_tier\":\"on_demand\"}\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.groq.com/openai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\",\"role\":\"system\"},{\"content\":\"Add and multiply the number 2 and 3\",\"role\":\"user\"},{\"content\":\"I'll add and multiply 2 and 3 for you.\",\"tool_calls\":[{\"id\":\"functions.add:0\",\"function\":{\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\",\"name\":\"add\"},\"type\":\"function\"},{\"id\":\"functions.multiply:1\",\"function\":{\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\",\"name\":\"multiply\"},\"type\":\"function\"}],\"role\":\"assistant\"},{\"content\":\"5\",\"tool_call_id\":\"functions.add:0\",\"role\":\"tool\"},{\"content\":\"6\",\"tool_call_id\":\"functions.multiply:1\",\"role\":\"tool\"}],\"model\":\"moonshotai/kimi-k2-instruct-0905\",\"max_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"add\",\"strict\":false,\"description\":\"Add two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"name\":\"multiply\",\"strict\":false,\"description\":\"Multiply two numbers\",\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"chatcmpl-30fc98d9-2d82-4085-b639-2709664bc6c3\",\"object\":\"chat.completion\",\"created\":1773345614,\"model\":\"moonshotai/kimi-k2-instruct-0905\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Here are the results:\\n- Addition: 2 + 3 = **5**\\n- Multiplication: 2 × 3 = **6**\"},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"queue_time\":0.192768557,\"prompt_tokens\":295,\"prompt_time\":0.094786521,\"completion_tokens\":31,\"completion_time\":0.074686642,\"total_tokens\":326,\"total_time\":0.169473163},\"usage_breakdown\":null,\"system_fingerprint\":\"fp_241bc7119c\",\"x_groq\":{\"id\":\"req_01kkht5aq5fzxr9z5y8yrcpmy4\",\"seed\":1916015797},\"service_tier\":\"on_demand\"}\n"
+  }
+ }
+]

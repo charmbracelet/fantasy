@@ -1,0 +1,56 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.x.ai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant\",\"role\":\"system\"},{\"content\":\"What's the weather in Florence,Italy?\",\"role\":\"user\"}],\"model\":\"grok-code-fast-1\",\"max_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"weather\",\"strict\":false,\"description\":\"Get weather information for a location\",\"parameters\":{\"properties\":{\"location\":{\"description\":\"the city\",\"type\":\"string\"}},\"required\":[\"location\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"588c646e-3ff8-b5ef-e436-5927c085f6f1\",\"object\":\"chat.completion\",\"created\":1773345577,\"model\":\"grok-code-fast-1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"## Processing user request  \\n- The user asked about the weather in Florence, Italy.  \\n- Need to retrieve weather information for this specific location.  \\n\\n## Preparing weather query  \\n- Identified Florence, Italy as the location for the weather request.  \\n- Formatting the query to get weather details for Florence, Italy.\",\"tool_calls\":[{\"id\":\"call_12966055\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"location\\\":\\\"Florence,Italy\\\"}\"},\"type\":\"function\"}],\"refusal\":null},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":390,\"completion_tokens\":26,\"total_tokens\":513,\"prompt_tokens_details\":{\"text_tokens\":390,\"audio_tokens\":0,\"image_tokens\":0,\"cached_tokens\":192},\"completion_tokens_details\":{\"reasoning_tokens\":97,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0},\"num_sources_used\":0,\"cost_in_usd_ticks\":2279400},\"system_fingerprint\":\"fp_99052e9f23\"}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.x.ai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant\",\"role\":\"system\"},{\"content\":\"What's the weather in Florence,Italy?\",\"role\":\"user\"},{\"tool_calls\":[{\"id\":\"call_12966055\",\"function\":{\"arguments\":\"{\\\"location\\\":\\\"Florence,Italy\\\"}\",\"name\":\"weather\"},\"type\":\"function\"}],\"role\":\"assistant\",\"reasoning_content\":\"## Processing user request  \\n- The user asked about the weather in Florence, Italy.  \\n- Need to retrieve weather information for this specific location.  \\n\\n## Preparing weather query  \\n- Identified Florence, Italy as the location for the weather request.  \\n- Formatting the query to get weather details for Florence, Italy.\"},{\"content\":\"40 C\",\"tool_call_id\":\"call_12966055\",\"role\":\"tool\"}],\"model\":\"grok-code-fast-1\",\"max_tokens\":4000,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"weather\",\"strict\":false,\"description\":\"Get weather information for a location\",\"parameters\":{\"properties\":{\"location\":{\"description\":\"the city\",\"type\":\"string\"}},\"required\":[\"location\"],\"type\":\"object\"}},\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"4a155ca7-6685-0356-cc05-e02816ae2806\",\"object\":\"chat.completion\",\"created\":1773345584,\"model\":\"grok-code-fast-1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"The current temperature in Florence, Italy, is 40°C. If you need more details like humidity or forecast, let me know!\",\"reasoning_content\":\"## Delivering weather information  \\n- Found the current temperature in Florence, Italy, is 40°C.  \\n- This matches the user's request for weather, so it's the key information to share.  \\n- Noted the tool only provided the temperature, so that's the complete answer.  \\n- Ensuring the response is helpful by sticking to the given data.\",\"refusal\":null},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":526,\"completion_tokens\":27,\"total_tokens\":625,\"prompt_tokens_details\":{\"text_tokens\":526,\"audio_tokens\":0,\"image_tokens\":0,\"cached_tokens\":512},\"completion_tokens_details\":{\"reasoning_tokens\":72,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0},\"num_sources_used\":0,\"cost_in_usd_ticks\":1615400},\"system_fingerprint\":\"fp_99052e9f23\"}"
+  }
+ }
+]

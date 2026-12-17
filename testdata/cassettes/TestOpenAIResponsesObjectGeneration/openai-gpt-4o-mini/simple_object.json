@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/responses",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_output_tokens\":4000,\"store\":false,\"input\":[{\"content\":[{\"text\":\"Generate information about a person named Alice who is 30 years old and lives in Paris.\",\"type\":\"input_text\"}],\"role\":\"user\"}],\"model\":\"gpt-4o-mini\",\"text\":{\"format\":{\"name\":\"Person\",\"schema\":{\"additionalProperties\":false,\"properties\":{\"age\":{\"description\":\"The person's age\",\"type\":\"integer\"},\"city\":{\"description\":\"The city where the person lives\",\"type\":\"string\"},\"name\":{\"description\":\"The person's name\",\"type\":\"string\"}},\"required\":[\"name\",\"age\",\"city\"],\"type\":\"object\"},\"type\":\"json_schema\"}}}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"resp_0e4307a7d5c3a0f50169b319944394819c80c2da0f3391b34c\",\n  \"object\": \"response\",\n  \"created_at\": 1773345172,\n  \"status\": \"completed\",\n  \"background\": false,\n  \"billing\": {\n    \"payer\": \"developer\"\n  },\n  \"completed_at\": 1773345173,\n  \"error\": null,\n  \"frequency_penalty\": 0.0,\n  \"incomplete_details\": null,\n  \"instructions\": null,\n  \"max_output_tokens\": 4000,\n  \"max_tool_calls\": null,\n  \"model\": \"gpt-4o-mini-2024-07-18\",\n  \"output\": [\n    {\n      \"id\": \"msg_0e4307a7d5c3a0f50169b3199537b0819c87440bdccc49790c\",\n      \"type\": \"message\",\n      \"status\": \"completed\",\n      \"content\": [\n        {\n          \"type\": \"output_text\",\n          \"annotations\": [],\n          \"logprobs\": [],\n          \"text\": \"{\\\"age\\\":30,\\\"city\\\":\\\"Paris\\\",\\\"name\\\":\\\"Alice\\\"}\"\n        }\n      ],\n      \"role\": \"assistant\"\n    }\n  ],\n  \"parallel_tool_calls\": true,\n  \"presence_penalty\": 0.0,\n  \"previous_response_id\": null,\n  \"prompt_cache_key\": null,\n  \"prompt_cache_retention\": null,\n  \"reasoning\": {\n    \"effort\": null,\n    \"summary\": null\n  },\n  \"safety_identifier\": null,\n  \"service_tier\": \"default\",\n  \"store\": false,\n  \"temperature\": 1.0,\n  \"text\": {\n    \"format\": {\n      \"type\": \"json_schema\",\n      \"description\": null,\n      \"name\": \"Person\",\n      \"schema\": {\n        \"additionalProperties\": false,\n        \"properties\": {\n          \"age\": {\n            \"description\": \"The person's age\",\n            \"type\": \"integer\"\n          },\n          \"city\": {\n            \"description\": \"The city where the person lives\",\n            \"type\": \"string\"\n          },\n          \"name\": {\n            \"description\": \"The person's name\",\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"name\",\n          \"age\",\n          \"city\"\n        ],\n        \"type\": \"object\"\n      },\n      \"strict\": true\n    },\n    \"verbosity\": \"medium\"\n  },\n  \"tool_choice\": \"auto\",\n  \"tools\": [],\n  \"top_logprobs\": 0,\n  \"top_p\": 1.0,\n  \"truncation\": \"disabled\",\n  \"usage\": {\n    \"input_tokens\": 82,\n    \"input_tokens_details\": {\n      \"cached_tokens\": 0\n    },\n    \"output_tokens\": 14,\n    \"output_tokens_details\": {\n      \"reasoning_tokens\": 0\n    },\n    \"total_tokens\": 96\n  },\n  \"user\": null,\n  \"metadata\": {}\n}"
+  }
+ }
+]

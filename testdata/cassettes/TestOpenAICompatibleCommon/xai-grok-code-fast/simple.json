@@ -1,0 +1,29 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.x.ai/v1/chat/completions",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.12.2 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"messages\":[{\"content\":\"You are a helpful assistant\",\"role\":\"system\"},{\"content\":\"Say hi in Portuguese\",\"role\":\"user\"}],\"model\":\"grok-code-fast-1\",\"max_tokens\":4000}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\"id\":\"94304843-211b-1151-e4af-a41f7a69a9bc\",\"object\":\"chat.completion\",\"created\":1773345561,\"model\":\"grok-code-fast-1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Olá!\",\"reasoning_content\":\"## Considering the Request  \\n- The user asked to \\\"Say hi in Portuguese,\\\" a straightforward request for a greeting.  \\n- As Grok, the response should be helpful, truthful, and natural, aligning with guidelines for economy.  \\n\\n## Exploring Greeting Options  \\n- Common Portuguese greetings include \\\"Oi\\\" (informal hi) and \\\"Olá\\\" (more formal hello).  \\n- \\\"Oi tudo bem?\\\" is another option, meaning \\\"Hi, how are you?\\\" but may be too conversational here.  \\n\\n## Deciding the Response  \\n- Given the simple request, \\\"Olá!\\\" or \\\"Oi!\\\" would suffice, with \\\"Olá\\\" feeling appropriately polite.  \\n- No additional translation or explanation is needed, as the user likely expects just the greeting.\",\"refusal\":null},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":213,\"completion_tokens\":2,\"total_tokens\":471,\"prompt_tokens_details\":{\"text_tokens\":213,\"audio_tokens\":0,\"image_tokens\":0,\"cached_tokens\":192},\"completion_tokens_details\":{\"reasoning_tokens\":256,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0},\"num_sources_used\":0,\"cost_in_usd_ticks\":3950400},\"system_fingerprint\":\"fp_99052e9f23\"}"
+  }
+ }
+]

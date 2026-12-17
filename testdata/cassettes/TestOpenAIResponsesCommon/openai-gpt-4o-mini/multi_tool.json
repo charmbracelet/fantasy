@@ -1,0 +1,56 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/responses",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.33.1 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_output_tokens\":4000,\"store\":false,\"input\":[{\"content\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\",\"role\":\"system\"},{\"content\":[{\"text\":\"Add and multiply the number 2 and 3\",\"type\":\"input_text\"}],\"role\":\"user\"}],\"model\":\"gpt-4o-mini\",\"tool_choice\":\"auto\",\"tools\":[{\"strict\":false,\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"},\"name\":\"add\",\"description\":\"Add two numbers\",\"type\":\"function\"},{\"strict\":false,\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"},\"name\":\"multiply\",\"description\":\"Multiply two numbers\",\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"resp_0080d7ac46927739016a3c1210cb8481a08ebce3627ac5b681\",\n  \"object\": \"response\",\n  \"created_at\": 1782321680,\n  \"status\": \"completed\",\n  \"background\": false,\n  \"billing\": {\n    \"payer\": \"developer\"\n  },\n  \"completed_at\": 1782321681,\n  \"error\": null,\n  \"frequency_penalty\": 0.0,\n  \"incomplete_details\": null,\n  \"instructions\": null,\n  \"max_output_tokens\": 4000,\n  \"max_tool_calls\": null,\n  \"model\": \"gpt-4o-mini-2024-07-18\",\n  \"moderation\": null,\n  \"output\": [\n    {\n      \"id\": \"fc_0080d7ac46927739016a3c1211ead881a0b79e8c154b90ea97\",\n      \"type\": \"function_call\",\n      \"status\": \"completed\",\n      \"arguments\": \"{\\\"a\\\":2,\\\"b\\\":3}\",\n      \"call_id\": \"call_4duuhyRqgE5yacjdB7N3qLs3\",\n      \"name\": \"add\"\n    },\n    {\n      \"id\": \"fc_0080d7ac46927739016a3c1211eae481a09556917026b86270\",\n      \"type\": \"function_call\",\n      \"status\": \"completed\",\n      \"arguments\": \"{\\\"a\\\":2,\\\"b\\\":3}\",\n      \"call_id\": \"call_R9NaXdicUFYsl6ROHrFdxe2A\",\n      \"name\": \"multiply\"\n    }\n  ],\n  \"parallel_tool_calls\": true,\n  \"presence_penalty\": 0.0,\n  \"previous_response_id\": null,\n  \"prompt_cache_key\": null,\n  \"prompt_cache_retention\": \"in_memory\",\n  \"reasoning\": {\n    \"context\": null,\n    \"effort\": null,\n    \"summary\": null\n  },\n  \"safety_identifier\": null,\n  \"service_tier\": \"default\",\n  \"store\": false,\n  \"temperature\": 1.0,\n  \"text\": {\n    \"format\": {\n      \"type\": \"text\"\n    },\n    \"verbosity\": \"medium\"\n  },\n  \"tool_choice\": \"auto\",\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"description\": \"Add two numbers\",\n      \"name\": \"add\",\n      \"parameters\": {\n        \"properties\": {\n          \"a\": {\n            \"description\": \"first number\",\n            \"type\": \"integer\"\n          },\n          \"b\": {\n            \"description\": \"second number\",\n            \"type\": \"integer\"\n          }\n        },\n        \"required\": [\n          \"a\",\n          \"b\"\n        ],\n        \"type\": \"object\"\n      },\n      \"strict\": false\n    },\n    {\n      \"type\": \"function\",\n      \"description\": \"Multiply two numbers\",\n      \"name\": \"multiply\",\n      \"parameters\": {\n        \"properties\": {\n          \"a\": {\n            \"description\": \"first number\",\n            \"type\": \"integer\"\n          },\n          \"b\": {\n            \"description\": \"second number\",\n            \"type\": \"integer\"\n          }\n        },\n        \"required\": [\n          \"a\",\n          \"b\"\n        ],\n        \"type\": \"object\"\n      },\n      \"strict\": false\n    }\n  ],\n  \"top_logprobs\": 0,\n  \"top_p\": 1.0,\n  \"truncation\": \"disabled\",\n  \"usage\": {\n    \"input_tokens\": 108,\n    \"input_tokens_details\": {\n      \"cached_tokens\": 0\n    },\n    \"output_tokens\": 51,\n    \"output_tokens_details\": {\n      \"reasoning_tokens\": 0\n    },\n    \"total_tokens\": 159\n  },\n  \"user\": null,\n  \"metadata\": {}\n}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "url": "https://api.openai.com/v1/responses",
+   "headers": {
+    "Accept": [
+     "application/json"
+    ],
+    "Content-Type": [
+     "application/json"
+    ],
+    "User-Agent": [
+     "Charm-Fantasy/0.33.1 (https://charm.land/fantasy)"
+    ]
+   },
+   "body": "{\"max_output_tokens\":4000,\"store\":false,\"input\":[{\"content\":\"You are a helpful assistant. CRITICAL: Always use both add and multiply at the same time ALWAYS.\",\"role\":\"system\"},{\"content\":[{\"text\":\"Add and multiply the number 2 and 3\",\"type\":\"input_text\"}],\"role\":\"user\"},{\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\",\"call_id\":\"call_4duuhyRqgE5yacjdB7N3qLs3\",\"name\":\"add\",\"type\":\"function_call\"},{\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\",\"call_id\":\"call_R9NaXdicUFYsl6ROHrFdxe2A\",\"name\":\"multiply\",\"type\":\"function_call\"},{\"call_id\":\"call_4duuhyRqgE5yacjdB7N3qLs3\",\"output\":\"5\",\"type\":\"function_call_output\"},{\"call_id\":\"call_R9NaXdicUFYsl6ROHrFdxe2A\",\"output\":\"6\",\"type\":\"function_call_output\"}],\"model\":\"gpt-4o-mini\",\"tool_choice\":\"auto\",\"tools\":[{\"strict\":false,\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"},\"name\":\"add\",\"description\":\"Add two numbers\",\"type\":\"function\"},{\"strict\":false,\"parameters\":{\"properties\":{\"a\":{\"description\":\"first number\",\"type\":\"integer\"},\"b\":{\"description\":\"second number\",\"type\":\"integer\"}},\"required\":[\"a\",\"b\"],\"type\":\"object\"},\"name\":\"multiply\",\"description\":\"Multiply two numbers\",\"type\":\"function\"}]}"
+  },
+  "response": {
+   "code": 200,
+   "headers": {
+    "Content-Type": [
+     "application/json"
+    ]
+   },
+   "body": "{\n  \"id\": \"resp_04d1a373cc2cf018016a3c12123434819cb99f7203d1a18223\",\n  \"object\": \"response\",\n  \"created_at\": 1782321682,\n  \"status\": \"completed\",\n  \"background\": false,\n  \"billing\": {\n    \"payer\": \"developer\"\n  },\n  \"completed_at\": 1782321684,\n  \"error\": null,\n  \"frequency_penalty\": 0.0,\n  \"incomplete_details\": null,\n  \"instructions\": null,\n  \"max_output_tokens\": 4000,\n  \"max_tool_calls\": null,\n  \"model\": \"gpt-4o-mini-2024-07-18\",\n  \"moderation\": null,\n  \"output\": [\n    {\n      \"id\": \"msg_04d1a373cc2cf018016a3c1213f5d0819c979f8a206a2cf048\",\n      \"type\": \"message\",\n      \"status\": \"completed\",\n      \"content\": [\n        {\n          \"type\": \"output_text\",\n          \"annotations\": [],\n          \"logprobs\": [],\n          \"text\": \"The results are as follows:\\n- **Addition**: 2 + 3 = 5\\n- **Multiplication**: 2 \\u00d7 3 = 6\"\n        }\n      ],\n      \"role\": \"assistant\"\n    }\n  ],\n  \"parallel_tool_calls\": true,\n  \"presence_penalty\": 0.0,\n  \"previous_response_id\": null,\n  \"prompt_cache_key\": null,\n  \"prompt_cache_retention\": \"in_memory\",\n  \"reasoning\": {\n    \"context\": null,\n    \"effort\": null,\n    \"summary\": null\n  },\n  \"safety_identifier\": null,\n  \"service_tier\": \"default\",\n  \"store\": false,\n  \"temperature\": 1.0,\n  \"text\": {\n    \"format\": {\n      \"type\": \"text\"\n    },\n    \"verbosity\": \"medium\"\n  },\n  \"tool_choice\": \"auto\",\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"description\": \"Add two numbers\",\n      \"name\": \"add\",\n      \"parameters\": {\n        \"properties\": {\n          \"a\": {\n            \"description\": \"first number\",\n            \"type\": \"integer\"\n          },\n          \"b\": {\n            \"description\": \"second number\",\n            \"type\": \"integer\"\n          }\n        },\n        \"required\": [\n          \"a\",\n          \"b\"\n        ],\n        \"type\": \"object\"\n      },\n      \"strict\": false\n    },\n    {\n      \"type\": \"function\",\n      \"description\": \"Multiply two numbers\",\n      \"name\": \"multiply\",\n      \"parameters\": {\n        \"properties\": {\n          \"a\": {\n            \"description\": \"first number\",\n            \"type\": \"integer\"\n          },\n          \"b\": {\n            \"description\": \"second number\",\n            \"type\": \"integer\"\n          }\n        },\n        \"required\": [\n          \"a\",\n          \"b\"\n        ],\n        \"type\": \"object\"\n      },\n      \"strict\": false\n    }\n  ],\n  \"top_logprobs\": 0,\n  \"top_p\": 1.0,\n  \"truncation\": \"disabled\",\n  \"usage\": {\n    \"input_tokens\": 154,\n    \"input_tokens_details\": {\n      \"cached_tokens\": 0\n    },\n    \"output_tokens\": 36,\n    \"output_tokens_details\": {\n      \"reasoning_tokens\": 0\n    },\n    \"total_tokens\": 190\n  },\n  \"user\": null,\n  \"metadata\": {}\n}"
+  }
+ }
+]

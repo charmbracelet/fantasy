@@ -1,6 +1,8 @@
 package cassette
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -35,5 +37,23 @@ func TestBinaryBodies(t *testing.T) {
 	b := is[0].ResponseBody()
 	if len(b) < 16 || b[0] != 0 {
 		t.Fatalf("eventstream body looks wrong: % x", b[:min(16, len(b))])
+	}
+}
+
+// TestNoSecrets fails if a recorded cassette contains something that looks
+// like a credential.
+func TestNoSecrets(t *testing.T) {
+	files, _ := filepath.Glob("../../testdata/cassettes/*/*/*.json")
+	more, _ := filepath.Glob("../../testdata/cassettes/*/*.json")
+	for _, f := range append(files, more...) {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, needle := range []string{"sk-ant-api", "sk-proj-", "AKIA", `"Authorization"`, `"X-Api-Key"`} {
+			if bytes.Contains(b, []byte(needle)) {
+				t.Errorf("%s contains %q", f, needle)
+			}
+		}
 	}
 }

@@ -1,7 +1,6 @@
 package messages
 
 import (
-	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -51,8 +50,7 @@ func statusError(err error) error {
 	if !ok {
 		return transport.NetError(API, err)
 	}
-	var body ErrorResponse
-	_ = json.Unmarshal(se.Body, &body) // a foreign body (proxy HTML) leaves it empty
+	body := parseError(se.Body)
 	fe := se.Classify(API, body.Error.Type, body.Error.Message, nil)
 	fe.Kind = errorKind(fe.Kind, body.Error.Type, body.Error.Message)
 	if fe.RequestID == "" {

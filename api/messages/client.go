@@ -2,7 +2,7 @@ package messages
 
 import (
 	"context"
-	"encoding/json/v2"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"iter"
@@ -65,7 +65,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		switch {
 		case isJSON(resp.Header):
 			var r Response
-			if err := json.UnmarshalRead(resp.Body, &r); err != nil {
+			if err := r.UnmarshalJSONFrom(jsontext.NewDecoder(resp.Body)); err != nil {
 				yield(fantasy.Event{}, transport.NetError(API, err))
 				return
 			}

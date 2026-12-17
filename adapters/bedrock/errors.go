@@ -2,8 +2,9 @@ package bedrock
 
 import (
 	"bytes"
-	"encoding/json/v2"
+	"encoding/json/jsontext"
 	"strings"
+	"unicode"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/transport"
@@ -41,15 +42,61 @@ func ExceptionKind(code, message string) fantasy.ErrorKind {
 	return fantasy.ErrUnknown
 }
 
+// awsError is an AWS JSON error body: {"message"|"Message", "__type",
+// "code"|"Code"}.
 type awsError struct {
-	Message string `json:"message,case:ignore"`
-	Type    string `json:"__type"`
-	Code    string `json:"code,case:ignore"`
+	Message string
+	Type    string
+	Code    string
+}
+
+// parseAWSError reads an AWS error body by hand; anything that is not a
+// JSON object leaves it empty.
+func parseAWSError(b []byte) (e awsError) {
+	d := jsontext.NewDecoder(bytes.NewReader(b))
+	if t, err := d.ReadToken(); err != nil || t.Kind() != '{' {
+		return e
+	}
+	for d.PeekKind() == '"' {
+		k, err := d.ReadToken()
+		if err != nil {
+			return e
+		}
+		name := k.String()
+		if d.PeekKind() != '"' {
+			if d.SkipValue() != nil {
+				return e
+			}
+			continue
+		}
+		v, err := d.ReadToken()
+		if err != nil {
+			return e
+		}
+		switch {
+		case name == "__type":
+			e.Type = v.String()
+		case looseName(name) == "message":
+			e.Message = v.String()
+		case looseName(name) == "code":
+			e.Code = v.String()
+		}
+	}
+	return e
+}
+
+// looseName folds case and drops '_' and '-', as v2's case:ignore did.
+func looseName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '_' || r == '-' {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, s)
 }
 
 func exceptionError(code string, payload []byte) *fantasy.Error {
-	var e awsError
-	_ = json.Unmarshal(payload, &e)
+	e := parseAWSError(payload)
 	code = firstNonEmpty(code, e.Code, e.Type)
 	return &fantasy.Error{
 		Kind:    ExceptionKind(code, e.Message),
@@ -64,8 +111,7 @@ func exceptionError(code string, payload []byte) *fantasy.Error {
 // Bedrock names the error in X-Amzn-ErrorType and puts {"message"} in the
 // body rather than Anthropic's error envelope.
 func ClassifyStatus(se *transport.StatusError) *fantasy.Error {
-	var e awsError
-	_ = json.Unmarshal(se.Body, &e)
+	e := parseAWSError(se.Body)
 	code, _, _ := strings.Cut(se.Header.Get("X-Amzn-Errortype"), ":")
 	code = firstNonEmpty(code, e.Code, e.Type)
 	fe := se.Classify(API, code, e.Message, nil)

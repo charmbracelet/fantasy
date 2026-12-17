@@ -181,3 +181,125 @@ func FuzzStreamEvent(f *testing.F) {
 		}
 	})
 }
+
+// refBlock and refResponse mirror the wire types without their decoders,
+// so reflective v2 decoding is the oracle for the hand-written ones.
+type (
+	refBlock struct {
+		Type         string                    `json:"type"`
+		Text         string                    `json:"text,omitzero"`
+		Source       *Source                   `json:"source,omitzero"`
+		Title        string                    `json:"title,omitzero"`
+		Context      string                    `json:"context,omitzero"`
+		Thinking     string                    `json:"thinking,omitzero"`
+		Signature    string                    `json:"signature,omitzero"`
+		Data         string                    `json:"data,omitzero"`
+		ID           string                    `json:"id,omitzero"`
+		Name         string                    `json:"name,omitzero"`
+		Input        jsontext.Value            `json:"input,omitzero"`
+		ToolUseID    string                    `json:"tool_use_id,omitzero"`
+		Content      []refBlock                `json:"content,omitzero"`
+		IsError      bool                      `json:"is_error,omitzero"`
+		CacheControl *CacheControl             `json:"cache_control,omitzero"`
+		Extra        map[string]jsontext.Value `json:",embed"`
+	}
+	refResponse struct {
+		ID           string                    `json:"id"`
+		Type         string                    `json:"type"`
+		Role         string                    `json:"role"`
+		Model        string                    `json:"model"`
+		Content      []refBlock                `json:"content"`
+		StopReason   string                    `json:"stop_reason,omitzero"`
+		StopSequence string                    `json:"stop_sequence,omitzero"`
+		Usage        Usage                     `json:"usage"`
+		Extra        map[string]jsontext.Value `json:",embed"`
+	}
+)
+
+// toRef converts a decoded block to the oracle's shape; opaque blocks are
+// decoded from their Raw JSON, which must hold everything.
+func toRef(t *testing.T, b ContentBlock) refBlock {
+	if b.Raw != nil {
+		var r refBlock
+		if err := json.Unmarshal(b.Raw, &r); err != nil {
+			t.Fatalf("raw %s: %v", b.Raw, err)
+		}
+		if !opaque(r.Type) || r.Type != b.Type {
+			t.Fatalf("type %q kept raw as %q", r.Type, b.Type)
+		}
+		return r
+	}
+	r := refBlock{Type: b.Type, Text: b.Text, Source: b.Source, Title: b.Title, Context: b.Context, Thinking: b.Thinking,
+		Signature: b.Signature, Data: b.Data, ID: b.ID, Name: b.Name, Input: b.Input, ToolUseID: b.ToolUseID,
+		IsError: b.IsError, CacheControl: b.CacheControl, Extra: b.Extra}
+	if b.Content != nil {
+		r.Content = []refBlock{}
+	}
+	for _, c := range b.Content {
+		r.Content = append(r.Content, toRef(t, c))
+	}
+	return r
+}
+
+// canonNoNull is canon with null members removed: the hand decoders treat
+// null as absent, reflection keeps a literal null in jsontext.Value fields.
+func canonNoNull(v any) string {
+	b, _ := json.Marshal(v)
+	var x any
+	json.Unmarshal(b, &x)
+	var strip func(any) any
+	strip = func(x any) any {
+		switch x := x.(type) {
+		case map[string]any:
+			for k, v := range x {
+				if v == nil {
+					delete(x, k)
+				} else {
+					x[k] = strip(v)
+				}
+			}
+		case []any:
+			for i := range x {
+				x[i] = strip(x[i])
+			}
+		}
+		return x
+	}
+	out, _ := json.Marshal(strip(x), json.Deterministic(true))
+	return string(out)
+}
+
+func FuzzResponse(f *testing.F) {
+	files, _ := filepath.Glob("../../testdata/cassettes/TestAnthropic*/*.json")
+	more, _ := filepath.Glob("../../testdata/cassettes/TestAnthropic*/*/*.json")
+	for _, p := range append(files, more...) {
+		is, _ := cassette.Load(p)
+		for i := range is {
+			if !is[i].IsStream() {
+				f.Add(is[i].ResponseBody())
+			}
+		}
+	}
+	f.Add([]byte(`{"id":"m","content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA==","x":1}},{"type":"mystery","a":[1]}]}],"usage":{"input_tokens":1,"service_tier":"s"},"container":null}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var ref refResponse
+		if json.Unmarshal(data, &ref) != nil {
+			return // the hand decoder may be more lenient (string content)
+		}
+		var got Response
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("reflective ok, hand decoder failed: %v\n%s", err, data)
+		}
+		g := refResponse{ID: got.ID, Type: got.Type, Role: got.Role, Model: got.Model, StopReason: got.StopReason,
+			StopSequence: got.StopSequence, Usage: got.Usage, Extra: got.Extra}
+		if got.Content != nil {
+			g.Content = []refBlock{}
+		}
+		for _, b := range got.Content {
+			g.Content = append(g.Content, toRef(t, b))
+		}
+		if a, b := canonNoNull(g), canonNoNull(ref); a != b {
+			t.Fatalf("mismatch on %s\nhand %s\nref  %s", data, a, b)
+		}
+	})
+}

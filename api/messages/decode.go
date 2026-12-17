@@ -3,7 +3,6 @@ package messages
 import (
 	"bytes"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 )
@@ -146,7 +145,7 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 			i, err = readInt(d)
 			e.Index = int(i)
 		case "message":
-			err = e.Message.decode(d, s)
+			err = e.Message.decode(d, s, false)
 		case "content_block":
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err == nil {
@@ -155,19 +154,9 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "delta":
 			err = e.Delta.decode(d, s)
 		case "usage":
-			err = e.Usage.decode(d, s)
+			err = e.Usage.decode(d, s, false)
 		case "error":
-			err = object(d, s, func(name []byte) (err error) {
-				switch string(name) {
-				case "type":
-					e.Error.Type, err = readString(d, s)
-				case "message":
-					e.Error.Message, err = readString(d, s)
-				default:
-					err = d.SkipValue()
-				}
-				return err
-			})
+			err = e.Error.decode(d, s)
 		default:
 			err = d.SkipValue()
 		}
@@ -175,8 +164,9 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 	})
 }
 
-// decode reads the message_start header: id, model and usage.
-func (r *Response) decode(d *jsontext.Decoder, s *[]byte) error {
+// decode reads a message. The stream (message_start) wants only the
+// header; full also reads content, stop details and unknown members.
+func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 	return object(d, s, func(name []byte) (err error) {
 		switch string(name) {
 		case "id":
@@ -188,9 +178,21 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "type":
 			r.Type, err = readName(d, s)
 		case "usage":
-			err = r.Usage.decode(d, s)
+			err = r.Usage.decode(d, s, full)
 		default:
-			err = d.SkipValue()
+			if !full {
+				return d.SkipValue()
+			}
+			switch string(name) {
+			case "content":
+				err = r.Content.UnmarshalJSONFrom(d)
+			case "stop_reason":
+				r.StopReason, err = readName(d, s)
+			case "stop_sequence":
+				r.StopSequence, err = readString(d, s)
+			default:
+				err = extra(d, &r.Extra, name)
+			}
 		}
 		return err
 	})
@@ -270,7 +272,7 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
 	})
 }
 
-func (u *Usage) decode(d *jsontext.Decoder, s *[]byte) error {
+func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 	return object(d, s, func(name []byte) (err error) {
 		switch string(name) {
 		case "input_tokens":
@@ -282,7 +284,10 @@ func (u *Usage) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "cache_read_input_tokens":
 			u.CacheReadInputTokens, err = readInt(d)
 		default:
-			err = d.SkipValue()
+			if !full {
+				return d.SkipValue()
+			}
+			err = extra(d, &u.Extra, name)
 		}
 		return err
 	})
@@ -307,43 +312,5 @@ func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
 	if x.dec.PeekKind() != 0 {
 		return errors.New("messages: trailing data after event")
 	}
-	return nil
-}
-
-// blockFields is ContentBlock without its methods, for reflective decoding.
-type blockFields ContentBlock
-
-// UnmarshalJSONFrom decodes a block with the same split as the stream;
-// modeled types are then decoded in full.
-func (b *ContentBlock) UnmarshalJSONFrom(d *jsontext.Decoder) error {
-	v, err := d.ReadValue()
-	if err != nil {
-		return err
-	}
-	*b = ContentBlock{}
-	if err := b.split(v); err != nil || b.Raw != nil {
-		return err
-	}
-	*b = ContentBlock{}
-	return json.Unmarshal(v, (*blockFields)(b))
-}
-
-// UnmarshalJSONFrom accepts a string as one text block.
-func (c *Content) UnmarshalJSONFrom(d *jsontext.Decoder) error {
-	switch d.PeekKind() {
-	case '"':
-		var scratch []byte
-		text, err := readString(d, &scratch)
-		*c = Content{{Type: BlockText, Text: text}}
-		return err
-	case 'n':
-		*c = nil
-		return d.SkipValue()
-	}
-	var blocks []ContentBlock
-	if err := json.UnmarshalDecode(d, &blocks); err != nil {
-		return err
-	}
-	*c = blocks
 	return nil
 }

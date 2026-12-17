@@ -3,7 +3,6 @@ package messages
 import (
 	"encoding/base64"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"maps"
 	"strings"
 	"time"
@@ -279,11 +278,8 @@ func appendPart(blocks Content, p *fantasy.Part, role fantasy.Role, model string
 		}
 		raw := pv.Data
 		if cc != nil {
-			v, err := json.Marshal(cc)
-			if err == nil {
-				raw, err = setMember(raw, "cache_control", v)
-			}
-			if err != nil {
+			var err error
+			if raw, err = setMember(raw, "cache_control", cc.json()); err != nil {
 				return nil, invalid("messages", "provider block: "+err.Error())
 			}
 		}

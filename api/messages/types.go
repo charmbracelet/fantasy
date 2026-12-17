@@ -111,7 +111,7 @@ type ContentBlock struct {
 	CacheControl *CacheControl `json:"cache_control,omitzero"`
 
 	// Extra holds unmodeled members of a modeled block (citations, caller);
-	// its keys must not repeat modeled names.
+	// a key that names a modeled member replaces it.
 	Extra map[string]jsontext.Value `json:",embed"`
 	// Raw is the whole block when Type is not modeled (server_tool_use,
 	// web_search_tool_result, computer use, ...); see opaque.

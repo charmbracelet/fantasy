@@ -4,10 +4,11 @@
 package bedrock
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -76,7 +77,8 @@ func moveBetas(w *messages.Request, h http.Header) error {
 	h.Del("Anthropic-Beta")
 	var betas []string
 	if v, ok := w.Extra["anthropic_beta"]; ok {
-		if err := json.Unmarshal(v, &betas); err != nil {
+		var err error
+		if betas, err = stringArray(v); err != nil {
 			return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: "anthropic_beta", Message: "anthropic_beta must be an array of strings", Cause: err}
 		}
 	}
@@ -90,10 +92,39 @@ func moveBetas(w *messages.Request, h http.Header) error {
 	if len(betas) == 0 {
 		return nil
 	}
-	b, err := json.Marshal(betas)
-	if err != nil {
-		return err
+	b := []byte{'['}
+	for i, s := range betas {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b, _ = jsontext.AppendQuote(b, s) // header values are valid UTF-8 or mangled like the body
 	}
-	w.Extra["anthropic_beta"] = b
+	w.Extra["anthropic_beta"] = append(b, ']')
 	return nil
+}
+
+// stringArray decodes a JSON array of strings (or null) by hand; this
+// package avoids encoding/json/v2, whose init alone costs ~270 KiB.
+func stringArray(v jsontext.Value) ([]string, error) {
+	d := jsontext.NewDecoder(bytes.NewReader(v))
+	t, err := d.ReadToken()
+	if err != nil || t.Kind() == 'n' {
+		return nil, err
+	}
+	if t.Kind() != '[' {
+		return nil, errors.New("not an array")
+	}
+	var out []string
+	for d.PeekKind() != ']' {
+		t, err := d.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		if t.Kind() != '"' {
+			return nil, errors.New("not a string")
+		}
+		out = append(out, t.String())
+	}
+	_, err = d.ReadToken()
+	return out, err
 }

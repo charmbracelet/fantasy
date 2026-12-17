@@ -29,12 +29,12 @@ type v1Person struct {
 	FirstName string
 }
 
-type node struct {
-	Type       string          `json:"type"`
-	Properties map[string]node `json:"properties"`
-	Required   []string        `json:"required"`
-	Items      *node           `json:"items"`
-	Ref        string          `json:"$ref"`
+type v1node struct {
+	Type       string            `json:"type"`
+	Properties map[string]v1node `json:"properties"`
+	Required   []string          `json:"required"`
+	Items      *v1node           `json:"items"`
+	Ref        string            `json:"$ref"`
 }
 
 // TestV1Compat compares against schemas recorded from v1's
@@ -77,7 +77,7 @@ func TestV1Compat(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.typ.Name(), func(t *testing.T) {
-			var v1, v2 node
+			var v1, v2 v1node
 			if err := jsonv2.Unmarshal([]byte(tt.v1), &v1); err != nil {
 				t.Fatal(err)
 			}

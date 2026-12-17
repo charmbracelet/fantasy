@@ -2,13 +2,13 @@ package schema
 
 import (
 	"cmp"
-	"encoding/json/jsontext"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 )
 
+// field is a struct member as encoding/json/v2 sees it.
 type field struct {
 	name     string
 	goName   string
@@ -16,82 +16,67 @@ type field struct {
 	index    []int
 	hasName  bool
 	required bool
-	opts     opts
+	str      bool
+	desc     string
+	enum     string
+	via      string // unexported embedded pointer the field is promoted through
 }
 
-type structInfo struct {
-	fields   []field
-	required int
-	fallback reflect.Type // embedded map or jsontext.Value catching unknown members
-}
-
-// structFields resolves t's JSON members the way encoding/json/v2 does:
+// structFields lists root's JSON members the way encoding/json/v2 does:
 // breadth-first over embedded structs, keeping the dominant field for
-// each name, ordered by field index.
-func structFields(root reflect.Type) (*structInfo, error) {
+// each name, in field-index order. It also returns the dominant embedded
+// map or jsontext.Value that catches unknown members, if any. The caller
+// has already let v2 reject invalid tags, conflicting names and bad
+// embeds, so only valid structs get here.
+func structFields(root reflect.Type) ([]field, reflect.Type, error) {
 	type entry struct {
 		typ   reflect.Type
 		index []int
 		visit bool
+		via   string
 	}
-	queue := []entry{{root, nil, true}}
+	queue := []entry{{typ: root, visit: true}}
 	seen := map[reflect.Type]bool{root: true}
-	var all []field
+	all := make([]field, 0, root.NumField())
 	var fallbacks []field
 	for qi := 0; qi < len(queue); qi++ {
 		qe := queue[qi]
-		t := qe.typ
-		for i := range t.NumField() {
-			sf := t.Field(i)
+		for i := range qe.typ.NumField() {
+			sf := qe.typ.Field(i)
 			tag := sf.Tag.Get("json")
-			if tag == "-" || (!sf.IsExported() && !sf.Anonymous) {
+			if tag == "-" || !sf.IsExported() && !sf.Anonymous {
 				continue
 			}
-			f := field{
-				goName: sf.Name,
-				typ:    sf.Type,
-				index:  append(append(make([]int, 0, len(qe.index)+1), qe.index...), i),
-			}
-			flags, err := parseTag(&f, sf, tag)
-			if err != nil {
-				return nil, err
+			f, embed := parseField(sf, tag)
+			f.index = sf.Index
+			if qe.index != nil {
+				f.index = append(slices.Clip(qe.index), i)
 			}
 			tf := sf.Type
-			if tf.Kind() == reflect.Pointer {
+			if tf.Kind() == reflect.Pointer && tf.Name() == "" {
 				tf = tf.Elem()
 			}
-			embed := flags.embed
-			if sf.Anonymous && !f.hasName {
+			if embed || sf.Anonymous && !f.hasName {
 				if tf.Kind() != reflect.Struct {
-					if !sf.IsExported() {
-						continue
-					}
-					return nil, fmt.Errorf("embedded field %v.%s of non-struct type needs a JSON name", t, sf.Name)
-				}
-				embed = true
-			}
-			if embed {
-				if flags != (tagFlags{embed: flags.embed}) || f.opts != (opts{}) {
-					return nil, fmt.Errorf("embedded field %v.%s cannot have options other than embed", t, sf.Name)
-				}
-				switch {
-				case tf.Kind() == reflect.Struct:
-					if qe.visit {
-						queue = append(queue, entry{tf, f.index, !seen[tf]})
-					}
-					seen[tf] = true
-				case tf == reflect.TypeFor[jsontext.Value]() || tf.Kind() == reflect.Map && tf.Key().Kind() == reflect.String:
 					f.typ = tf
 					fallbacks = append(fallbacks, f)
-				default:
-					return nil, fmt.Errorf("embed field %v.%s must be a struct, a map with string keys, or jsontext.Value", t, sf.Name)
+					continue
 				}
+				via := qe.via
+				if !sf.IsExported() && sf.Type.Kind() == reflect.Pointer {
+					via = sf.Name
+				}
+				if qe.visit {
+					queue = append(queue, entry{tf, f.index, !seen[tf], via})
+				}
+				seen[tf] = true
 				continue
 			}
-			if !sf.IsExported() {
-				continue
+			if !sf.IsExported() && sf.Type.Kind() == reflect.Pointer {
+				// v2 accepts the tag but cannot allocate the pointer.
+				return nil, nil, fmt.Errorf("%v field %s is a pointer to an unexported struct, which encoding/json/v2 cannot allocate", qe.typ, sf.Name)
 			}
-			f.required = !flags.omitempty && !flags.omitzero
+			f.via = qe.via
 			all = append(all, f)
 		}
 	}
@@ -114,17 +99,17 @@ func structFields(root reflect.Type) (*structInfo, error) {
 		all = all[n:]
 	}
 	slices.SortFunc(out, func(x, y field) int { return slices.Compare(x.index, y.index) })
-
-	info := &structInfo{fields: out}
 	for _, f := range out {
-		if f.required {
-			info.required++
+		if f.via != "" {
+			return nil, nil, fmt.Errorf("%v field %s is promoted through embedded pointer %s to an unexported struct, which encoding/json/v2 cannot allocate", root, f.goName, f.via)
 		}
 	}
+
+	var fallback reflect.Type
 	if n := len(fallbacks); n == 1 || n > 1 && len(fallbacks[0].index) != len(fallbacks[1].index) {
-		info.fallback = fallbacks[0].typ
+		fallback = fallbacks[0].typ
 	}
-	return info, nil
+	return out, fallback, nil
 }
 
 func boolCmp(x, y bool) int {
@@ -137,52 +122,25 @@ func boolCmp(x, y bool) int {
 	return -1
 }
 
-type tagFlags struct {
-	embed, omitempty, omitzero bool
-}
-
-// parseTag reads the json, description and enum tags into f.
-func parseTag(f *field, sf reflect.StructField, tag string) (tagFlags, error) {
-	var flags tagFlags
-	f.name = sf.Name
-	name, rest, _ := strings.Cut(tag, ",")
-	if strings.HasPrefix(name, "'") {
-		// Single-quoted names may hold commas; v2 allows them.
-		end := strings.IndexByte(tag[1:], '\'')
-		if end < 0 {
-			return flags, fmt.Errorf("field %s has malformed json tag %q", sf.Name, tag)
-		}
-		name, rest = tag[1:end+1], strings.TrimPrefix(tag[end+2:], ",")
-	}
+// parseField reads a json tag v2 has already accepted. Go 1.27 rejects
+// quoted names and options, so the grammar is just name(,option)*.
+func parseField(sf reflect.StructField, tag string) (f field, embed bool) {
+	f = field{name: sf.Name, goName: sf.Name, typ: sf.Type, required: true}
+	name, opts, _ := strings.Cut(tag, ",")
 	if name != "" {
 		f.name, f.hasName = name, true
 	}
-	for rest != "" {
-		var opt string
-		opt, rest, _ = strings.Cut(rest, ",")
-		switch {
-		case opt == "embed":
-			flags.embed = true
-		case opt == "omitempty":
-			flags.omitempty = true
-		case opt == "omitzero":
-			flags.omitzero = true
-		case opt == "string":
-			f.opts.str = true
-		case strings.HasPrefix(opt, "format:"):
-			// format must be last, so the remainder (commas and all) is its value.
-			f.opts.format = strings.Trim(strings.TrimPrefix(opt, "format:")+cutPrefix(rest), "'")
-			rest = ""
+	for opt := range strings.SplitSeq(opts, ",") {
+		switch opt {
+		case "embed":
+			embed = true
+		case "omitempty", "omitzero":
+			f.required = false
+		case "string":
+			f.str = true
 		}
 	}
-	f.opts.desc = sf.Tag.Get("description")
-	f.opts.enum = sf.Tag.Get("enum")
-	return flags, nil
-}
-
-func cutPrefix(rest string) string {
-	if rest == "" {
-		return ""
-	}
-	return "," + rest
+	f.desc = sf.Tag.Get("description")
+	f.enum = sf.Tag.Get("enum")
+	return f, embed
 }

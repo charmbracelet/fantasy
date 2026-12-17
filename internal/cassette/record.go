@@ -53,7 +53,11 @@ func (r *Recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	in.Request.Method = req.Method
 	in.Request.URL = req.URL.String()
 	in.Request.Headers = scrub(req.Header)
-	in.Request.Body = string(body)
+	if utf8.Valid(body) {
+		in.Request.Body = string(body)
+	} else {
+		in.Request.Body64 = body
+	}
 	in.Response.Code = resp.StatusCode
 	in.Response.Headers = scrub(resp.Header)
 	if utf8.Valid(rb) {

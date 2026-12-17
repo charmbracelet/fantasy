@@ -21,6 +21,8 @@ type Interaction struct {
 		URL     string              `json:"url"`
 		Headers map[string][]string `json:"headers"`
 		Body    string              `json:"body"`
+		// Body64 holds binary bodies (compressed requests) that are not valid UTF-8.
+		Body64 []byte `json:"body_base64,omitzero"`
 	} `json:"request"`
 	Response struct {
 		Code    int                 `json:"code"`

@@ -186,8 +186,8 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 			return
 		}
 		if d.Input != nil {
-			if !d.Input.IsValid() {
-				b.finish(i, Result{}, errors.New("invalid tool input from policy: not valid JSON"))
+			if !d.Input.IsValid() || d.Input.Kind() != '{' {
+				b.finish(i, Result{}, errors.New("invalid tool input from policy: not a JSON object"))
 				return
 			}
 			c.Input = d.Input

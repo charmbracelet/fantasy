@@ -361,7 +361,7 @@ func TestDuplicateIDs(t *testing.T) {
 		return Text(string(c.Input)), nil
 	}}
 	a := &Agent{Model: script(turn{calls: []fantasy.ToolCall{
-		call("a", "echo", `1`), call("a", "echo", `2`), call("", "echo", `3`), call("a_1", "echo", `4`),
+		call("a", "echo", `{"n":1}`), call("a", "echo", `{"n":2}`), call("", "echo", `{"n":3}`), call("a_1", "echo", `{"n":4}`),
 	}}), Tools: []Tool{echo}}
 	s := &State{}
 	var deltaIDs []string
@@ -382,7 +382,7 @@ func TestDuplicateIDs(t *testing.T) {
 		t.Fatalf("call ids %v, delta ids %v, want %s", callIDs, deltaIDs, want)
 	}
 	for i, r := range results(s.Messages, 1) {
-		if r.CallID != callIDs[i] || resultText(r) != fmt.Sprint(i+1) {
+		if r.CallID != callIDs[i] || resultText(r) != fmt.Sprintf(`{"n":%d}`, i+1) {
 			t.Errorf("result %d: %+v", i, r)
 		}
 	}
@@ -484,14 +484,14 @@ func TestPolicyRunsPerCall(t *testing.T) {
 		return Text("ok"), nil
 	}}
 	a := &Agent{
-		Model: script(turn{calls: []fantasy.ToolCall{call("1", "rec", `"first"`), call("2", "rec", `"second"`)}}),
+		Model: script(turn{calls: []fantasy.ToolCall{call("1", "rec", `{"v":"first"}`), call("2", "rec", `{"v":"second"}`)}}),
 		Tools: []Tool{rec},
 		Policy: func(ctx context.Context, c fantasy.ToolCall) Decision {
 			barrier.Done()
 			barrier.Wait()
 			if c.ID == "1" {
 				time.Sleep(10 * time.Millisecond)
-				return Decision{Input: []byte(`"rewritten"`)}
+				return Decision{Input: []byte(`{"v":"rewritten"}`)}
 			}
 			return Decision{}
 		},
@@ -505,7 +505,7 @@ func TestPolicyRunsPerCall(t *testing.T) {
 			ranWith = string(d.Call.Input)
 		}
 	}
-	if fmt.Sprint(order) != `["rewritten" "second"]` || ranWith != `"rewritten"` {
+	if fmt.Sprint(order) != `[{"v":"rewritten"} {"v":"second"}]` || ranWith != `{"v":"rewritten"}` {
 		t.Errorf("order %v, ToolDone input %s", order, ranWith)
 	}
 }

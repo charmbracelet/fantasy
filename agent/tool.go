@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/schema"
@@ -26,6 +27,7 @@ var (
 	ErrStopped = errors.New("agent: stopped by caller")
 
 	errInvalidInput = errors.New("invalid tool input: not valid JSON")
+	errNotObject    = errors.New("invalid tool input: not a JSON object")
 )
 
 // Result is what a tool returns. Parts (text and file parts) go to the
@@ -50,7 +52,8 @@ type Middleware func(RunFunc) RunFunc
 type Tool struct {
 	Name        string
 	Description string
-	// Schema is the JSON Schema of the input object; never mutated.
+	// Schema is the JSON Schema of the input, which must be an object:
+	// every provider API requires object tool inputs. Never mutated.
 	Schema jsontext.Value
 	// Parallel tools may run alongside other calls; others run one at a
 	// time, in call order.
@@ -73,8 +76,12 @@ func (t Tool) With(mw ...Middleware) Tool {
 
 // NewTool builds a tool from a typed function. Its schema is generated
 // from In, the call input is decoded into In, and a string output becomes
-// a text result. It panics if In cannot be described (see schema.For).
+// a text result. It panics if In is not a struct or string-keyed map, since
+// tool inputs are JSON objects, or if In cannot be described (see schema.For).
 func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context.Context, in In) (Out, error)) Tool {
+	if !objectType(reflect.TypeFor[In]()) {
+		panic(fmt.Sprintf("agent.NewTool %q: input type %v is not a JSON object", name, reflect.TypeFor[In]()))
+	}
 	return Tool{Name: name, Description: desc, Schema: schema.For[In](), Run: func(ctx context.Context, c fantasy.ToolCall) (Result, error) {
 		var in In
 		if len(c.Input) > 0 {
@@ -164,4 +171,11 @@ func toolResult(c fantasy.ToolCall, r Result, err error) fantasy.ToolResult {
 		}
 	}
 	return tr
+}
+
+func objectType(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Kind() == reflect.Struct || t.Kind() == reflect.Map && t.Key().Kind() == reflect.String
 }

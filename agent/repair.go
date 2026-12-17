@@ -16,6 +16,8 @@ func callError(t *Tool, c fantasy.ToolCall) error {
 		return fmt.Errorf("unknown tool %q", c.Name)
 	case c.Invalid:
 		return errInvalidInput
+	case c.Input.Kind() != '{':
+		return errNotObject
 	}
 	return nil
 }
@@ -31,7 +33,7 @@ func (b *batch) repair(ctx context.Context, i int) (*Tool, error) {
 	}
 	fixed.ID, fixed.Provider = orig.ID, false
 	t := b.a.tool(fixed.Name)
-	if callError(t, fixed) != nil || !fixed.Input.IsValid() || fixed.Input.Kind() != '{' {
+	if callError(t, fixed) != nil || !fixed.Input.IsValid() {
 		return nil, cause
 	}
 	b.calls[i] = fixed

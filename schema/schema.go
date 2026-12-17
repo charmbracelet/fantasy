@@ -49,7 +49,8 @@ import (
 // Schemer is implemented by types that describe their own JSON input,
 // typically ones with a custom UnmarshalJSON. Generate calls JSONSchema
 // once, on a pointer to a new zero value, and requires a JSON object.
-// A field's description and enum tags replace the keys it returns.
+// A field's description and enum tags replace the keys it returns. Any
+// $defs it returns stay local to it; they are not merged into the root.
 type Schemer interface {
 	JSONSchema() jsontext.Value
 }

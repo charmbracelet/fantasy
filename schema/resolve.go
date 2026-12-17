@@ -267,6 +267,9 @@ func (r *resolver) enum(n *node, tag string, str bool) ([]jsontext.Token, error)
 		v = strings.TrimSpace(v)
 		var tok jsontext.Token
 		var err error
+		if (n.kind == kInt || n.kind == kUint || n.kind == kFloat) && !isJSONNumber(v) {
+			return nil, r.errorf("enum value %q is not a JSON number", v)
+		}
 		switch n.kind {
 		case kBool:
 			var b bool
@@ -304,4 +307,11 @@ func (r *resolver) enum(n *node, tag string, str bool) ([]jsontext.Token, error)
 		out = append(out, tok)
 	}
 	return out, nil
+}
+
+// isJSONNumber reports whether v is a JSON number, which strconv's grammar
+// is looser than (+1, 00, 0x1p3).
+func isJSONNumber(v string) bool {
+	j := jsontext.Value(v)
+	return j.IsValid() && j.Kind() == '0'
 }

@@ -426,7 +426,16 @@ func TestGenerateErrors(t *testing.T) {
 		}](), "invalid use of `string`"},
 		{"enum not int", reflect.TypeFor[struct {
 			N int `enum:"1,two"`
-		}](), `enum value "two" does not fit int`},
+		}](), `enum value "two" is not a JSON number`},
+		{"enum plus sign", reflect.TypeFor[struct {
+			N int `json:",string" enum:"+1"`
+		}](), `enum value "+1" is not a JSON number`},
+		{"enum leading zero", reflect.TypeFor[struct {
+			N int `json:",string" enum:"00"`
+		}](), `enum value "00" is not a JSON number`},
+		{"enum hex float", reflect.TypeFor[struct {
+			F float64 `enum:"0x1p3"`
+		}](), `enum value "0x1p3" is not a JSON number`},
 		{"enum overflow", reflect.TypeFor[struct {
 			N int8 `enum:"127,128"`
 		}](), `enum value "128" does not fit int8`},

@@ -52,20 +52,13 @@ var _ fantasy.Model = (*Client)(nil)
 // returned sequence is ranged over.
 func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 	return func(yield func(fantasy.Event, error) bool) {
-		resp, release, err := c.send(ctx, req)
+		resp, err := c.send(ctx, req)
 		if err != nil {
 			yield(fantasy.Event{}, err)
 			return
 		}
 		s := &stream{model: req.Model, header: resp.Header, resp: resp}
-		defer func() {
-			resp.Body.Close()
-			// Only a complete answer proves the server read the request body;
-			// on errors and early breaks the buffer is left to the GC.
-			if s.done {
-				release()
-			}
-		}()
+		defer resp.Body.Close()
 		switch {
 		case c.Adapter.Events != nil:
 			s.run(c.Adapter.Events(resp.Body), yield)
@@ -82,13 +75,12 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 	}
 }
 
-// send converts, encodes and posts req. release returns the body buffer
-// to the pool; call it only once the request body is surely consumed. On
-// error the buffer is never released: the transport may still be reading it.
-func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response, func(), error) {
+// send converts, encodes and posts req. The transport returns the pooled
+// body buffer once it has stopped reading it.
+func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response, error) {
 	w, err := NewRequest(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	w.Stream = true
 	h := make(http.Header, 2+len(req.Headers))
@@ -105,7 +97,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if c.Adapter.Prepare != nil {
 		p, err := c.Adapter.Prepare(ctx, w, h)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if p != "" {
 			path = p
@@ -113,13 +105,13 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	}
 	body, release, err := Encode(w)
 	if err != nil {
-		return nil, nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
+		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
 	}
-	resp, err := c.Post(ctx, API, path, body, h)
+	resp, err := c.Post(ctx, API, path, body, h, release)
 	if err != nil {
-		return nil, nil, statusError(err)
+		return nil, statusError(err)
 	}
-	return resp, release, nil
+	return resp, nil
 }
 
 func isJSON(h http.Header) bool {

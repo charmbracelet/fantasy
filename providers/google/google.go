@@ -3,6 +3,7 @@ package google
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"time"
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/object"
@@ -235,7 +237,8 @@ func (g languageModel) prepareParams(call fantasy.Call) (*genai.GenerateContentC
 		}
 	}
 
-	systemInstructions, content, warnings := toGooglePrompt(call.Prompt)
+	isVertexAI := g.providerOptions.backend == genai.BackendVertexAI
+	systemInstructions, content, warnings := toGooglePrompt(call.Prompt, isVertexAI)
 
 	if providerOptions.ThinkingConfig != nil {
 		if providerOptions.ThinkingConfig.IncludeThoughts != nil &&
@@ -347,7 +350,7 @@ func (g languageModel) prepareParams(call fantasy.Call) (*genai.GenerateContentC
 	return config, content, warnings, nil
 }
 
-func toGooglePrompt(prompt fantasy.Prompt) (*genai.Content, []*genai.Content, []fantasy.CallWarning) { //nolint: unparam
+func toGooglePrompt(prompt fantasy.Prompt, isVertexAI bool) (*genai.Content, []*genai.Content, []fantasy.CallWarning) {
 	var systemInstructions *genai.Content
 	var content []*genai.Content
 	var warnings []fantasy.CallWarning
@@ -462,6 +465,11 @@ func toGooglePrompt(prompt fantasy.Prompt) (*genai.Content, []*genai.Content, []
 							Args: result,
 						},
 					}
+
+					// Vertex breaks with a 400 if this field be present.
+					if isVertexAI {
+						geminiPart.FunctionCall.ID = ""
+					}
 					if currentReasoningMetadata != nil {
 						geminiPart.ThoughtSignature = []byte(currentReasoningMetadata.Signature)
 						currentReasoningMetadata = nil
@@ -476,7 +484,7 @@ func toGooglePrompt(prompt fantasy.Prompt) (*genai.Content, []*genai.Content, []
 				})
 			}
 		case fantasy.MessageRoleTool:
-			var parts []*genai.Part
+			var parts, mediaParts []*genai.Part
 			for _, part := range msg.Content {
 				switch part.GetType() {
 				case fantasy.ContentTypeToolResult:
@@ -506,12 +514,18 @@ func toGooglePrompt(prompt fantasy.Prompt) (*genai.Content, []*genai.Content, []
 							continue
 						}
 						response := map[string]any{"result": content.Text}
+						functionResponse := &genai.FunctionResponse{
+							ID:       result.ToolCallID,
+							Response: response,
+							Name:     toolCall.ToolName,
+						}
+
+						// Vertex breaks with a 400 if this field be present.
+						if isVertexAI {
+							functionResponse.ID = ""
+						}
 						parts = append(parts, &genai.Part{
-							FunctionResponse: &genai.FunctionResponse{
-								ID:       result.ToolCallID,
-								Response: response,
-								Name:     toolCall.ToolName,
-							},
+							FunctionResponse: functionResponse,
 						})
 
 					case fantasy.ToolResultContentTypeError:
@@ -520,16 +534,57 @@ func toGooglePrompt(prompt fantasy.Prompt) (*genai.Content, []*genai.Content, []
 							continue
 						}
 						response := map[string]any{"result": content.Error.Error()}
+						functionResponse := &genai.FunctionResponse{
+							ID:       result.ToolCallID,
+							Response: response,
+							Name:     toolCall.ToolName,
+						}
+
+						// Vertex breaks with a 400 if this field be present.
+						if isVertexAI {
+							functionResponse.ID = ""
+						}
 						parts = append(parts, &genai.Part{
-							FunctionResponse: &genai.FunctionResponse{
-								ID:       result.ToolCallID,
-								Response: response,
-								Name:     toolCall.ToolName,
-							},
+							FunctionResponse: functionResponse,
+						})
+
+					case fantasy.ToolResultContentTypeMedia:
+						content, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](result.Output)
+						if !ok {
+							continue
+						}
+						text := content.Text
+						blob, err := toolResultBlob(content)
+						if err != nil {
+							warnings = append(warnings, fantasy.CallWarning{
+								Type:    fantasy.CallWarningTypeOther,
+								Message: err.Error(),
+							})
+							text = cmp.Or(text, fmt.Sprintf("The tool returned %s content that could not be attached.", content.MediaType))
+						} else {
+							text = cmp.Or(text, fmt.Sprintf("The tool returned %s content, attached after the tool results.", content.MediaType))
+							mediaParts = append(mediaParts, &genai.Part{InlineData: blob})
+						}
+						functionResponse := &genai.FunctionResponse{
+							ID:       result.ToolCallID,
+							Response: map[string]any{"result": text},
+							Name:     toolCall.ToolName,
+						}
+
+						// Vertex breaks with a 400 if this field be present.
+						if isVertexAI {
+							functionResponse.ID = ""
+						}
+						parts = append(parts, &genai.Part{
+							FunctionResponse: functionResponse,
 						})
 					}
 				}
 			}
+			// Media goes after every function response, as sibling parts:
+			// nesting it in FunctionResponse.Parts is rejected by models
+			// older than Gemini 3.
+			parts = append(parts, mediaParts...)
 			if len(parts) > 0 {
 				content = append(content, &genai.Content{
 					Role:  genai.RoleUser,
@@ -541,6 +596,21 @@ func toGooglePrompt(prompt fantasy.Prompt) (*genai.Content, []*genai.Content, []
 		}
 	}
 	return systemInstructions, content, warnings
+}
+
+// toolResultBlob decodes the media of a tool result into an inline blob.
+func toolResultBlob(media fantasy.ToolResultOutputContentMedia) (*genai.Blob, error) {
+	kind, _, _ := strings.Cut(media.MediaType, "/")
+	switch {
+	case kind == "image", kind == "audio", kind == "video", media.MediaType == "application/pdf":
+	default:
+		return nil, fmt.Errorf("tool result media type %q not supported, sending text only", media.MediaType)
+	}
+	data, err := base64.StdEncoding.DecodeString(media.Data)
+	if err != nil {
+		return nil, fmt.Errorf("tool result media is not valid base64: %w", err)
+	}
+	return &genai.Blob{Data: data, MIMEType: media.MediaType}, nil
 }
 
 // Generate implements fantasy.LanguageModel.
@@ -598,6 +668,12 @@ func (g *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 	}
 
 	return func(yield func(fantasy.StreamPart) bool) {
+		var receivedAt time.Time
+		emit := yield
+		yield = func(part fantasy.StreamPart) bool {
+			part.ReceivedAt = receivedAt
+			return emit(part)
+		}
 		if len(warnings) > 0 {
 			if !yield(fantasy.StreamPart{
 				Type:     fantasy.StreamPartTypeWarnings,
@@ -618,6 +694,9 @@ func (g *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 		var lastFinishReason fantasy.FinishReason
 
 		for resp, err := range chat.SendMessageStream(ctx, depointerSlice(lastMessage.Parts)...) {
+			if receivedAt.IsZero() {
+				receivedAt = time.Now()
+			}
 			if err != nil {
 				yield(fantasy.StreamPart{
 					Type:  fantasy.StreamPartTypeError,
@@ -829,15 +908,10 @@ func (g *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 
 			// we need to make sure that there is actual tokendata
 			if resp.UsageMetadata != nil && resp.UsageMetadata.TotalTokenCount != 0 {
-				currentUsage := mapUsage(resp.UsageMetadata)
-				// if first usage chunk
-				if usage == nil {
-					usage = &currentUsage
-				} else {
-					usage.OutputTokens += currentUsage.OutputTokens
-					usage.ReasoningTokens += currentUsage.ReasoningTokens
-					usage.CacheReadTokens += currentUsage.CacheReadTokens
-				}
+				// usageMetadata is cumulative: each chunk repeats the running
+				// totals, so the latest chunk holds the final count.
+				currentUsage := g.mapUsage(resp.UsageMetadata)
+				usage = &currentUsage
 			}
 
 			if len(resp.Candidates) > 0 && resp.Candidates[0].FinishReason != "" {
@@ -867,7 +941,13 @@ func (g *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 		if len(toolCalls) > 0 {
 			finishReason = fantasy.FinishReasonToolCalls
 		} else if finishReason == "" {
-			finishReason = fantasy.FinishReasonStop
+			// Truncated stream: no candidate emitted a finishReason before
+			// close. Surface as a retryable error.
+			yield(fantasy.StreamPart{
+				Type:  fantasy.StreamPartTypeError,
+				Error: fantasy.NewIncompleteStreamError(),
+			})
+			return
 		}
 
 		var finalUsage fantasy.Usage
@@ -1101,14 +1181,8 @@ func (g *languageModel) streamObjectWithJSONMode(ctx context.Context, call fanta
 
 			// we need to make sure that there is actual tokendata
 			if resp.UsageMetadata != nil && resp.UsageMetadata.TotalTokenCount != 0 {
-				currentUsage := mapUsage(resp.UsageMetadata)
-				if usage == nil {
-					usage = &currentUsage
-				} else {
-					usage.OutputTokens += currentUsage.OutputTokens
-					usage.ReasoningTokens += currentUsage.ReasoningTokens
-					usage.CacheReadTokens += currentUsage.CacheReadTokens
-				}
+				currentUsage := g.mapUsage(resp.UsageMetadata)
+				usage = &currentUsage
 			}
 
 			if len(resp.Candidates) > 0 && resp.Candidates[0].FinishReason != "" {
@@ -1118,7 +1192,19 @@ func (g *languageModel) streamObjectWithJSONMode(ctx context.Context, call fanta
 
 		// Final validation and emit
 		if streamErr == nil && lastParsedObject != nil {
-			finishReason := cmp.Or(lastFinishReason, fantasy.FinishReasonStop)
+			if lastFinishReason == "" {
+				// Truncated stream: no candidate emitted a finishReason
+				// before close. Reporting it as "stop" would hand the caller
+				// a cut-short object that looks complete; surface a retryable
+				// error instead, as Stream does.
+				yield(fantasy.ObjectStreamPart{
+					Type:  fantasy.ObjectStreamPartTypeError,
+					Error: fantasy.NewIncompleteStreamError(),
+				})
+				return
+			}
+
+			finishReason := lastFinishReason
 
 			var finalUsage fantasy.Usage
 			if usage != nil {
@@ -1335,12 +1421,15 @@ func (g languageModel) mapResponse(response *genai.GenerateContentResponse, warn
 							if !ok {
 								continue
 							}
-							reasoningContent.ProviderMetadata = fantasy.ProviderMetadata{
-								Name: metadata,
+							// Only use it if it doesn't already have a signature!
+							if reasoningContent.ProviderMetadata == nil || reasoningContent.ProviderMetadata[Name] == nil {
+								reasoningContent.ProviderMetadata = fantasy.ProviderMetadata{
+									Name: metadata,
+								}
+								content[i] = reasoningContent
+								foundReasoning = true
+								break
 							}
-							content[i] = reasoningContent
-							foundReasoning = true
-							break
 						}
 					}
 					if !foundReasoning {
@@ -1410,7 +1499,7 @@ func (g languageModel) mapResponse(response *genai.GenerateContentResponse, warn
 
 	return &fantasy.Response{
 		Content:      content,
-		Usage:        mapUsage(response.UsageMetadata),
+		Usage:        g.mapUsage(response.UsageMetadata),
 		FinishReason: finishReason,
 		Warnings:     warnings,
 	}, nil
@@ -1449,12 +1538,42 @@ func mapFinishReason(reason genai.FinishReason) fantasy.FinishReason {
 	}
 }
 
-func mapUsage(usage *genai.GenerateContentResponseUsageMetadata) fantasy.Usage {
+// mapUsage maps Google's usage metadata to fantasy usage.
+//
+// Output tokens always include thoughts: downstream pricing never itemizes
+// reasoning, so a surface that reports thoughts disjointly must be folded in
+// here. Whether candidatesTokenCount already contains thoughtsTokenCount
+// depends on the surface — AI Studio folds them in, Vertex reports them
+// apart, and preview models have flipped between the two — so the totals
+// decide per response:
+//
+//	prompt + candidates == total            → candidates already include thoughts
+//	prompt + candidates + thoughts == total → thoughts are disjoint; add them
+//
+// toolUsePromptTokenCount counts as prompt in both sums. When neither
+// equality holds (partial metadata), fall back to the backend's documented
+// behavior: Vertex disjoint, AI Studio inclusive.
+func (g languageModel) mapUsage(usage *genai.GenerateContentResponseUsageMetadata) fantasy.Usage {
+	output := int64(usage.CandidatesTokenCount)
+	reasoning := int64(usage.ThoughtsTokenCount)
+	if reasoning > 0 {
+		prompt := int64(usage.PromptTokenCount) + int64(usage.ToolUsePromptTokenCount)
+		total := int64(usage.TotalTokenCount)
+		switch {
+		case prompt+output == total:
+			// Candidates already include thoughts (AI Studio).
+		case prompt+output+reasoning == total:
+			// Thoughts are reported disjointly (Vertex).
+			output += reasoning
+		case g.providerOptions.backend == genai.BackendVertexAI:
+			output += reasoning
+		}
+	}
 	return fantasy.Usage{
 		InputTokens:         int64(usage.PromptTokenCount),
-		OutputTokens:        int64(usage.CandidatesTokenCount),
+		OutputTokens:        output,
 		TotalTokens:         int64(usage.TotalTokenCount),
-		ReasoningTokens:     int64(usage.ThoughtsTokenCount),
+		ReasoningTokens:     reasoning,
 		CacheCreationTokens: 0,
 		CacheReadTokens:     int64(usage.CachedContentTokenCount),
 	}

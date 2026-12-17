@@ -850,6 +850,167 @@ func TestResponseContent_Getters_MultipleItems(t *testing.T) {
 	require.Equal(t, "image/png", files[1].MediaType)
 }
 
+func TestHasNonBlankText(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single text block", func(t *testing.T) {
+		content := ResponseContent{TextContent{Text: "hello"}}
+		require.True(t, hasNonBlankText(content))
+	})
+
+	t.Run("text among tool calls", func(t *testing.T) {
+		content := ResponseContent{
+			TextContent{Text: "preamble"},
+			ToolCallContent{ToolCallID: "c1", ToolName: "t", Input: "{}"},
+			TextContent{Text: "final answer"},
+		}
+		require.True(t, hasNonBlankText(content))
+	})
+
+	t.Run("whitespace-only is blank", func(t *testing.T) {
+		content := ResponseContent{
+			TextContent{Text: "   "},
+		}
+		require.False(t, hasNonBlankText(content))
+	})
+
+	t.Run("mixed whitespace and real text", func(t *testing.T) {
+		content := ResponseContent{
+			TextContent{Text: "   "},
+			TextContent{Text: "real"},
+		}
+		require.True(t, hasNonBlankText(content))
+	})
+
+	t.Run("empty content", func(t *testing.T) {
+		require.False(t, hasNonBlankText(ResponseContent{}))
+	})
+
+	t.Run("no text blocks", func(t *testing.T) {
+		content := ResponseContent{
+			ToolCallContent{ToolCallID: "c1", ToolName: "t", Input: "{}"},
+		}
+		require.False(t, hasNonBlankText(content))
+	})
+}
+
+func TestFinalResponse(t *testing.T) {
+	t.Parallel()
+
+	t.Run("last step has text", func(t *testing.T) {
+		steps := []StepResult{
+			{Response: Response{Content: ResponseContent{TextContent{Text: "earlier"}}}},
+			{Response: Response{Content: ResponseContent{TextContent{Text: "final"}}}},
+		}
+		resp := finalResponse(steps)
+		require.Equal(t, "final", resp.Content.Text())
+	})
+
+	t.Run("last step tool-only falls back to earlier text", func(t *testing.T) {
+		steps := []StepResult{
+			{Response: Response{Content: ResponseContent{TextContent{Text: "has text"}}}},
+			{Response: Response{Content: ResponseContent{
+				ToolCallContent{ToolCallID: "c1", ToolName: "t", Input: "{}"},
+			}}},
+		}
+		resp := finalResponse(steps)
+		require.Equal(t, "has text", resp.Content.Text())
+	})
+
+	t.Run("all steps tool-only returns last", func(t *testing.T) {
+		steps := []StepResult{
+			{Response: Response{Content: ResponseContent{
+				ToolCallContent{ToolCallID: "c1", ToolName: "t1", Input: "{}"},
+			}}},
+			{Response: Response{Content: ResponseContent{
+				ToolCallContent{ToolCallID: "c2", ToolName: "t2", Input: "{}"},
+			}}},
+		}
+		resp := finalResponse(steps)
+		toolCalls := resp.Content.ToolCalls()
+		require.Len(t, toolCalls, 1)
+		require.Equal(t, "c2", toolCalls[0].ToolCallID)
+	})
+
+	t.Run("empty steps", func(t *testing.T) {
+		resp := finalResponse(nil)
+		require.Equal(t, "", resp.Content.Text())
+	})
+
+	t.Run("single step with text", func(t *testing.T) {
+		steps := []StepResult{
+			{Response: Response{Content: ResponseContent{TextContent{Text: "only"}}}},
+		}
+		resp := finalResponse(steps)
+		require.Equal(t, "only", resp.Content.Text())
+	})
+
+	t.Run("skips whitespace-only steps", func(t *testing.T) {
+		steps := []StepResult{
+			{Response: Response{Content: ResponseContent{TextContent{Text: "real"}}}},
+			{Response: Response{Content: ResponseContent{TextContent{Text: "   "}}}},
+		}
+		resp := finalResponse(steps)
+		require.Equal(t, "real", resp.Content.Text())
+	})
+}
+
+func TestAgent_Generate_ToolOnlyFinalStep_PreservesEarlierText(t *testing.T) {
+	t.Parallel()
+
+	type TestInput struct {
+		Value string `json:"value" description:"Test value"`
+	}
+
+	tool := NewAgentTool(
+		"mytool",
+		"A test tool",
+		func(ctx context.Context, input TestInput, _ ToolCall) (ToolResponse, error) {
+			return ToolResponse{Content: "done", IsError: false}, nil
+		},
+	)
+
+	callCount := 0
+	model := &mockLanguageModel{
+		generateFunc: func(ctx context.Context, call Call) (*Response, error) {
+			callCount++
+			switch callCount {
+			case 1:
+				// First step: text + tool call (model explains then acts).
+				return &Response{
+					Content: []Content{
+						TextContent{Text: "Let me check that."},
+						ToolCallContent{
+							ToolCallID: "call-1",
+							ToolName:   "mytool",
+							Input:      `{"value":"x"}`,
+						},
+					},
+					FinishReason: FinishReasonToolCalls,
+				}, nil
+			case 2:
+				// Second step: tool result only, no text. Model stops here.
+				return &Response{
+					Content:      []Content{},
+					FinishReason: FinishReasonStop,
+				}, nil
+			default:
+				t.Fatalf("unexpected call count: %d", callCount)
+				return nil, nil
+			}
+		},
+	}
+
+	agent := NewAgent(model, WithTools(tool))
+	result, err := agent.Generate(context.Background(), AgentCall{Prompt: "test"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, result.Steps, 2)
+
+	// Response should carry text from step 1 even though step 2 is empty.
+	require.Equal(t, "Let me check that.", result.Response.Content.Text())
+}
+
 func TestStopConditions(t *testing.T) {
 	t.Parallel()
 
@@ -1918,8 +2079,9 @@ func TestToResponseMessages_ProviderExecutedRouting(t *testing.T) {
 		},
 		// Regular tool result.
 		&ToolResultContent{
-			ToolCallID: "toolu_02",
-			Result:     ToolResultOutputContentText{Text: "2"},
+			ToolCallID:     "toolu_02",
+			Result:         ToolResultOutputContentText{Text: "2"},
+			ClientMetadata: `{"precision":"high"}`,
 		},
 		// Some trailing text.
 		&TextContent{Text: "Done."},
@@ -1967,9 +2129,11 @@ func TestToResponseMessages_ProviderExecutedRouting(t *testing.T) {
 	require.Equal(t, MessageRoleTool, toolMsg.Role)
 	require.Len(t, toolMsg.Content, 1)
 
+	// Verify regular tool result is in tool message and client metadata survived.
 	tr2, ok := AsMessagePart[ToolResultPart](toolMsg.Content[0])
 	require.True(t, ok)
 	require.Equal(t, "toolu_02", tr2.ToolCallID)
+	require.Equal(t, `{"precision":"high"}`, tr2.ClientMetadata)
 	require.False(t, tr2.ProviderExecuted)
 }
 
@@ -2162,6 +2326,22 @@ func TestAgent_Stream_ExecutableProviderTool(t *testing.T) {
 
 	model := &mockLanguageModel{
 		streamFunc: func(ctx context.Context, call Call) (StreamResponse, error) {
+			// First call issues the tool call; after the tool result comes
+			// back the model stops, so the agent loop terminates.
+			for _, msg := range call.Prompt {
+				if msg.Role == MessageRoleTool {
+					return func(yield func(StreamPart) bool) {
+						yield(StreamPart{Type: StreamPartTypeTextStart, ID: "t"})
+						yield(StreamPart{Type: StreamPartTypeTextDelta, ID: "t", Delta: "done"})
+						yield(StreamPart{Type: StreamPartTypeTextEnd, ID: "t"})
+						yield(StreamPart{
+							Type:         StreamPartTypeFinish,
+							FinishReason: FinishReasonStop,
+							Usage:        Usage{TotalTokens: 5},
+						})
+					}, nil
+				}
+			}
 			return func(yield func(StreamPart) bool) {
 				if !yield(StreamPart{
 					Type:          StreamPartTypeToolCall,
@@ -2173,7 +2353,7 @@ func TestAgent_Stream_ExecutableProviderTool(t *testing.T) {
 				}
 				yield(StreamPart{
 					Type:         StreamPartTypeFinish,
-					FinishReason: FinishReasonStop,
+					FinishReason: FinishReasonToolCalls,
 					Usage:        Usage{TotalTokens: 10},
 				})
 			}, nil
@@ -2188,7 +2368,7 @@ func TestAgent_Stream_ExecutableProviderTool(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, runCalled, "expected Run func to be called")
-	require.Len(t, result.Steps, 1)
+	require.Len(t, result.Steps, 2)
 
 	// Verify tool result is in the step content.
 	var toolResults []ToolResultContent
@@ -2381,10 +2561,10 @@ func TestAgent_Generate_ExecutableProviderTool_ImageBase64(t *testing.T) {
 	require.Equal(t, "image/png", mediaResult.MediaType)
 }
 
-// TestAgent_Generate_ExecutableProviderTool_CriticalError verifies
-// that a Go error returned from an ExecutableProviderTool's run
-// function is treated as a critical error, stopping the agent loop.
-func TestAgent_Generate_ExecutableProviderTool_CriticalError(t *testing.T) {
+// TestAgent_Generate_ExecutableProviderTool_Error verifies that a Go error
+// returned from an ExecutableProviderTool's run function reaches the model
+// as an error result, like any other tool failure.
+func TestAgent_Generate_ExecutableProviderTool_Error(t *testing.T) {
 	t.Parallel()
 
 	execTool := NewExecutableProviderTool(
@@ -2402,6 +2582,13 @@ func TestAgent_Generate_ExecutableProviderTool_CriticalError(t *testing.T) {
 	model := &mockLanguageModel{
 		generateFunc: func(ctx context.Context, call Call) (*Response, error) {
 			callCount++
+			if callCount > 1 {
+				return &Response{
+					Content:      []Content{TextContent{Text: "the screen is unavailable"}},
+					Usage:        Usage{TotalTokens: 10},
+					FinishReason: FinishReasonStop,
+				}, nil
+			}
 			return &Response{
 				Content: []Content{
 					ToolCallContent{
@@ -2423,10 +2610,53 @@ func TestAgent_Generate_ExecutableProviderTool_CriticalError(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	// The model should only be called once — the critical error stops
-	// the loop before a second model call.
-	require.Equal(t, 1, callCount)
-	require.Len(t, result.Steps, 1)
+	// The tool failure is reported to the model, which gets to answer.
+	require.Equal(t, 2, callCount)
+	require.Len(t, result.Steps, 2)
+
+	results := result.Steps[0].Content.ToolResults()
+	require.Len(t, results, 1)
+	errResult, ok := results[0].Result.(ToolResultOutputContentError)
+	require.True(t, ok, "the tool failure must be recorded as an error result")
+	require.EqualError(t, errResult.Error, "vnc connection lost")
+}
+
+// TestAgent_Generate_CancelDuringToolEndsRun pins that a cancel still ends a
+// Generate run now that a tool's error no longer does.
+func TestAgent_Generate_CancelDuringToolEndsRun(t *testing.T) {
+	t.Parallel()
+
+	type input struct{}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	toolRuns := 0
+	tool := NewAgentTool("boom", "cancels the run",
+		func(ctx context.Context, in input, call ToolCall) (ToolResponse, error) {
+			toolRuns++
+			cancel()
+			return ToolResponse{}, errors.New("could not finish")
+		})
+
+	callCount := 0
+	model := &mockLanguageModel{
+		generateFunc: func(ctx context.Context, call Call) (*Response, error) {
+			callCount++
+			return &Response{
+				Content: []Content{
+					ToolCallContent{ToolCallID: "call-1", ToolName: "boom", Input: `{}`},
+				},
+				Usage:        Usage{TotalTokens: 10},
+				FinishReason: FinishReasonToolCalls,
+			}, nil
+		},
+	}
+
+	agent := NewAgent(model, WithTools(tool))
+	_, err := agent.Generate(ctx, AgentCall{Prompt: "run boom"})
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, callCount, "the model must not be asked again after a cancel")
+	require.Equal(t, 1, toolRuns)
 }
 
 func TestAgent_Generate_StopTurn(t *testing.T) {
@@ -2557,6 +2787,241 @@ func TestAgent_Generate_StopTurn_NotSet(t *testing.T) {
 	toolResults := result.Steps[0].Content.ToolResults()
 	require.Len(t, toolResults, 1)
 	require.False(t, toolResults[0].StopTurn)
+}
+
+func TestAgent_Generate_ToolPanicBecomesFailedResult(t *testing.T) {
+	t.Parallel()
+
+	type PanicInput struct {
+		Value string `json:"value" description:"Test value"`
+	}
+
+	panickingTool := NewAgentTool(
+		"panicking_tool",
+		"A tool that always panics",
+		func(ctx context.Context, input PanicInput, _ ToolCall) (ToolResponse, error) {
+			panic("nil pointer in tool implementation")
+		},
+	)
+
+	model := &mockLanguageModel{
+		generateFunc: func(ctx context.Context, call Call) (*Response, error) {
+			return &Response{
+				Content: []Content{
+					ToolCallContent{
+						ToolCallID: "call-panic",
+						ToolName:   "panicking_tool",
+						Input:      `{"value":"boom"}`,
+					},
+				},
+				Usage:        Usage{InputTokens: 3, OutputTokens: 10, TotalTokens: 13},
+				FinishReason: FinishReasonStop,
+			}, nil
+		},
+	}
+
+	agent := NewAgent(model, WithTools(panickingTool))
+	result, err := agent.Generate(context.Background(), AgentCall{
+		Prompt: "test-input",
+	})
+
+	// The process must survive the panic and surface it as a failed tool
+	// result instead.
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	var toolResults []ToolResultContent
+	for _, content := range result.Response.Content {
+		if toolResult, ok := AsContentType[ToolResultContent](content); ok {
+			toolResults = append(toolResults, toolResult)
+		}
+	}
+	require.Len(t, toolResults, 1)
+	require.Equal(t, "call-panic", toolResults[0].ToolCallID)
+
+	errResult, ok := toolResults[0].Result.(ToolResultOutputContentError)
+	require.True(t, ok, "expected error result, got %T", toolResults[0].Result)
+	require.ErrorContains(t, errResult.Error, "panicking_tool")
+	require.ErrorContains(t, errResult.Error, "nil pointer in tool implementation")
+}
+
+func TestAgent_Generate_ParallelToolPanicBecomesFailedResult(t *testing.T) {
+	t.Parallel()
+
+	type PanicInput struct {
+		Value string `json:"value" description:"Test value"`
+	}
+
+	panickingTool := NewParallelAgentTool(
+		"panicking_parallel_tool",
+		"A parallel tool that always panics",
+		func(ctx context.Context, input PanicInput, _ ToolCall) (ToolResponse, error) {
+			panic("parallel boom")
+		},
+	)
+
+	model := &mockLanguageModel{
+		generateFunc: func(ctx context.Context, call Call) (*Response, error) {
+			return &Response{
+				Content: []Content{
+					ToolCallContent{
+						ToolCallID: "call-parallel-panic",
+						ToolName:   "panicking_parallel_tool",
+						Input:      `{"value":"boom"}`,
+					},
+				},
+				Usage:        Usage{InputTokens: 3, OutputTokens: 10, TotalTokens: 13},
+				FinishReason: FinishReasonStop,
+			}, nil
+		},
+	}
+
+	agent := NewAgent(model, WithTools(panickingTool))
+	result, err := agent.Generate(context.Background(), AgentCall{
+		Prompt: "test-input",
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	var toolResults []ToolResultContent
+	for _, content := range result.Response.Content {
+		if toolResult, ok := AsContentType[ToolResultContent](content); ok {
+			toolResults = append(toolResults, toolResult)
+		}
+	}
+	require.Len(t, toolResults, 1)
+
+	errResult, ok := toolResults[0].Result.(ToolResultOutputContentError)
+	require.True(t, ok, "expected error result, got %T", toolResults[0].Result)
+	require.ErrorContains(t, errResult.Error, "panicking_parallel_tool")
+	require.ErrorContains(t, errResult.Error, "parallel boom")
+}
+
+// TestAgent_SkipsToolDispatchOnAbnormalFinish_NonStreaming mirrors the
+// stream-path guard on Generate: a response carrying tool calls but ending
+// length, content-filter, or error must not execute them — the arguments
+// may have been cut short (CHARM-2020).
+func TestAgent_SkipsToolDispatchOnAbnormalFinish_NonStreaming(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []FinishReason{FinishReasonLength, FinishReasonError, FinishReasonContentFilter, FinishReasonUnknown} {
+		t.Run(string(reason), func(t *testing.T) {
+			t.Parallel()
+
+			var toolExecuted bool
+			model := &mockLanguageModel{
+				generateFunc: func(ctx context.Context, call Call) (*Response, error) {
+					return &Response{
+						Content: []Content{
+							ToolCallContent{ToolCallID: "call-x", ToolName: "echo", Input: `{"message":"hi"}`},
+						},
+						FinishReason: reason,
+						Usage:        Usage{TotalTokens: 10},
+					}, nil
+				},
+			}
+
+			echoTool := &trackingEchoTool{onExecute: func() { toolExecuted = true }}
+			agent := NewAgent(model, WithTools(echoTool))
+
+			result, err := agent.Generate(context.Background(), AgentCall{Prompt: "test"})
+			require.NoError(t, err)
+			require.False(t, toolExecuted, "tool must not be dispatched when finish_reason is %s", reason)
+			require.Equal(t, reason, result.Response.FinishReason)
+			require.Len(t, result.Steps, 1)
+		})
+	}
+}
+
+// TestAgent_StopWithToolCallsStillDispatches documents the tolerated shape:
+// some providers report stop on a tool turn. Unlike abnormal finishes
+// (length/error/content-filter/unknown), stop carries no truncation risk,
+// so dispatch proceeds.
+func TestAgent_StopWithToolCallsStillDispatches(t *testing.T) {
+	t.Parallel()
+
+	var toolExecuted bool
+	model := &mockLanguageModel{
+		generateFunc: func(ctx context.Context, call Call) (*Response, error) {
+			for _, m := range call.Prompt {
+				if m.Role == MessageRoleTool {
+					return &Response{
+						Content:      []Content{TextContent{Text: "done"}},
+						FinishReason: FinishReasonStop,
+						Usage:        Usage{TotalTokens: 5},
+					}, nil
+				}
+			}
+			return &Response{
+				Content: []Content{
+					ToolCallContent{ToolCallID: "call-x", ToolName: "echo", Input: `{"message":"hi"}`},
+				},
+				FinishReason: FinishReasonStop,
+				Usage:        Usage{TotalTokens: 10},
+			}, nil
+		},
+	}
+
+	echoTool := &trackingEchoTool{onExecute: func() { toolExecuted = true }}
+	agent := NewAgent(model, WithTools(echoTool))
+
+	result, err := agent.Generate(context.Background(), AgentCall{Prompt: "test"})
+	require.NoError(t, err)
+	require.True(t, toolExecuted, "stop with tool calls must still dispatch")
+	// The loop stops after one step because the finish reason is stop, not
+	// tool_calls — but the tool result is recorded in the step content.
+	require.Len(t, result.Steps, 1)
+	var results []ToolResultContent
+	for _, c := range result.Steps[0].Content {
+		if tr, ok := AsContentType[ToolResultContent](c); ok {
+			results = append(results, tr)
+		}
+	}
+	require.Len(t, results, 1)
+	require.Equal(t, "call-x", results[0].ToolCallID)
+}
+
+// TestAgent_NoRepairOnAbnormalFinish_NonStreaming guards CHARM-2020: when a
+// response ends abnormally, the agent must not invoke the repair callback —
+// which can be an extra model call — on arguments that may be truncated.
+func TestAgent_NoRepairOnAbnormalFinish_NonStreaming(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []FinishReason{FinishReasonLength, FinishReasonError, FinishReasonContentFilter, FinishReasonUnknown} {
+		t.Run(string(reason), func(t *testing.T) {
+			t.Parallel()
+
+			var repaired bool
+			model := &mockLanguageModel{
+				generateFunc: func(ctx context.Context, call Call) (*Response, error) {
+					return &Response{
+						Content: []Content{
+							ToolCallContent{ToolCallID: "call-x", ToolName: "echo", Input: `{"message":"tr`},
+						},
+						FinishReason: reason,
+						Usage:        Usage{TotalTokens: 10},
+					}, nil
+				},
+			}
+
+			agent := NewAgent(
+				model,
+				WithTools(&trackingEchoTool{}),
+				WithRepairToolCall(func(ctx context.Context, options ToolCallRepairOptions) (*ToolCallContent, error) {
+					repaired = true
+					repairedCall := options.OriginalToolCall
+					repairedCall.Input = `{"message":"fixed"}`
+					return &repairedCall, nil
+				}),
+			)
+
+			result, err := agent.Generate(context.Background(), AgentCall{Prompt: "test"})
+			require.NoError(t, err)
+			require.False(t, repaired, "repair must not run when finish_reason is %s", reason)
+			require.Len(t, result.Steps, 1)
+		})
+	}
 }
 
 func TestPrepareCall(t *testing.T) {
@@ -2730,4 +3195,58 @@ func TestPrepareCall(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "explicit per-call system", captured)
 	})
+}
+
+func TestPrepareCallToolRepair(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"Generate", "Stream"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			var prompt []Message
+			var repaired ToolCallRepairOptions
+			model := &mockLanguageModel{
+				generateFunc: func(_ context.Context, call Call) (*Response, error) {
+					prompt = call.Prompt
+					return &Response{
+						Content:      ResponseContent{ToolCallContent{ToolCallID: "id", ToolName: "echo", Input: "{"}},
+						FinishReason: FinishReasonToolCalls,
+					}, nil
+				},
+				streamFunc: func(_ context.Context, call Call) (StreamResponse, error) {
+					prompt = call.Prompt
+					return func(yield func(StreamPart) bool) {
+						if !yield(StreamPart{Type: StreamPartTypeToolCall, ID: "id", ToolCallName: "echo", ToolCallInput: "{"}) {
+							return
+						}
+						yield(StreamPart{Type: StreamPartTypeFinish, FinishReason: FinishReasonToolCalls})
+					}, nil
+				},
+			}
+			prepare := func(ctx context.Context, call *AgentCall) (context.Context, error) {
+				system, ok := call.CallOptions.(string)
+				require.True(t, ok)
+				call.SystemPrompt = &system
+				call.RepairToolCall = func(_ context.Context, options ToolCallRepairOptions) (*ToolCallContent, error) {
+					repaired = options
+					fixed := options.OriginalToolCall
+					fixed.Input = `{"message":"fixed"}`
+					return &fixed, nil
+				}
+				return ctx, nil
+			}
+			agent := NewAgent(model, WithTools(&EchoTool{}), WithStopConditions(StepCountIs(1)))
+			var err error
+			if mode == "Stream" {
+				_, err = agent.Stream(t.Context(), AgentStreamCall{Prompt: "test", CallOptions: "dynamic", PrepareCall: prepare})
+			} else {
+				_, err = agent.Generate(t.Context(), AgentCall{Prompt: "test", CallOptions: "dynamic", PrepareCall: prepare})
+			}
+			require.NoError(t, err)
+			require.Equal(t, "dynamic", repaired.SystemPrompt)
+			require.Len(t, prompt, 2)
+			require.Equal(t, prompt, repaired.Messages)
+		})
+	}
 }

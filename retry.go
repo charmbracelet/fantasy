@@ -3,6 +3,8 @@ package fantasy
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"strconv"
 	"time"
 )
@@ -15,8 +17,8 @@ type RetryFunction[T any] func(ctx context.Context, fn RetryFn[T]) (T, error)
 
 // getRetryDelayInMs calculates the retry delay based on error headers and exponential backoff.
 func getRetryDelayInMs(err error, exponentialBackoffDelay time.Duration) time.Duration {
-	var providerErr *ProviderError
-	if !errors.As(err, &providerErr) || providerErr.ResponseHeaders == nil {
+	providerErr, ok := errors.AsType[*ProviderError](err)
+	if !ok || providerErr.ResponseHeaders == nil {
 		return exponentialBackoffDelay
 	}
 
@@ -26,14 +28,14 @@ func getRetryDelayInMs(err error, exponentialBackoffDelay time.Duration) time.Du
 	// retry-ms is more precise than retry-after and used by e.g. OpenAI
 	if retryAfterMs, exists := headers["retry-after-ms"]; exists {
 		if timeoutMs, err := strconv.ParseFloat(retryAfterMs, 64); err == nil {
-			ms = time.Duration(timeoutMs) * time.Millisecond
+			ms = time.Duration(timeoutMs * float64(time.Millisecond))
 		}
 	}
 
 	// About the Retry-After header: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Retry-After
 	if retryAfter, exists := headers["retry-after"]; exists && ms == 0 {
 		if timeoutSeconds, err := strconv.ParseFloat(retryAfter, 64); err == nil {
-			ms = time.Duration(timeoutSeconds) * time.Second
+			ms = time.Duration(timeoutSeconds * float64(time.Second))
 		} else {
 			// Try parsing as HTTP date
 			if t, err := time.Parse(time.RFC1123, retryAfter); err == nil {
@@ -51,16 +53,28 @@ func getRetryDelayInMs(err error, exponentialBackoffDelay time.Duration) time.Du
 	return exponentialBackoffDelay
 }
 
-// isAbortError checks if the error is a context cancellation error.
-func isAbortError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
 // RetryWithExponentialBackoffRespectingRetryHeaders creates a retry function that retries
 // a failed operation with exponential backoff, while respecting rate limit headers
 // (retry-after-ms and retry-after) if they are provided and reasonable (0-60 seconds).
+//
+// When OnAuthRefresh is set and the operation ends in an authentication error,
+// the hook is given one chance to refresh credentials. On success the entire
+// retry pass runs again with a fresh budget; on failure the original auth
+// error is returned. At most one refresh is attempted, so a credential that
+// stays invalid cannot spin.
 func RetryWithExponentialBackoffRespectingRetryHeaders[T any](options RetryOptions) RetryFunction[T] {
 	return func(ctx context.Context, fn RetryFn[T]) (T, error) {
+		result, err := retryWithExponentialBackoff(ctx, fn, options, nil)
+		if err == nil || options.OnAuthRefresh == nil {
+			return result, err
+		}
+		authErr, ok := errors.AsType[*ProviderError](err)
+		if !ok || !isAuthError(authErr) {
+			return result, err
+		}
+		if refreshErr := options.OnAuthRefresh(ctx, authErr); refreshErr != nil {
+			return result, err // refresh failed: surface the original auth error
+		}
 		return retryWithExponentialBackoff(ctx, fn, options, nil)
 	}
 }
@@ -71,17 +85,35 @@ type RetryOptions struct {
 	InitialDelayIn time.Duration
 	BackoffFactor  float64
 	OnRetry        OnRetryCallback
+
+	// OnAuthRefresh is called when an operation fails with an authentication
+	// error the caller may be able to resolve (e.g. an expired SSO session).
+	// If it returns nil, the entire retry pass restarts with a fresh retry
+	// budget; if it returns an error, the original auth error is returned
+	// without retry. At most one refresh is attempted, since auth refresh is
+	// a one-shot human-in-the-loop step and a second attempt would not fare
+	// better.
+	OnAuthRefresh OnAuthRefreshFunc
 }
 
-// OnRetryCallback defines a function that is called when a retry occurs.
+// OnRetryCallback is called before each retry attempt, after the retry
+// delay is chosen but before it elapses. err is the failure that triggered
+// the retry (nil if the failure was not a *ProviderError) and delay is how
+// long the middleware will wait before the next attempt.
+//
+// A retry re-runs the entire step from scratch: the stream is recreated and
+// the stream callbacks (OnTextStart, OnTextDelta, OnReasoningStart,
+// OnReasoningDelta, OnToolInputStart, etc.) fire again from the beginning of
+// the new response. Consumers that accumulate streamed content must reset
+// that accumulated state here, otherwise the retried response is appended to
+// the partial content from the failed attempt.
 type OnRetryCallback = func(err *ProviderError, delay time.Duration)
 
 // DefaultRetryOptions returns the default retry options.
-// DefaultRetryOptions returns the default retry options.
 func DefaultRetryOptions() RetryOptions {
 	return RetryOptions{
-		MaxRetries:     2,
-		InitialDelayIn: 2000 * time.Millisecond,
+		MaxRetries:     3,
+		InitialDelayIn: 5000 * time.Millisecond,
 		BackoffFactor:  2.0,
 	}
 }
@@ -110,9 +142,10 @@ func retryWithExponentialBackoff[T any](ctx context.Context, fn RetryFn[T], opti
 	}
 
 	var providerErr *ProviderError
-	if errors.As(err, &providerErr) && providerErr.IsRetryable() && tryNumber <= options.MaxRetries {
+	if isRetryableError(err) && tryNumber <= options.MaxRetries {
 		delay := getRetryDelayInMs(err, options.InitialDelayIn)
 		if options.OnRetry != nil {
+			providerErr, _ = errors.AsType[*ProviderError](err)
 			options.OnRetry(providerErr, delay)
 		}
 
@@ -134,4 +167,41 @@ func retryWithExponentialBackoff[T any](ctx context.Context, fn RetryFn[T], opti
 	}
 
 	return zero, &RetryError{newErrors}
+}
+
+// isAuthError reports whether the error is an authentication failure that a
+// caller-supplied OnAuthRefresh hook may be able to resolve.
+func isAuthError(err *ProviderError) bool {
+	return err.StatusCode == http.StatusUnauthorized || err.AuthError
+}
+
+// RetryableError is an error that decides for itself whether its request is
+// worth retrying. An error that wraps a context error is never retried.
+type RetryableError interface {
+	error
+	IsRetryable() bool
+}
+
+// isRetryableError reports whether the error should be retried.
+// A [RetryableError] in the chain, such as a ProviderError, decides first.
+// Otherwise it checks for network-level connection errors (DNS failures,
+// TCP timeouts, connection refused), and HTTP/2 stream-level transport
+// errors. The latter two categories may not be wrapped in ProviderError
+// when they occur outside the provider's error handler.
+func isRetryableError(err error) bool {
+	if retryableErr, ok := errors.AsType[RetryableError](err); ok {
+		return retryableErr.IsRetryable()
+	}
+	if isAbortError(err) {
+		return false
+	}
+	if _, ok := errors.AsType[net.Error](err); ok {
+		return true
+	}
+	return IsTransportError(err)
+}
+
+// isAbortError checks if the error is a context cancellation error.
+func isAbortError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }

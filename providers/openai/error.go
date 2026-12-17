@@ -2,6 +2,7 @@ package openai
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -11,13 +12,22 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/openai-go"
+	"github.com/charmbracelet/openai-go/packages/ssestream"
 )
 
-var openaiContextPattern = regexp.MustCompile(`maximum context length is (\d+) tokens.*?(?:resulted in|requested) (\d+) tokens`)
+var (
+	openaiContextPattern        = regexp.MustCompile(`maximum context length (?:is|of) (\d+) tokens.*?(?:resulted in|requested) ~?(\d+) tokens`)
+	alibabaContextPattern       = regexp.MustCompile(`Range of input length should be \[\d+,\s*(\d+)\]`)
+	basetenContextPattern       = regexp.MustCompile(`Input length (\d+) exceeds the maximum allowed input length of (\d+) tokens`)
+	fireworksContextPattern     = regexp.MustCompile(`The prompt is too long:\s*(\d+),\s*model maximum context length:\s*(\d+)`)
+	parasailOneContextPattern   = regexp.MustCompile(`maximum context length is (\d+) tokens, but the prompt contains (\d+) input tokens`)
+	parasailTwoContextPattern   = regexp.MustCompile(`maximum context length is (\d+) tokens\. However, you requested \d+ output tokens and your prompt contains at least (\d+) input tokens`)
+	parasailThreeContextPattern = regexp.MustCompile(`maximum context length is (\d+) tokens\. However, your prompt contains (?:at least )?(\d+) input tokens, which exceeds this limit`)
+	vercelContextPattern        = regexp.MustCompile(`Input too long:\s*(\d+)\s*input tokens,\s*limit is\s*(\d+)`)
+)
 
 func toProviderErr(err error) error {
-	var apiErr *openai.Error
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
 		message := toProviderErrMessage(apiErr)
 		providerErr := &fantasy.ProviderError{
 			Title:           cmp.Or(fantasy.ErrorTitleForStatusCode(apiErr.StatusCode), "provider request failed"),
@@ -28,31 +38,99 @@ func toProviderErr(err error) error {
 			RequestBody:     apiErr.DumpRequest(true),
 			ResponseHeaders: toHeaderMap(apiErr.Response.Header),
 			ResponseBody:    apiErr.DumpResponse(true),
+			ErrorType:       cmp.Or(apiErr.Type, apiErr.Code),
+			RequestID:       apiErr.Response.Header.Get("x-request-id"),
 		}
 
 		parseContextTooLargeError(message, providerErr)
 
 		return providerErr
 	}
-	// Wrap in a `ProviderError` so `.IsRetriable()` works.
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		return &fantasy.ProviderError{
-			Title:   "stream transport error",
-			Message: err.Error(),
-			Cause:   err,
-		}
+
+	// Mid-stream SSE error events surface as *ssestream.StreamError, not
+	// *openai.Error, so they need their own classification path.
+	if streamErr, ok := errors.AsType[*ssestream.StreamError](err); ok {
+		return toProviderErrFromStreamError(streamErr)
 	}
-	return err
+
+	// Wrap transient transport failures so `.IsRetryable()` works.
+	return fantasy.WrapTransportError(err)
+}
+
+// streamErrorEnvelope mirrors the OpenAI-standard error envelope
+// (`{"error": {"code", "message", "type"}}`) that arrives as an in-band
+// SSE event on stream failure.
+type streamErrorEnvelope struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+}
+
+func toProviderErrFromStreamError(streamErr *ssestream.StreamError) *fantasy.ProviderError {
+	var envelope streamErrorEnvelope
+	_ = json.Unmarshal(streamErr.Event.Data, &envelope) // best-effort; falls back to the raw message on parse failure.
+
+	errType := cmp.Or(envelope.Error.Type, envelope.Error.Code)
+
+	return &fantasy.ProviderError{
+		Title:          "stream error",
+		Message:        cmp.Or(envelope.Error.Message, streamErr.Message),
+		Cause:          streamErr,
+		ResponseBody:   streamErr.Event.Data,
+		ErrorType:      errType,
+		TransientError: fantasy.TransientStreamErrorTypes[errType],
+	}
 }
 
 func parseContextTooLargeError(message string, providerErr *fantasy.ProviderError) {
-	matches := openaiContextPattern.FindStringSubmatch(message)
-	if matches == nil {
+	if matches := openaiContextPattern.FindStringSubmatch(message); matches != nil {
+		providerErr.ContextTooLargeErr = true
+		providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[1])
+		providerErr.ContextUsedTokens, _ = strconv.Atoi(matches[2])
 		return
 	}
-	providerErr.ContextTooLargeErr = true
-	providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[1])
-	providerErr.ContextUsedTokens, _ = strconv.Atoi(matches[2])
+	if matches := alibabaContextPattern.FindStringSubmatch(message); matches != nil {
+		providerErr.ContextTooLargeErr = true
+		providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[1])
+		return
+	}
+	if matches := basetenContextPattern.FindStringSubmatch(message); matches != nil {
+		providerErr.ContextTooLargeErr = true
+		providerErr.ContextUsedTokens, _ = strconv.Atoi(matches[1])
+		providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[2])
+		return
+	}
+	if matches := fireworksContextPattern.FindStringSubmatch(message); matches != nil {
+		providerErr.ContextTooLargeErr = true
+		providerErr.ContextUsedTokens, _ = strconv.Atoi(matches[1])
+		providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[2])
+		return
+	}
+	if matches := parasailOneContextPattern.FindStringSubmatch(message); matches != nil {
+		providerErr.ContextTooLargeErr = true
+		providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[1])
+		providerErr.ContextUsedTokens, _ = strconv.Atoi(matches[2])
+		return
+	}
+	if matches := parasailTwoContextPattern.FindStringSubmatch(message); matches != nil {
+		providerErr.ContextTooLargeErr = true
+		providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[1])
+		providerErr.ContextUsedTokens, _ = strconv.Atoi(matches[2])
+		return
+	}
+	if matches := parasailThreeContextPattern.FindStringSubmatch(message); matches != nil {
+		providerErr.ContextTooLargeErr = true
+		providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[1])
+		providerErr.ContextUsedTokens, _ = strconv.Atoi(matches[2])
+		return
+	}
+	if matches := vercelContextPattern.FindStringSubmatch(message); matches != nil {
+		providerErr.ContextTooLargeErr = true
+		providerErr.ContextUsedTokens, _ = strconv.Atoi(matches[1])
+		providerErr.ContextMaxTokens, _ = strconv.Atoi(matches[2])
+	}
 }
 
 func toProviderErrMessage(apiErr *openai.Error) string {
@@ -68,11 +146,11 @@ func toProviderErrMessage(apiErr *openai.Error) string {
 }
 
 func toHeaderMap(in http.Header) (out map[string]string) {
-	out = make(map[string]string, len(in))
+	out = make(map[string]string, len(in)*2)
 	for k, v := range in {
 		if l := len(v); l > 0 {
 			out[k] = v[l-1]
-			in[strings.ToLower(k)] = v
+			out[strings.ToLower(k)] = v[l-1]
 		}
 	}
 	return out

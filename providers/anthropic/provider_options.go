@@ -25,6 +25,16 @@ const (
 	EffortMax Effort = "max"
 )
 
+// ThinkingDisplay controls whether Anthropic returns visible thinking content.
+type ThinkingDisplay string
+
+const (
+	// ThinkingDisplaySummarized requests visible summarized thinking content.
+	ThinkingDisplaySummarized ThinkingDisplay = "summarized"
+	// ThinkingDisplayOmitted requests hidden thinking content.
+	ThinkingDisplayOmitted ThinkingDisplay = "omitted"
+)
+
 // Global type identifiers for Anthropic-specific provider data.
 const (
 	TypeProviderOptions         = Name + ".options"
@@ -70,7 +80,9 @@ type ProviderOptions struct {
 	SendReasoning          *bool                   `json:"send_reasoning"`
 	Thinking               *ThinkingProviderOption `json:"thinking"`
 	Effort                 *Effort                 `json:"effort"`
+	ThinkingDisplay        *ThinkingDisplay        `json:"thinking_display"`
 	DisableParallelToolUse *bool                   `json:"disable_parallel_tool_use"`
+	ExtraBody              map[string]any          `json:"extra_body,omitempty"`
 }
 
 // Options implements the ProviderOptions interface.
@@ -159,10 +171,14 @@ type WebSearchResultItem struct {
 }
 
 // WebSearchResultMetadata stores web search results from Anthropic's
-// server-executed web_search tool. The structured data (especially
-// EncryptedContent) must be preserved for multi-turn conversations.
+// server-executed web_search tool. The structured data, especially
+// encrypted content and error codes, must be preserved for multi-turn
+// conversations.
 type WebSearchResultMetadata struct {
-	Results []WebSearchResultItem `json:"results"`
+	Results []WebSearchResultItem `json:"results,omitempty"`
+	// ErrorCode is the Anthropic web_search_tool_result_error.error_code.
+	// At most one of Results or ErrorCode should be non-empty.
+	ErrorCode string `json:"error_code,omitempty"`
 }
 
 // Options implements the ProviderOptions interface.
@@ -188,6 +204,28 @@ func (m *WebSearchResultMetadata) UnmarshalJSON(data []byte) error {
 // CacheControl represents cache control settings for the Anthropic provider.
 type CacheControl struct {
 	Type string `json:"type"`
+}
+
+// CacheType returns the configured cache type, or the empty string when no
+// cache control is set, so callers can tag a message without a nil check.
+func (c *CacheControl) CacheType() string {
+	if c == nil {
+		return ""
+	}
+	return c.Type
+}
+
+// ToolResultCacheType returns the prompt-cache hint for content part i of a
+// tool message, falling back to the message's own options on the last part.
+func ToolResultCacheType(msg fantasy.Message, i int) string {
+	if i < 0 || i >= len(msg.Content) {
+		return ""
+	}
+	cacheControl := GetCacheControl(msg.Content[i].Options())
+	if cacheControl == nil && i == len(msg.Content)-1 {
+		cacheControl = GetCacheControl(msg.ProviderOptions)
+	}
+	return cacheControl.CacheType()
 }
 
 // NewProviderOptions creates new provider options for the Anthropic provider.

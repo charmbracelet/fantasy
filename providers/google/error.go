@@ -3,7 +3,6 @@ package google
 import (
 	"cmp"
 	"errors"
-	"io"
 	"regexp"
 	"strconv"
 
@@ -14,17 +13,10 @@ import (
 var googleContextPattern = regexp.MustCompile(`input token count.*?(\d+).*?exceeds.*?maximum.*?(\d+)`)
 
 func toProviderErr(err error) error {
-	var apiErr genai.APIError
-	if !errors.As(err, &apiErr) {
-		// Wrap in a `ProviderError` so `.IsRetriable()` works.
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			return &fantasy.ProviderError{
-				Title:   "stream transport error",
-				Message: err.Error(),
-				Cause:   err,
-			}
-		}
-		return err
+	apiErr, ok := errors.AsType[genai.APIError](err)
+	if !ok {
+		// Wrap transient transport failures so `.IsRetryable()` works.
+		return fantasy.WrapTransportError(err)
 	}
 
 	providerErr := &fantasy.ProviderError{
@@ -33,6 +25,7 @@ func toProviderErr(err error) error {
 		Cause:        err,
 		StatusCode:   apiErr.Code,
 		ResponseBody: []byte(apiErr.Message),
+		ErrorType:    apiErr.Status,
 	}
 
 	parseContextTooLargeError(apiErr.Message, providerErr)

@@ -3,6 +3,7 @@ package openai
 import (
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"charm.land/fantasy"
@@ -31,6 +32,12 @@ type LanguageModelStreamUsageFunc = func(chunk openai.ChatCompletionChunk, ctx m
 
 // LanguageModelStreamProviderMetadataFunc is a function that handles stream provider metadata for the language model.
 type LanguageModelStreamProviderMetadataFunc = func(choice openai.ChatCompletionChoice, metadata fantasy.ProviderMetadata) fantasy.ProviderMetadata
+
+// LanguageModelHeaderFunc is a function that receives the HTTP response
+// headers of a completed call. It may copy headers of interest into the
+// provider metadata, so they are surfaced to callers through
+// [fantasy.Response] and the terminal [fantasy.StreamPart].
+type LanguageModelHeaderFunc = func(header http.Header, metadata *ProviderMetadata)
 
 // LanguageModelToPromptFunc is a function that handles converting fantasy prompts to openai sdk messages.
 type LanguageModelToPromptFunc = func(prompt fantasy.Prompt, provider, model string) ([]openai.ChatCompletionMessageParamUnion, []fantasy.CallWarning)
@@ -123,6 +130,8 @@ func DefaultPrepareCallFunc(model fantasy.LanguageModel, params *openai.ChatComp
 			params.ReasoningEffort = shared.ReasoningEffortHigh
 		case ReasoningEffortXHigh:
 			params.ReasoningEffort = shared.ReasoningEffortXhigh
+		case ReasoningEffortMax:
+			params.ReasoningEffort = shared.ReasoningEffortMax
 		default:
 			return nil, fmt.Errorf("reasoning model `%s` not supported", *providerOptions.ReasoningEffort)
 		}
@@ -154,26 +163,6 @@ func DefaultPrepareCallFunc(model fantasy.LanguageModel, params *openai.ChatComp
 			})
 		}
 	}
-
-	// Handle service tier validation
-	if providerOptions.ServiceTier != nil {
-		serviceTier := *providerOptions.ServiceTier
-		if serviceTier == "flex" && !supportsFlexProcessing(model.Model()) {
-			params.ServiceTier = ""
-			warnings = append(warnings, fantasy.CallWarning{
-				Type:    fantasy.CallWarningTypeUnsupportedSetting,
-				Setting: "ServiceTier",
-				Details: "flex processing is only available for o3, o4-mini, and gpt-5 models",
-			})
-		} else if serviceTier == "priority" && !supportsPriorityProcessing(model.Model()) {
-			params.ServiceTier = ""
-			warnings = append(warnings, fantasy.CallWarning{
-				Type:    fantasy.CallWarningTypeUnsupportedSetting,
-				Setting: "ServiceTier",
-				Details: "priority processing is only available for supported models (gpt-4, gpt-5, gpt-5-mini, o3, o4-mini) and requires Enterprise access. gpt-5-nano is not supported",
-			})
-		}
-	}
 	return warnings, nil
 }
 
@@ -188,9 +177,58 @@ func DefaultMapFinishReasonFunc(finishReason string) fantasy.FinishReason {
 		return fantasy.FinishReasonContentFilter
 	case "function_call", "tool_calls":
 		return fantasy.FinishReasonToolCalls
+	case "insufficient_system_resource":
+		// DeepSeek-family upstreams report this when the request could not
+		// be served; the partial output (including open tool calls) must be
+		// treated like a truncation, never a completed turn.
+		return fantasy.FinishReasonError
 	default:
 		return fantasy.FinishReasonUnknown
 	}
+}
+
+// AbnormalFinishWarning returns a warning for a finish reason that means the
+// turn cannot be trusted as complete: a terminal reason that can cut output
+// mid-answer (token limit, content filter, provider error) or a finish-reason
+// string the mapping does not know. It returns nil for recognized, healthy
+// finishes and when no finish reason was sent at all. The provider's raw
+// finish-reason string is carried verbatim so clients can log it even when it
+// maps to FinishReasonUnknown.
+func AbnormalFinishWarning(rawFinishReason string, mappedFinishReason fantasy.FinishReason) *fantasy.CallWarning {
+	if rawFinishReason == "" {
+		return nil
+	}
+	var message string
+	switch mappedFinishReason {
+	case fantasy.FinishReasonLength:
+		message = fmt.Sprintf("the turn ended abnormally (finish_reason %q): the model hit the token limit; the response may be truncated", rawFinishReason)
+	case fantasy.FinishReasonContentFilter:
+		message = fmt.Sprintf("the turn ended abnormally (finish_reason %q): a content filter stopped the model; the response may be incomplete", rawFinishReason)
+	case fantasy.FinishReasonError:
+		message = fmt.Sprintf("the turn ended abnormally (finish_reason %q): the provider reported an error; the response may be truncated", rawFinishReason)
+	case fantasy.FinishReasonUnknown:
+		message = fmt.Sprintf("the turn ended with an unrecognized finish reason %q; the response may be truncated", rawFinishReason)
+	default:
+		return nil
+	}
+	return &fantasy.CallWarning{
+		Type:            fantasy.CallWarningTypeOther,
+		Message:         message,
+		RawFinishReason: rawFinishReason,
+	}
+}
+
+// FoldDisjointReasoning keeps output tokens all-inclusive. OpenAI reports
+// reasoning as a subset of completion_tokens, but some OpenAI-shaped gateways
+// report it disjointly (Vercel AI Gateway streaming Gemini, for one).
+// Reasoning exceeding output can only happen in the disjoint shape — a subset
+// can never exceed its parent — so folding it in is always safe, and total
+// follows output.
+func FoldDisjointReasoning(output, reasoning, total int64) (int64, int64) {
+	if reasoning > output {
+		return output + reasoning, total + reasoning
+	}
+	return output, total
 }
 
 // DefaultUsageFunc is the default implementation for calculating usage.
@@ -217,10 +255,16 @@ func DefaultUsageFunc(response openai.ChatCompletion) (fantasy.Usage, fantasy.Pr
 	}
 	// OpenAI reports prompt_tokens INCLUDING cached tokens. Subtract to avoid double-counting.
 	inputTokens := max(response.Usage.PromptTokens-promptTokenDetails.CachedTokens, 0)
+	outputTokens, totalTokens := FoldDisjointReasoning(
+		response.Usage.CompletionTokens,
+		completionTokenDetails.ReasoningTokens,
+		response.Usage.TotalTokens,
+	)
+	providerMetadata.ExtraFields = ExtractExtraFields(response.Usage.JSON.ExtraFields)
 	return fantasy.Usage{
 		InputTokens:     inputTokens,
-		OutputTokens:    response.Usage.CompletionTokens,
-		TotalTokens:     response.Usage.TotalTokens,
+		OutputTokens:    outputTokens,
+		TotalTokens:     totalTokens,
 		ReasoningTokens: completionTokenDetails.ReasoningTokens,
 		CacheReadTokens: promptTokenDetails.CachedTokens,
 	}, providerMetadata
@@ -245,10 +289,15 @@ func DefaultStreamUsageFunc(chunk openai.ChatCompletionChunk, _ map[string]any, 
 	promptTokenDetails := chunk.Usage.PromptTokensDetails
 	// OpenAI reports prompt_tokens INCLUDING cached tokens. Subtract to avoid double-counting.
 	inputTokens := max(chunk.Usage.PromptTokens-promptTokenDetails.CachedTokens, 0)
+	outputTokens, totalTokens := FoldDisjointReasoning(
+		chunk.Usage.CompletionTokens,
+		completionTokenDetails.ReasoningTokens,
+		chunk.Usage.TotalTokens,
+	)
 	usage := fantasy.Usage{
 		InputTokens:     inputTokens,
-		OutputTokens:    chunk.Usage.CompletionTokens,
-		TotalTokens:     chunk.Usage.TotalTokens,
+		OutputTokens:    outputTokens,
+		TotalTokens:     totalTokens,
 		ReasoningTokens: completionTokenDetails.ReasoningTokens,
 		CacheReadTokens: promptTokenDetails.CachedTokens,
 	}
@@ -262,6 +311,8 @@ func DefaultStreamUsageFunc(chunk openai.ChatCompletionChunk, _ map[string]any, 
 			streamProviderMetadata.RejectedPredictionTokens = completionTokenDetails.RejectedPredictionTokens
 		}
 	}
+
+	streamProviderMetadata.ExtraFields = ExtractExtraFields(chunk.Usage.JSON.ExtraFields)
 
 	return usage, fantasy.ProviderMetadata{
 		Name: streamProviderMetadata,
@@ -288,7 +339,9 @@ func DefaultStreamProviderMetadataFunc(choice openai.ChatCompletionChoice, metad
 func DefaultToPrompt(prompt fantasy.Prompt, _, _ string) ([]openai.ChatCompletionMessageParamUnion, []fantasy.CallWarning) {
 	var messages []openai.ChatCompletionMessageParamUnion
 	var warnings []fantasy.CallWarning
+	var media ToolRunBuffer
 	for _, msg := range prompt {
+		messages = media.Role(msg.Role, messages)
 		switch msg.Role {
 		case fantasy.MessageRoleSystem:
 			var systemPromptParts []string
@@ -452,7 +505,7 @@ func DefaultToPrompt(prompt fantasy.Prompt, _, _ string) ([]openai.ChatCompletio
 					}
 				}
 			}
-			if !hasVisibleUserContent(content) {
+			if !HasVisibleUserContent(content) {
 				warnings = append(warnings, fantasy.CallWarning{
 					Type:    fantasy.CallWarningTypeOther,
 					Message: "dropping empty user message (contains neither user-facing content nor tool results)",
@@ -513,7 +566,7 @@ func DefaultToPrompt(prompt fantasy.Prompt, _, _ string) ([]openai.ChatCompletio
 						})
 				}
 			}
-			if !hasVisibleAssistantContent(&assistantMsg) {
+			if !HasVisibleAssistantContent(&assistantMsg) {
 				warnings = append(warnings, fantasy.CallWarning{
 					Type:    fantasy.CallWarningTypeOther,
 					Message: "dropping empty assistant message (contains neither user-facing content nor tool calls)",
@@ -524,124 +577,19 @@ func DefaultToPrompt(prompt fantasy.Prompt, _, _ string) ([]openai.ChatCompletio
 				OfAssistant: &assistantMsg,
 			})
 		case fantasy.MessageRoleTool:
-			for _, c := range msg.Content {
-				if c.GetType() != fantasy.ContentTypeToolResult {
-					warnings = append(warnings, fantasy.CallWarning{
-						Type:    fantasy.CallWarningTypeOther,
-						Message: "tool message can only have tool result content",
-					})
-					continue
-				}
-
-				toolResultPart, ok := fantasy.AsContentType[fantasy.ToolResultPart](c)
-				if !ok {
-					warnings = append(warnings, fantasy.CallWarning{
-						Type:    fantasy.CallWarningTypeOther,
-						Message: "tool message result part does not have the right type",
-					})
-					continue
-				}
-
-				switch toolResultPart.Output.GetType() {
-				case fantasy.ToolResultContentTypeText:
-					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](toolResultPart.Output)
-					if !ok {
-						warnings = append(warnings, fantasy.CallWarning{
-							Type:    fantasy.CallWarningTypeOther,
-							Message: "tool result output does not have the right type",
-						})
-						continue
-					}
-					messages = append(messages, openai.ToolMessage(output.Text, toolResultPart.ToolCallID))
-				case fantasy.ToolResultContentTypeError:
-					// TODO: check if better handling is needed
-					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](toolResultPart.Output)
-					if !ok {
-						warnings = append(warnings, fantasy.CallWarning{
-							Type:    fantasy.CallWarningTypeOther,
-							Message: "tool result output does not have the right type",
-						})
-						continue
-					}
-					messages = append(messages, openai.ToolMessage(output.Error.Error(), toolResultPart.ToolCallID))
-				case fantasy.ToolResultContentTypeMedia:
-					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](toolResultPart.Output)
-					if !ok {
-						warnings = append(warnings, fantasy.CallWarning{
-							Type:    fantasy.CallWarningTypeOther,
-							Message: "tool result output does not have the right type",
-						})
-						continue
-					}
-					// OpenAI Chat Completions tool messages cannot carry image
-					// or audio content directly; the SDK's content union only
-					// accepts text. To keep the tool_call/tool_result pairing
-					// valid while still surfacing the media to vision-capable
-					// models, emit a text tool message with a placeholder (or
-					// any accompanying text) and follow it with a synthetic
-					// user message holding the actual media content part.
-					placeholder := output.Text
-					if placeholder == "" {
-						placeholder = fmt.Sprintf("The tool returned %s content; see the following user message.", output.MediaType)
-					}
-					messages = append(messages, openai.ToolMessage(placeholder, toolResultPart.ToolCallID))
-					mediaPart, mediaWarning, emit := toolResultMediaUserPart(output)
-					if mediaWarning != nil {
-						warnings = append(warnings, *mediaWarning)
-					}
-					if emit {
-						messages = append(messages, openai.UserMessage(
-							[]openai.ChatCompletionContentPartUnionParam{mediaPart},
-						))
-					}
-				default:
-					warnings = append(warnings, fantasy.CallWarning{
-						Type:    fantasy.CallWarningTypeOther,
-						Message: fmt.Sprintf("tool result output type %q not supported", toolResultPart.Output.GetType()),
-					})
-				}
-			}
+			toolMessages, deferred, toolWarnings := ToolMessages(msg, nil)
+			messages = append(messages, toolMessages...)
+			media.Defer(deferred...)
+			warnings = append(warnings, toolWarnings...)
 		}
 	}
-	return messages, warnings
+	return media.Close(messages), warnings
 }
 
-// toolResultMediaUserPart maps a tool-result media output to an OpenAI chat
-// completions user content part. It returns the content part, an optional
-// warning, and whether the caller should emit the returned part.
-func toolResultMediaUserPart(output fantasy.ToolResultOutputContentMedia) (openai.ChatCompletionContentPartUnionParam, *fantasy.CallWarning, bool) {
-	switch {
-	case strings.HasPrefix(output.MediaType, "image/"):
-		data := "data:" + output.MediaType + ";base64," + output.Data
-		imageBlock := openai.ChatCompletionContentPartImageParam{
-			ImageURL: openai.ChatCompletionContentPartImageImageURLParam{URL: data},
-		}
-		return openai.ChatCompletionContentPartUnionParam{OfImageURL: &imageBlock}, nil, true
-	case output.MediaType == "audio/wav":
-		audioBlock := openai.ChatCompletionContentPartInputAudioParam{
-			InputAudio: openai.ChatCompletionContentPartInputAudioInputAudioParam{
-				Data:   output.Data,
-				Format: "wav",
-			},
-		}
-		return openai.ChatCompletionContentPartUnionParam{OfInputAudio: &audioBlock}, nil, true
-	case output.MediaType == "audio/mpeg" || output.MediaType == "audio/mp3":
-		audioBlock := openai.ChatCompletionContentPartInputAudioParam{
-			InputAudio: openai.ChatCompletionContentPartInputAudioInputAudioParam{
-				Data:   output.Data,
-				Format: "mp3",
-			},
-		}
-		return openai.ChatCompletionContentPartUnionParam{OfInputAudio: &audioBlock}, nil, true
-	default:
-		return openai.ChatCompletionContentPartUnionParam{}, &fantasy.CallWarning{
-			Type:    fantasy.CallWarningTypeOther,
-			Message: fmt.Sprintf("tool result media type %s not supported, sending text placeholder only", output.MediaType),
-		}, false
-	}
-}
-
-func hasVisibleUserContent(content []openai.ChatCompletionContentPartUnionParam) bool {
+// HasVisibleUserContent reports whether a user message carries anything the
+// model can actually see. A message that converts to no visible parts must be
+// dropped rather than sent: the API rejects a content-less user message.
+func HasVisibleUserContent(content []openai.ChatCompletionContentPartUnionParam) bool {
 	for _, part := range content {
 		if part.OfText != nil || part.OfImageURL != nil || part.OfInputAudio != nil || part.OfFile != nil {
 			return true
@@ -650,12 +598,15 @@ func hasVisibleUserContent(content []openai.ChatCompletionContentPartUnionParam)
 	return false
 }
 
-func hasVisibleAssistantContent(msg *openai.ChatCompletionAssistantMessageParam) bool {
-	// Check if there's text content
+// HasVisibleAssistantContent reports whether an assistant message carries text
+// or tool calls. Reasoning alone is not enough: it travels in provider-specific
+// extra fields, and strict upstreams reject a message holding only those
+// ("content or tool_calls must be set"), then repeat that rejection on every
+// later request because the message stays in history (charmbracelet/crush#3794).
+func HasVisibleAssistantContent(msg *openai.ChatCompletionAssistantMessageParam) bool {
 	if !param.IsOmitted(msg.Content.OfString) || len(msg.Content.OfArrayOfContentParts) > 0 {
 		return true
 	}
-	// Check if there are tool calls
 	if len(msg.ToolCalls) > 0 {
 		return true
 	}

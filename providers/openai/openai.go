@@ -30,9 +30,12 @@ type options struct {
 	project              string
 	name                 string
 	useResponsesAPI      bool
+	responsesAPIFunc     func(modelID string) bool
 	headers              map[string]string
 	userAgent            string
 	client               option.HTTPClient
+	requestEncodings     []RequestEncoding
+	requestCompressor    *requestCompressor
 	sdkOptions           []option.RequestOption
 	objectMode           fantasy.ObjectMode
 	languageModelOptions []LanguageModelOption
@@ -59,6 +62,11 @@ func New(opts ...Option) (fantasy.Provider, error) {
 	}
 	if providerOptions.project != "" {
 		providerOptions.headers["OpenAi-Project"] = providerOptions.project
+	}
+	if len(providerOptions.requestEncodings) > 0 {
+		// One compressor for the whole provider: every model built from it
+		// shares what the server accepted rather than re-learning it.
+		providerOptions.requestCompressor = newRequestCompressor(providerOptions.requestEncodings)
 	}
 
 	return &provider{options: providerOptions}, nil
@@ -134,6 +142,14 @@ func WithUseResponsesAPI() Option {
 	}
 }
 
+// WithResponsesAPIFunc sets a custom filter for which models use the Responses API.
+// When set, this function is called instead of the default IsResponsesModel().
+func WithResponsesAPIFunc(fn func(modelID string) bool) Option {
+	return func(o *options) {
+		o.responsesAPIFunc = fn
+	}
+}
+
 // WithUserAgent sets an explicit User-Agent header, overriding the default and any
 // value set via WithHeaders.
 func WithUserAgent(ua string) Option {
@@ -171,21 +187,28 @@ func (o *provider) LanguageModel(_ context.Context, modelID string) (fantasy.Lan
 		openaiClientOptions = append(openaiClientOptions, option.WithHeader(key, value))
 	}
 
-	if o.options.client != nil {
-		openaiClientOptions = append(openaiClientOptions, option.WithHTTPClient(o.options.client))
+	httpClient := o.options.client
+	if o.options.requestCompressor != nil {
+		httpClient = withRequestCompression(httpClient, o.options.requestCompressor)
+	}
+	if httpClient != nil {
+		openaiClientOptions = append(openaiClientOptions, option.WithHTTPClient(httpClient))
 	}
 
 	openaiClientOptions = append(openaiClientOptions, o.options.sdkOptions...)
 
 	client := openai.NewClient(openaiClientOptions...)
 
-	if o.options.useResponsesAPI && IsResponsesModel(modelID) {
+	if o.options.useResponsesAPI && o.isResponsesModel(modelID) {
 		// Not supported for responses API
 		objectMode := o.options.objectMode
 		if objectMode == fantasy.ObjectModeJSON {
 			objectMode = fantasy.ObjectModeAuto
 		}
-		return newResponsesLanguageModel(modelID, o.options.name, client, objectMode), nil
+		// The responses language model has its own parameter and usage
+		// handling; of the language model options, only the header hook
+		// is shared with the chat completions model.
+		return newResponsesLanguageModel(modelID, o.options.name, client, objectMode, languageModelHeaderFunc(o.options.languageModelOptions)), nil
 	}
 
 	languageModelOptions := append([]LanguageModelOption{}, o.options.languageModelOptions...)
@@ -201,4 +224,11 @@ func (o *provider) LanguageModel(_ context.Context, modelID string) (fantasy.Lan
 
 func (o *provider) Name() string {
 	return o.options.name
+}
+
+func (o *provider) isResponsesModel(modelID string) bool {
+	if o.options.responsesAPIFunc != nil {
+		return o.options.responsesAPIFunc(modelID)
+	}
+	return IsResponsesModel(modelID)
 }

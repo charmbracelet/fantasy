@@ -109,3 +109,22 @@ func TestReasoningFrom(t *testing.T) {
 		t.Error("empty producer matched")
 	}
 }
+
+func TestCollectOrdersPartsByIndex(t *testing.T) {
+	a, b, c := TextPart("a"), TextPart("b"), TextPart("c")
+	r, err := Collect(stream(
+		Event{Kind: EventPartStart, Index: 0, Part: &Part{Kind: PartText}},
+		Event{Kind: EventPartStart, Index: 1, Part: &Part{Kind: PartText}},
+		Event{Kind: EventPartStart, Index: 2, Part: &Part{Kind: PartText}},
+		Event{Kind: EventPartEnd, Index: 2, Part: &c},
+		Event{Kind: EventPartEnd, Index: 0, Part: &a},
+		Event{Kind: EventPartEnd, Index: 1, Part: &b},
+		Event{Kind: EventFinish, Finish: FinishStop},
+	).Stream(t.Context(), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Text() != "abc" {
+		t.Fatalf("parts out of order: %q", r.Text())
+	}
+}

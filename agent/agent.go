@@ -1,0 +1,95 @@
+// Package agent runs the tool loop on top of a fantasy.Model: stream a
+// step, run the tool calls it asked for, repeat until the model stops.
+//
+// Tools are plain structs with middleware; approval happens before
+// dispatch (Policy) or inside a tool (Confirm); State is plain data that
+// can be persisted and resumed. Run is built from Step, RunTools and
+// State.Apply, which are exported for apps that drive their own loop.
+package agent
+
+import (
+	"context"
+	"iter"
+	"slices"
+
+	"charm.land/fantasy/v2"
+)
+
+// Agent holds what stays fixed across steps. Change any field between
+// steps (at StepDone), never during one.
+type Agent struct {
+	Model fantasy.Model
+	// Request is the base of every model call. Messages come from State;
+	// the specs of Tools are appended to Request.Tools.
+	Request fantasy.Request
+	Tools   []Tool
+	// Policy decides each call before it runs, in the call's goroutine.
+	Policy func(ctx context.Context, call fantasy.ToolCall) Decision
+	// Confirm backs agent.Confirm inside tools, in the tool's goroutine.
+	Confirm func(ctx context.Context, call fantasy.ToolCall, request any) error
+	// MaxParallel caps concurrent parallel tool calls; zero means 5.
+	MaxParallel int
+}
+
+// Run drives steps until the model stops calling tools, a call stays
+// pending, a tool halts, ctx ends, or the caller breaks. Each step yields
+// ResponseDone, the tool events, then StepDone. Breaking or canceling
+// answers every outstanding call as canceled. Calls still pending when Run
+// starts go through RunTools (and Policy) again first.
+func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		stopped := false
+		emit := func(e Event) bool {
+			if !stopped && !yield(e, nil) {
+				stopped = true
+			}
+			return !stopped
+		}
+		var resp *fantasy.Response
+		for {
+			if len(s.Pending) > 0 {
+				b := a.RunTools(ctx, s.Pending, emit)
+				err := s.Apply(b)
+				if stopped {
+					return
+				}
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+				if !yield(StepDone{Response: resp, Pending: slices.Clone(s.Pending)}, nil) {
+					return
+				}
+				if err := ctx.Err(); err != nil {
+					yield(nil, err)
+					return
+				}
+				if b.Halt || len(s.Pending) > 0 {
+					return
+				}
+			} else if resp != nil {
+				yield(StepDone{Response: resp}, nil)
+				return
+			}
+			rd, err := a.Step(ctx, s, emit)
+			if stopped {
+				return
+			}
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			resp = rd.Response
+			if !emit(rd) {
+				_ = s.cancelPending()
+				return
+			}
+			for _, d := range rd.Rejected {
+				if !emit(ToolCall{Call: d.Call}) || !emit(d) {
+					_ = s.cancelPending()
+					return
+				}
+			}
+		}
+	}
+}

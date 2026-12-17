@@ -178,3 +178,22 @@ func BenchmarkEvents(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/benchDeltas, "ns/delta")
 }
+
+// BenchmarkQuote compares the request string escaper with jsontext's on a
+// 40 KB tool result, so the ratio holds even on a loaded machine.
+func BenchmarkQuote(b *testing.B) {
+	s := benchResult(1)
+	buf := make([]byte, 0, 2*len(s))
+	b.Run("appendQuote", func(b *testing.B) {
+		b.SetBytes(int64(len(s)))
+		for b.Loop() {
+			buf = appendQuote(buf[:0], s)
+		}
+	})
+	b.Run("jsontext", func(b *testing.B) {
+		b.SetBytes(int64(len(s)))
+		for b.Loop() {
+			buf, _ = jsontext.AppendQuote(buf[:0], s)
+		}
+	})
+}

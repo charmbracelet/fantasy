@@ -23,63 +23,110 @@ func sseBody(chunks ...string) string {
 	return b.String()
 }
 
-func collect(body string) (*fantasy.Response, []fantasy.Event, error) {
-	var evs []fantasy.Event
+// item is one value yielded by a stream.
+type item struct {
+	ev  fantasy.Event
+	err error
+}
+
+func collect(body string) (*fantasy.Response, []item, error) {
+	var items []item
 	stream := Events(sse.NewReader(strings.NewReader(body)), "m", nil)
 	resp, err := fantasy.Collect(func(yield func(fantasy.Event, error) bool) {
 		for ev, err := range stream {
-			if err == nil {
-				evs = append(evs, ev)
-			}
+			items = append(items, item{ev, err})
 			if !yield(ev, err) {
 				return
 			}
 		}
 	})
-	return resp, evs, err
+	return resp, items, err
 }
 
-type call struct{ id, name, input string }
+type call struct {
+	id, name, input string
+	invalid         bool
+}
 
 func calls(r *fantasy.Response) []call {
 	var out []call
 	for _, c := range r.Message.ToolCalls() {
-		out = append(out, call{c.ID, c.Name, string(c.Input)})
+		out = append(out, call{c.ID, c.Name, string(c.Input), c.Invalid})
 	}
 	return out
 }
 
-// checkContract verifies the stream rules from model.go and the brief.
-func checkContract(t *testing.T, evs []fantasy.Event) {
+// checkContract verifies the stream rules from model.go and the brief: an
+// error before output is the only item, with a zero Event; otherwise Start
+// comes first, PartStart indexes are dense from 0, deltas hit open parts,
+// PartEnds arrive in index order with valid tool input, and a successful
+// stream ends with Finish after every part has ended.
+func checkContract(t *testing.T, items []item) {
 	t.Helper()
-	if len(evs) == 0 || evs[0].Kind != fantasy.EventStart || evs[0].Info == nil {
-		t.Fatalf("first event is not Start: %+v", evs)
+	if len(items) == 0 {
+		t.Fatal("empty stream")
+	}
+	if items[0].err != nil {
+		if items[0].ev != (fantasy.Event{}) || len(items) != 1 {
+			t.Fatalf("error before output must be alone with a zero Event: %+v", items)
+		}
+		return
+	}
+	if items[0].ev.Kind != fantasy.EventStart || items[0].ev.Info == nil {
+		t.Fatalf("first event is not Start: %+v", items[0])
 	}
 	open := map[int]bool{}
-	next := 0 // the next PartEnd index
-	for _, ev := range evs[1:] {
+	started, ended := 0, 0
+	finished := false
+	for i, it := range items[1:] {
+		if it.err != nil {
+			if i+2 != len(items) || it.ev != (fantasy.Event{}) {
+				t.Fatalf("error must be the last item, with a zero Event")
+			}
+			return
+		}
+		if finished {
+			t.Fatalf("event after Finish: %+v", it.ev)
+		}
+		ev := it.ev
 		switch ev.Kind {
 		case fantasy.EventStart:
 			t.Fatal("second Start")
 		case fantasy.EventPartStart:
-			if open[ev.Index] {
-				t.Fatalf("part %d started twice", ev.Index)
+			if ev.Index != started || ev.Part == nil {
+				t.Fatalf("PartStart index %d, want %d", ev.Index, started)
+			}
+			if ev.Part.Kind == fantasy.PartToolCall && (ev.Part.ToolCall == nil || ev.Part.ToolCall.ID == "") {
+				t.Fatalf("tool PartStart without id: %+v", ev.Part)
 			}
 			open[ev.Index] = true
+			started++
 		case fantasy.EventTextDelta, fantasy.EventReasoningDelta, fantasy.EventToolInputDelta:
 			if !open[ev.Index] {
 				t.Fatalf("delta for closed part %d", ev.Index)
 			}
 		case fantasy.EventPartEnd:
-			if ev.Index != next || !open[ev.Index] {
-				t.Fatalf("PartEnd %d out of order (want %d)", ev.Index, next)
+			if ev.Index != ended || !open[ev.Index] {
+				t.Fatalf("PartEnd %d out of order (want %d)", ev.Index, ended)
+			}
+			if tc := ev.Part.ToolCall; tc != nil && (!tc.Input.IsValid() || tc.Invalid != (tc.Input.Kind() == '"')) {
+				t.Fatalf("bad tool input %q invalid=%v", tc.Input, tc.Invalid)
 			}
 			delete(open, ev.Index)
-			next++
+			ended++
+		case fantasy.EventUsage:
+			if ev.Usage == nil {
+				t.Fatal("Usage without usage")
+			}
+		case fantasy.EventFinish:
+			if len(open) > 0 {
+				t.Fatalf("parts %v open at Finish", open)
+			}
+			finished = true
 		}
 	}
-	if last := evs[len(evs)-1]; last.Kind == fantasy.EventFinish && len(open) > 0 {
-		t.Fatalf("parts %v open at Finish", open)
+	if !finished {
+		t.Fatal("stream ended without Finish or error")
 	}
 }
 
@@ -132,7 +179,7 @@ func TestStreamCases(t *testing.T) {
 				`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{}"}}]}}]}`,
 				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
 			text: "Let me", finish: fantasy.FinishToolCalls,
-			calls: []call{{"call_a", "add", `{"a":1}`}, {"call_b", "mul", `{}`}},
+			calls: []call{{"call_a", "add", `{"a":1}`, false}, {"call_b", "mul", `{}`, false}},
 			parts: []fantasy.PartKind{fantasy.PartText, fantasy.PartToolCall, fantasy.PartToolCall},
 		},
 		{
@@ -142,7 +189,7 @@ func TestStreamCases(t *testing.T) {
 				`{"choices":[{"delta":{"tool_calls":[{"id":"g1","function":{"arguments":""}}]},"index":0}]}`,
 				`{"choices":[{"delta":{"role":"assistant"},"finish_reason":"stop","index":0}],"usage":{"prompt_tokens":106,"completion_tokens":55,"total_tokens":202}}`),
 			finish: fantasy.FinishToolCalls,
-			calls:  []call{{"g1", "w", `{"city":"Paris"}`}, {"g2", "w", `{"city":"Tokyo"}`}},
+			calls:  []call{{"g1", "w", `{"city":"Paris"}`, false}, {"g2", "w", `{"city":"Tokyo"}`, false}},
 			usage:  fantasy.Usage{InputTokens: 106, OutputTokens: 55},
 			parts:  []fantasy.PartKind{fantasy.PartToolCall, fantasy.PartToolCall},
 		},
@@ -153,14 +200,14 @@ func TestStreamCases(t *testing.T) {
 				`{"choices":[{"delta":{"tool_calls":[{"function":{"name":"b","arguments":"{}"}},{"function":{"name":"c"}}]}}]}`,
 				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
 			finish: fantasy.FinishToolCalls,
-			calls:  []call{{"tool-call-0", "a", `{"x":1}`}, {"tool-call-1", "b", `{}`}, {"tool-call-2", "c", `{}`}},
+			calls:  []call{{"tool-call-0", "a", `{"x":1}`, false}, {"tool-call-1", "b", `{}`, false}, {"tool-call-2", "c", `{}`, false}},
 			parts:  []fantasy.PartKind{fantasy.PartToolCall, fantasy.PartToolCall, fantasy.PartToolCall},
 		},
 		{
 			name:   "no finish_reason but every call parses is a tool-call turn",
 			body:   sseBody(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"q","function":{"name":"a","arguments":"{}"}}]}}]}`),
 			finish: fantasy.FinishToolCalls,
-			calls:  []call{{"q", "a", `{}`}},
+			calls:  []call{{"q", "a", `{}`, false}},
 			parts:  []fantasy.PartKind{fantasy.PartToolCall},
 		},
 		{
@@ -170,7 +217,7 @@ func TestStreamCases(t *testing.T) {
 				`{"choices":[{"delta":{"content":"after"}}]}`,
 				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
 			text: "after", finish: fantasy.FinishToolCalls,
-			calls: []call{{"k", "n", `{"obj":true}`}},
+			calls: []call{{"k", "n", `{"obj":true}`, false}},
 			parts: []fantasy.PartKind{fantasy.PartToolCall, fantasy.PartText},
 		},
 		{
@@ -178,7 +225,7 @@ func TestStreamCases(t *testing.T) {
 			body: sseBody(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t","function":{"name":"n","arguments":"{\"a\":"}}]}}]}`,
 				`{"choices":[{"delta":{},"finish_reason":"length"}]}`),
 			finish: fantasy.FinishLength,
-			calls:  []call{{"t", "n", `"{\"a\":"`}},
+			calls:  []call{{"t", "n", `"{\"a\":"`, true}},
 			parts:  []fantasy.PartKind{fantasy.PartToolCall},
 		},
 		{
@@ -198,11 +245,11 @@ func TestStreamCases(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp, evs, err := collect(tt.body)
+			resp, items, err := collect(tt.body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkContract(t, evs)
+			checkContract(t, items)
 			var reasoning string
 			var kinds []fantasy.PartKind
 			for _, p := range resp.Message.Parts {

@@ -135,7 +135,8 @@ func hasGoMod(dir string) bool {
 
 // budgets are bytes allowed above the bare net/http baseline.
 var budgets = map[string]int64{
-	"core": 300 << 10,
+	"core":            300 << 10,
+	"chatcompletions": 300 << 10,
 }
 
 func TestBinarySize(t *testing.T) {

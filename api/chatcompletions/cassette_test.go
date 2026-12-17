@@ -2,6 +2,7 @@ package chatcompletions
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"maps"
@@ -392,6 +393,10 @@ func TestRequestRoundTrip(t *testing.T) {
 			}
 			if !sameJSON(string(out), in.Request.Body) {
 				t.Errorf("%s: round trip differs:\n got %s\nwant %s", f, out, in.Request.Body)
+			}
+			// The fast encoder must emit exactly what jsontext would.
+			if canon, err := jsontext.AppendFormat(nil, out, jsontext.AllowDuplicateNames(true)); err != nil || !bytes.Equal(canon, out) {
+				t.Errorf("%s: not canonical jsontext output: %v", f, err)
 			}
 			if bytes.Contains(out, []byte(`\u003c`)) {
 				t.Errorf("%s: HTML escaped", f)

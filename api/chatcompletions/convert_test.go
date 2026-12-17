@@ -228,22 +228,28 @@ func FuzzStream(f *testing.F) {
 		for line := range strings.SplitSeq(string(data), "\n") {
 			body.WriteString("data: " + line + "\n\n")
 		}
-		var evs []fantasy.Event
+		var items []item
 		for ev, err := range Events(sse.NewReader(strings.NewReader(body.String())), "m", nil) {
+			items = append(items, item{ev, err})
 			if err != nil {
 				if fantasy.KindOf(err) == fantasy.ErrUnknown && !strings.Contains(err.Error(), "malformed") && !strings.Contains(err.Error(), "chatcompletions") {
 					t.Fatalf("unclassified error %v", err)
 				}
 				break
 			}
-			evs = append(evs, ev)
 		}
-		if len(evs) > 0 {
-			checkContract(t, evs)
-		}
-		for _, ev := range evs {
-			if ev.Kind == fantasy.EventPartEnd && ev.Part.ToolCall != nil && !ev.Part.ToolCall.Input.IsValid() {
-				t.Fatalf("invalid tool input %q", ev.Part.ToolCall.Input)
+		checkContract(t, items)
+		for _, it := range items {
+			if tc := it.ev.Part; it.ev.Kind == fantasy.EventPartEnd && tc.ToolCall != nil {
+				in, invalid := tc.ToolCall.Input, tc.ToolCall.Invalid
+				if !in.IsValid() || invalid != (in.Kind() == '"') {
+					t.Fatalf("tool input %q invalid=%v", in, invalid)
+				}
+				if back := wireArguments(tc.ToolCall); invalid && strings.TrimSpace(back) != "" && back != "{}" {
+					if want, _ := jsontext.AppendUnquote(nil, in); string(want) != back {
+						t.Fatalf("wireArguments %q, want %q", back, want)
+					}
+				}
 			}
 		}
 	})

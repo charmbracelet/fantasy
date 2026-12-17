@@ -2,6 +2,7 @@ package chatcompletions
 
 import (
 	"context"
+	"errors"
 	"io"
 	"iter"
 	"net/http"
@@ -53,7 +54,10 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		if c.Adapter.Prepare != nil {
 			p, err := c.Adapter.Prepare(ctx, wire)
 			if err != nil {
-				yield(fantasy.Event{}, transport.NetError(API, err))
+				if _, ok := errors.AsType[*fantasy.Error](err); !ok {
+					err = &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "prepare request", Cause: err}
+				}
+				yield(fantasy.Event{}, err)
 				return
 			}
 			if p != "" {

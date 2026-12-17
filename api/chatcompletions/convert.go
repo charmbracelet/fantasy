@@ -93,7 +93,7 @@ func NewRequest(req *fantasy.Request, opts *Options) (*Request, error) {
 		}
 		r.Messages = append(r.Messages, Message{Role: RoleSystem, Content: c})
 	}
-	c := converter{r: r, opts: opts, producer: API + ":" + req.Model}
+	c := converter{r: r, opts: opts, model: req.Model}
 	for i := range req.Messages {
 		if err := c.message(&req.Messages[i]); err != nil {
 			return nil, err
@@ -140,9 +140,9 @@ func textContent(parts []fantasy.Part, where string) (Content, error) {
 }
 
 type converter struct {
-	r        *Request
-	opts     *Options
-	producer string
+	r     *Request
+	opts  *Options
+	model string // replay reasoning produced for this model
 	// media holds tool-result files; a user message carrying them may only
 	// follow the whole run of tool messages.
 	media []ContentPart
@@ -230,7 +230,7 @@ func (c *converter) assistant(m *fantasy.Message) error {
 			text.WriteString(p.Text)
 		case fantasy.PartReasoning:
 			r := p.Reasoning
-			if r == nil || r.Text == "" || (r.Producer != c.producer && !c.opts.ReplayReasoning) {
+			if r == nil || r.Text == "" || !(r.From(API, c.model) || c.opts.ReplayReasoning) {
 				continue
 			}
 			if reasoning.Len() > 0 {
@@ -242,11 +242,7 @@ func (c *converter) assistant(m *fantasy.Message) error {
 			if tc == nil || tc.Provider {
 				continue // server-side tools have nothing to replay here
 			}
-			args := string(tc.Input)
-			if args == "" {
-				args = "{}"
-			}
-			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Type: "function", Function: FunctionCall{Name: tc.Name, Arguments: args}})
+			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Type: "function", Function: FunctionCall{Name: tc.Name, Arguments: wireArguments(tc)}})
 		default:
 			return convertError("assistant messages cannot hold " + p.Kind.String() + " parts")
 		}

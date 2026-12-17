@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"errors"
-	"strconv"
 	"unicode/utf8"
 )
 
@@ -494,28 +493,24 @@ func (d *ChunkDecoder) scalar() (string, error) {
 	return string(raw), nil
 }
 
-// int reads an integer; floats are truncated and anything else reads as 0.
+// int reads an integer. A fraction is truncated; exponents, overflow and
+// non-numbers read as 0 (token counts and indexes never need them).
 func (d *ChunkDecoder) int() (int64, error) {
 	raw, err := d.dec.ReadValue()
-	if err != nil {
+	if err != nil || len(raw) == 0 {
 		return 0, err
 	}
-	var n int64
-	neg := len(raw) > 0 && raw[0] == '-'
-	digits := raw
+	neg := raw[0] == '-'
 	if neg {
-		digits = raw[1:]
+		raw = raw[1:]
 	}
-	for i, c := range digits {
+	var n int64
+	for i, c := range raw {
+		if c == '.' && bytes.IndexAny(raw[i:], "eE") < 0 {
+			break
+		}
 		if c < '0' || c > '9' || i >= 18 {
-			if len(raw) == 0 || raw[0] == '"' || raw[0] == 'n' || raw[0] == 't' || raw[0] == 'f' {
-				return 0, nil
-			}
-			f, err := strconv.ParseFloat(string(raw), 64)
-			if err != nil {
-				return 0, nil
-			}
-			return int64(f), nil
+			return 0, nil
 		}
 		n = n*10 + int64(c-'0')
 	}

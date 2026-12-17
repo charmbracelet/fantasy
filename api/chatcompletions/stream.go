@@ -2,7 +2,6 @@ package chatcompletions
 
 import (
 	"bytes"
-	"encoding/json/jsontext"
 	"iter"
 	"net/http"
 	"strconv"
@@ -23,51 +22,40 @@ func Events(src sse.Source, model string, header http.Header) iter.Seq2[fantasy.
 }
 
 type part struct {
-	kind   fantasy.PartKind
-	text   strings.Builder
-	done   bool
-	id     string
-	name   string
-	wireID string
-	key    int64 // wire index, or a negative key for unindexed calls
+	kind fantasy.PartKind
+	text strings.Builder
+	done bool
+	id   string // tool calls only
+	name string
 }
 
 type stream struct {
 	producer string
 	header   http.Header
 	yield    func(fantasy.Event, error) bool
+	trailer  func() http.Header
 
 	dec     ChunkDecoder
 	chunk   Chunk
 	started bool
-	stopped bool // the consumer broke out of the range
+	stopped bool // the consumer broke out, or an error ended the stream
 
 	parts     []*part
 	ended     int // parts[:ended] have had PartEnd
 	text      int // open text part, -1 if none
 	reasoning int // open reasoning part, -1 if none
-	tools     []int
-	latest    int   // last tool part created or extended, -1 if none
-	unindexed int64 // next key for calls without an index
+	tools     tracker
 	finish    string
-	pending   []pendingID // ids from empty indexed openers
-	trailer   func() http.Header
-}
-
-type pendingID struct {
-	key int64
-	id  string
 }
 
 func newStream(model string, header http.Header, yield func(fantasy.Event, error) bool) *stream {
 	return &stream{
-		producer:  API + ":" + model,
+		producer:  fantasy.ProducerOf(API, model),
 		header:    header,
 		yield:     yield,
 		text:      -1,
 		reasoning: -1,
-		latest:    -1,
-		unindexed: -1,
+		tools:     tracker{latest: -1},
 	}
 }
 
@@ -126,17 +114,12 @@ func (s *stream) run(src sse.Source, trailer func() http.Header) {
 	s.finishStream()
 }
 
-func (s *stream) start(c *Chunk) bool {
-	if s.started {
-		return true
-	}
-	s.started = true
-	return s.emit(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: c.ID, Model: c.Model, Header: s.header}})
-}
-
 func (s *stream) handle(c *Chunk) bool {
-	if !s.start(c) {
-		return false
+	if !s.started {
+		s.started = true
+		if !s.emit(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: c.ID, Model: c.Model, Header: s.header}}) {
+			return false
+		}
 	}
 	for i := range c.Choices {
 		ch := &c.Choices[i]
@@ -165,7 +148,7 @@ func (s *stream) handle(c *Chunk) bool {
 		}
 	}
 	if u := c.Usage; u != nil {
-		if fu := convertUsage(u); fu != (fantasy.Usage{}) {
+		if fu := MapUsage(u); fu != (fantasy.Usage{}) {
 			return s.emit(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fu})
 		}
 	}
@@ -210,38 +193,23 @@ func (s *stream) closeText() bool {
 	return s.flush()
 }
 
-// toolDelta routes one tool-call fragment. Indexed fragments key on the
-// index. Unindexed ones (Gemini's OpenAI endpoint sends each parallel call
-// whole without an index) continue the call with the same server id, or the
-// latest call when nameless, or else start a new call.
 func (s *stream) toolDelta(tc *ToolCall) bool {
-	at := -1
-	if tc.Index != nil {
-		key := int64(*tc.Index)
-		for _, i := range s.tools {
-			if s.parts[i].key == key {
-				at = i
-				break
-			}
+	at, ok := s.tools.route(tc)
+	if !ok {
+		return true // an empty opener; its id is remembered
+	}
+	if at < 0 {
+		if !s.closeText() {
+			return false
 		}
-		if at < 0 {
-			return s.newTool(key, tc)
-		}
-	} else {
-		if tc.ID != "" {
-			for _, i := range s.tools {
-				if s.parts[i].wireID == tc.ID {
-					at = i
-					break
-				}
-			}
-		}
-		if at < 0 && tc.Function.Name == "" {
-			at = s.latest
-		}
-		if at < 0 {
-			s.unindexed--
-			return s.newTool(s.unindexed, tc)
+		at = len(s.parts)
+		id := s.tools.add(at, tc)
+		s.parts = append(s.parts, &part{kind: fantasy.PartToolCall, id: id, name: tc.Function.Name})
+		ev := fantasy.Event{Kind: fantasy.EventPartStart, Index: at, Part: &fantasy.Part{
+			Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: tc.Function.Name},
+		}}
+		if !s.emit(ev) {
+			return false
 		}
 	}
 	p := s.parts[at]
@@ -249,53 +217,78 @@ func (s *stream) toolDelta(tc *ToolCall) bool {
 		p.name = tc.Function.Name
 	}
 	if a := tc.Function.Arguments; a != "" {
-		s.latest = at
+		s.tools.latest = at
 		p.text.WriteString(a)
 		return s.emit(fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: at, Delta: a})
 	}
 	return true
 }
 
-func (s *stream) newTool(key int64, tc *ToolCall) bool {
-	// Ollama and others send empty openers; wait for a name or arguments,
-	// but keep an id the opener carried.
+// tracker routes tool-call fragments to parts. Indexed fragments key on
+// the index. Unindexed ones (Gemini's OpenAI endpoint sends each parallel
+// call whole without an index) continue the call with the same server id,
+// or the latest call when nameless, or else start a new call.
+type tracker struct {
+	byIndex map[int]int    // wire index → part
+	byID    map[string]int // server id → first part with it
+	pending map[int]string // ids from empty indexed openers
+	order   []int          // tool parts in creation order
+	latest  int            // last part created or extended, -1 if none
+}
+
+// route returns the part tc continues, or -1 for a new call. ok is false
+// for an empty opener, which starts nothing yet.
+func (t *tracker) route(tc *ToolCall) (at int, ok bool) {
+	if tc.Index != nil {
+		if at, ok := t.byIndex[*tc.Index]; ok {
+			return at, true
+		}
+	} else {
+		if at, ok := t.byID[tc.ID]; ok && tc.ID != "" {
+			return at, true
+		}
+		if tc.Function.Name == "" && t.latest >= 0 {
+			return t.latest, true
+		}
+	}
+	// Ollama and others send openers with neither name nor arguments.
 	if tc.Function.Name == "" && tc.Function.Arguments == "" {
 		if tc.ID != "" && tc.Index != nil {
-			s.pending = append(s.pending, pendingID{key, tc.ID})
-		}
-		return true
-	}
-	if !s.closeText() {
-		return false
-	}
-	id := tc.ID
-	if id == "" {
-		for _, p := range s.pending {
-			if p.key == key {
-				id = p.id
+			if t.pending == nil {
+				t.pending = map[int]string{}
 			}
+			t.pending[*tc.Index] = tc.ID
+		}
+		return 0, false
+	}
+	return -1, true
+}
+
+// add records a new call at part at and returns its id.
+func (t *tracker) add(at int, tc *ToolCall) string {
+	id := tc.ID
+	if tc.Index != nil {
+		if t.byIndex == nil {
+			t.byIndex = map[int]int{}
+		}
+		t.byIndex[*tc.Index] = at
+		if id == "" {
+			id = t.pending[*tc.Index]
 		}
 	}
-	wireID := id
-	if id == "" {
-		id = "tool-call-" + strconv.Itoa(len(s.tools))
+	if id != "" {
+		if t.byID == nil {
+			t.byID = map[string]int{}
+		}
+		if _, seen := t.byID[id]; !seen {
+			t.byID[id] = at
+		}
+	} else {
+		id = "tool-call-" + strconv.Itoa(len(t.order))
 	}
-	at := len(s.parts)
-	p := &part{kind: fantasy.PartToolCall, id: id, name: tc.Function.Name, wireID: wireID, key: key}
-	s.parts = append(s.parts, p)
-	s.tools = append(s.tools, at)
-	s.latest = at
-	ev := fantasy.Event{Kind: fantasy.EventPartStart, Index: at, Part: &fantasy.Part{
-		Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: p.name},
-	}}
-	if !s.emit(ev) {
-		return false
-	}
-	if a := tc.Function.Arguments; a != "" {
-		p.text.WriteString(a)
-		return s.emit(fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: at, Delta: a})
-	}
-	return true
+	t.order = append(t.order, at)
+	t.latest = at
+	return id
 }
 
 // flush emits PartEnd for the completed prefix of parts, so ends arrive in
@@ -316,63 +309,38 @@ func (s *stream) complete(p *part) *fantasy.Part {
 	case fantasy.PartReasoning:
 		return &fantasy.Part{Kind: p.kind, Reasoning: &fantasy.Reasoning{Text: p.text.String(), Producer: s.producer}}
 	case fantasy.PartToolCall:
-		return &fantasy.Part{Kind: p.kind, ToolCall: &fantasy.ToolCall{ID: p.id, Name: p.name, Input: toolInput(p.text.String())}}
+		in, invalid := normalizeToolInput(p.text.String())
+		return &fantasy.Part{Kind: p.kind, ToolCall: &fantasy.ToolCall{ID: p.id, Name: p.name, Input: in, Invalid: invalid}}
 	}
 	return &fantasy.Part{Kind: p.kind, Text: p.text.String()}
 }
 
-// toolInput keeps Input valid JSON: empty arguments mean {}, and
-// arguments that do not parse (truncated, malformed) are kept as a JSON
-// string so nothing is lost and nothing dispatches them as an object.
-func toolInput(args string) jsontext.Value {
-	if strings.TrimSpace(args) == "" {
-		return jsontext.Value("{}")
-	}
-	v := jsontext.Value(args)
-	if v.IsValid() {
-		return v
-	}
-	q, _ := jsontext.AppendQuote(nil, args)
-	return q
-}
-
-func (s *stream) toolsValid() bool {
-	for _, i := range s.tools {
-		a := s.parts[i].text.String()
-		if strings.TrimSpace(a) == "" || !jsontext.Value(a).IsValid() {
-			return false
-		}
-	}
-	return len(s.tools) > 0
-}
-
+// finishStream closes every part, then emits Finish (or the error that
+// replaces it).
 func (s *stream) finishStream() {
 	if !s.started {
 		s.fail(&fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "empty response stream"})
 		return
 	}
-	finish, known := mapFinish(s.finish)
-	valid := s.toolsValid()
-	switch {
-	case s.finish == "" && valid:
-		// No finish_reason but every call parses: a tool-call turn.
-		finish = fantasy.FinishToolCalls
-	case s.finish == "":
+	invalid := 0
+	for _, at := range s.tools.order {
+		if _, bad := normalizeToolInput(s.parts[at].text.String()); bad {
+			invalid++
+		}
+	}
+	finish, err := finishDecision(s.finish, len(s.tools.order), invalid)
+	if err != nil {
+		// Keep completed text for Collect, then report.
 		if s.closeText() {
-			s.fail(&fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "stream ended before a finish reason"})
+			s.fail(err)
 		}
 		return
-	case finish == fantasy.FinishStop && valid:
-		// Gemini and others say "stop" after tool calls.
-		finish = fantasy.FinishToolCalls
-	case !known:
-		finish = fantasy.FinishUnknown
 	}
 	if !s.closeText() {
 		return
 	}
-	for _, i := range s.tools {
-		s.parts[i].done = true
+	for _, at := range s.tools.order {
+		s.parts[at].done = true
 	}
 	if !s.flush() {
 		return
@@ -386,26 +354,42 @@ func (s *stream) finishStream() {
 	s.emit(ev)
 }
 
-// mapFinish maps a finish_reason; known is false for values it does not
-// recognize.
-func mapFinish(r string) (fantasy.FinishReason, bool) {
-	switch strings.ToLower(r) {
-	case "stop", "end_turn", "stop_sequence", "eos":
-		return fantasy.FinishStop, true
-	case "length", "max_tokens", "model_length":
-		return fantasy.FinishLength, true
-	case "tool_calls", "function_call", "tool_use":
-		return fantasy.FinishToolCalls, true
-	case "content_filter", "safety":
-		return fantasy.FinishContentFilter, true
+// finishDecision maps the last finish_reason given how many tool calls
+// the stream had and how many of them have unparseable arguments.
+func finishDecision(finish string, calls, invalid int) (fantasy.FinishReason, error) {
+	complete := calls > 0 && invalid == 0
+	if finish == "" {
+		if complete {
+			return fantasy.FinishToolCalls, nil // calls that all parse are a finished turn
+		}
+		return fantasy.FinishUnknown, &fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "stream ended before a finish reason"}
 	}
-	return fantasy.FinishUnknown, false
+	r := MapFinish(finish)
+	if r == fantasy.FinishStop && complete {
+		r = fantasy.FinishToolCalls // Gemini says "stop" after tool calls
+	}
+	return r, nil
 }
 
-// convertUsage maps wire usage to fantasy usage. Some servers (xAI) count
+// MapFinish maps a finish_reason; unknown values give FinishUnknown.
+func MapFinish(r string) fantasy.FinishReason {
+	switch strings.ToLower(r) {
+	case "stop", "end_turn", "stop_sequence", "eos":
+		return fantasy.FinishStop
+	case "length", "max_tokens", "model_length":
+		return fantasy.FinishLength
+	case "tool_calls", "function_call", "tool_use":
+		return fantasy.FinishToolCalls
+	case "content_filter", "safety":
+		return fantasy.FinishContentFilter
+	}
+	return fantasy.FinishUnknown
+}
+
+// MapUsage maps wire usage to fantasy usage. Some servers (xAI) count
 // reasoning tokens outside completion_tokens; fold them in so OutputTokens
 // always includes reasoning.
-func convertUsage(u *Usage) fantasy.Usage {
+func MapUsage(u *Usage) fantasy.Usage {
 	out := u.CompletionTokens
 	rt := u.CompletionTokensDetails.ReasoningTokens
 	if rt > 0 {

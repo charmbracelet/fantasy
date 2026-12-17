@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"math/bits"
 	"slices"
 	"strconv"
 	"sync"
@@ -424,13 +425,13 @@ const (
 	msb = 0x8080808080808080
 )
 
-// clean8 reports whether 8 bytes need no escaping: all ASCII, none below
-// 0x20, no '"' and no '\\'. Each term sets a byte's high bit when that
-// byte is below 0x20, equals the quote or backslash, or is non-ASCII.
-func clean8(x uint64) bool {
+// dirty8 sets the high bit of each byte in x that needs escaping or is
+// non-ASCII: below 0x20, '"', '\\', or >= 0x80. Only the lowest set bit is
+// exact (borrows may mark later bytes), which is all appendQuote needs.
+func dirty8(x uint64) uint64 {
 	q := x ^ (lsb * '"')
 	b := x ^ (lsb * '\\')
-	return ((x-lsb*0x20)&^x|(q-lsb)&^q|(b-lsb)&^b|x)&msb == 0
+	return ((x-lsb*0x20)&^x | (q-lsb)&^q | (b-lsb)&^b | x) & msb
 }
 
 func load8(s string) uint64 {
@@ -441,25 +442,29 @@ func load8(s string) uint64 {
 
 // appendQuote appends s as a JSON string, byte-identical to
 // jsontext.AppendQuote: minimal escapes, invalid UTF-8 replaced by U+FFFD,
-// no HTML or U+2028/U+2029 escaping.
+// no HTML or U+2028/U+2029 escaping. Clean runs are skipped 8 bytes at a
+// time and copied in one append.
 func appendQuote(dst []byte, s string) []byte {
 	dst = append(dst, '"')
 	start, i := 0, 0
 	for i < len(s) {
-		for i+8 <= len(s) && clean8(load8(s[i:])) {
-			i += 8
-		}
-		if i >= len(s) {
-			break
-		}
-		c := s[i]
-		if c < utf8.RuneSelf {
-			i++
-			if c >= 0x20 && c != '"' && c != '\\' {
+		if i+8 <= len(s) {
+			m := dirty8(load8(s[i:]))
+			if m == 0 {
+				i += 8
 				continue
 			}
-			dst = append(dst, s[start:i-1]...)
+			i += bits.TrailingZeros64(m) >> 3
+		}
+		c := s[i]
+		if c >= 0x20 && c < utf8.RuneSelf && c != '"' && c != '\\' {
+			i++
+			continue
+		}
+		if c < utf8.RuneSelf {
+			dst = append(dst, s[start:i]...)
 			dst = appendEscaped(dst, c)
+			i++
 			start = i
 			continue
 		}

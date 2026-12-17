@@ -57,7 +57,7 @@ func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield fu
 	}
 	b := &batch{a: a, calls: make([]fantasy.ToolCall, 0, len(calls))}
 	for _, c := range calls {
-		if !c.Provider {
+		if !providerRan(c) {
 			b.calls = append(b.calls, c)
 		}
 	}

@@ -62,13 +62,14 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 			switch {
 			case p.Kind == fantasy.PartToolCall && p.ToolCall != nil:
 				tc := *p.ToolCall
+				orig := tc.ID
 				if i := slices.IndexFunc(open, func(o openCall) bool { return o.index == ev.Index }); i >= 0 {
-					ids.rename[tc.ID] = open[i].id
 					tc.ID = open[i].id
 					open = slices.Delete(open, i, i+1)
 				} else {
 					tc.ID = ids.assign(s.Messages, tc.ID)
 				}
+				ids.noteProviderCall(tc, orig)
 				// Persist only valid JSON; remember what was malformed so it
 				// is never run with the placeholder.
 				if len(tc.Input) == 0 {
@@ -79,11 +80,7 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 				}
 				p.ToolCall = &tc
 			case p.Kind == fantasy.PartToolResult && p.ToolResult != nil:
-				if id, ok := ids.rename[p.ToolResult.CallID]; ok {
-					tr := *p.ToolResult
-					tr.CallID = id
-					p.ToolResult = &tr
-				}
+				ids.renameProviderResult(&p)
 			}
 			ev.Part = &p
 		}
@@ -107,7 +104,7 @@ func (s *State) commit(resp *fantasy.Response, closed bool, invalid []rawInput) 
 	rd := ResponseDone{Response: resp}
 	var calls []fantasy.ToolCall
 	for _, p := range resp.Message.Parts {
-		if p.Kind == fantasy.PartToolCall && !p.ToolCall.Provider {
+		if p.Kind == fantasy.PartToolCall && !providerRan(*p.ToolCall) {
 			calls = append(calls, *p.ToolCall)
 		}
 	}
@@ -174,14 +171,13 @@ type rawInput struct {
 // deterministically: an empty ID becomes call_<n>, a repeat <id>_<n>,
 // with the smallest unused n.
 type callIDs struct {
-	used   map[string]struct{}
-	rename map[string]string // model's ID → assigned ID, for provider results
+	used     map[string]struct{}
+	provider providerIDs
 }
 
 func (c *callIDs) assign(history []fantasy.Message, id string) string {
 	if c.used == nil {
 		c.used = make(map[string]struct{})
-		c.rename = make(map[string]string)
 		for _, m := range history {
 			for _, p := range m.Parts {
 				switch {
@@ -204,6 +200,5 @@ func (c *callIDs) assign(history []fantasy.Message, id string) string {
 		}
 	}
 	c.used[got] = struct{}{}
-	c.rename[id] = got
 	return got
 }

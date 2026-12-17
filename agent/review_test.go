@@ -555,3 +555,105 @@ func TestBreakUnblocksManyProducers(t *testing.T) {
 		t.Errorf("pending %d", len(s.Pending))
 	}
 }
+
+func TestApplyKeepsPolicyRewriteOnDefer(t *testing.T) {
+	var approved atomic.Bool
+	var ranWith atomic.Value
+	deploy := Tool{Name: "deploy", Run: func(_ context.Context, c fantasy.ToolCall) (Result, error) {
+		ranWith.Store(string(c.Input))
+		return Text("deployed"), nil
+	}}
+	var seen []string
+	a := &Agent{
+		Model: script(turn{calls: []fantasy.ToolCall{call("1", "deploy", `{"env":"prod"}`), call("2", "noop", `{}`)}}),
+		Tools: []Tool{deploy, {Name: "noop", Run: func(context.Context, fantasy.ToolCall) (Result, error) { return Text("ok"), nil }}},
+		Policy: func(_ context.Context, c fantasy.ToolCall) Decision {
+			if c.Name != "deploy" {
+				return Decision{}
+			}
+			seen = append(seen, string(c.Input)) // serial per run: only one deploy call
+			if !approved.Load() {
+				return Decision{Verdict: Defer, Input: []byte(`{"env":"staging"}`)}
+			}
+			return Decision{}
+		},
+	}
+	s := &State{}
+	if _, err := runAll(t, a, t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Pending) != 1 || string(s.Pending[0].Input) != `{"env":"staging"}` {
+		t.Fatalf("pending %+v", s.Pending)
+	}
+	s = reload(t, s)
+	if string(s.Pending[0].Input) != `{"env":"staging"}` {
+		t.Fatalf("rewrite lost in JSON: %+v", s.Pending)
+	}
+	approved.Store(true)
+	if _, err := runAll(t, a, t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if ranWith.Load() != `{"env":"staging"}` || fmt.Sprint(seen) != `[{"env":"prod"} {"env":"staging"}]` {
+		t.Errorf("ran with %v, policy saw %v", ranWith.Load(), seen)
+	}
+	if res := results(s.Messages, 1); len(res) != 2 || resultText(res[0]) != "deployed" || len(s.Pending) != 0 {
+		t.Errorf("results %+v pending %v", res, s.Pending)
+	}
+}
+
+func TestApplyClearsProviderPending(t *testing.T) {
+	pc := fantasy.ToolCall{ID: "ws", Name: "web_search", Input: []byte(`{}`), Provider: true}
+	local := call("1", "t", `{}`)
+	var ran counter
+	a := &Agent{Tools: []Tool{
+		{Name: "t", Run: func(context.Context, fantasy.ToolCall) (Result, error) { return Text("ok"), nil }},
+		{Name: "web_search", Run: func(_ context.Context, c fantasy.ToolCall) (Result, error) { ran.add(c.ID); return Result{}, nil }},
+	}}
+	for _, pending := range [][]fantasy.ToolCall{{pc}, {local, pc}} {
+		s := &State{
+			Messages: []fantasy.Message{{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.ToolCallPart(local), fantasy.ToolCallPart(pc)}}},
+			Pending:  pending,
+		}
+		if len(pending) == 1 {
+			s.Resolved = map[string]fantasy.ToolResult{"1": {CallID: "1", Name: "t"}}
+		}
+		if err := s.Apply(a.RunTools(t.Context(), s.Pending, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Pending) != 0 || len(s.Resolved) != 0 || len(s.Messages) != 2 {
+			t.Errorf("pending %v resolved %v messages %d", s.Pending, s.Resolved, len(s.Messages))
+		}
+		if r := results(s.Messages, 1); len(r) != 1 || r[0].CallID != "1" {
+			t.Errorf("tool message %+v", r)
+		}
+	}
+	if ran.total() != 0 {
+		t.Errorf("provider call ran")
+	}
+}
+
+func TestProviderResultsPairWithDuplicateIDs(t *testing.T) {
+	pc := fantasy.ToolCall{ID: "ws", Name: "web_search", Input: []byte(`{}`), Provider: true}
+	result := func(text string) fantasy.Part {
+		return fantasy.ToolResultPart(fantasy.ToolResult{CallID: "ws", Name: "web_search", Parts: []fantasy.Part{fantasy.TextPart(text)}})
+	}
+	s := &State{}
+	_, err := runAll(t, &Agent{Model: script(turn{
+		calls: []fantasy.ToolCall{pc, pc}, extra: []fantasy.Part{result("first"), result("second")}, finish: fantasy.FinishStop,
+	})}, t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range s.Messages[0].Parts {
+		switch {
+		case p.ToolCall != nil:
+			got = append(got, "call "+p.ToolCall.ID)
+		case p.ToolResult != nil:
+			got = append(got, "result "+p.ToolResult.CallID+" "+resultText(*p.ToolResult))
+		}
+	}
+	if fmt.Sprint(got) != "[call ws call ws_1 result ws first result ws_1 second]" {
+		t.Errorf("pairs %v", got)
+	}
+}

@@ -37,11 +37,15 @@ func (s *State) Resolve(id string, r Result, err error) error {
 	return s.answer([]fantasy.ToolResult{toolResult(s.Pending[i], r, err)})
 }
 
-// Apply records a RunTools batch over s.Pending: its results answer their
-// calls, and its pending calls stay pending. Answering the last call
-// writes the tool message.
+// Apply records a RunTools batch run over all of s.Pending (as Run does):
+// its results answer their calls, and its Pending becomes s.Pending,
+// carrying any input Policy rewrote. Answering the last call writes the
+// tool message.
 func (s *State) Apply(b Batch) error {
-	return s.answer(b.Results)
+	if err := s.checkPending(b.Results, b.Pending); err != nil {
+		return err
+	}
+	return s.settle(b.Results, slices.Clone(b.Pending))
 }
 
 // cancelPending answers every outstanding call as canceled.
@@ -53,32 +57,56 @@ func (s *State) cancelPending() error {
 	return s.answer(results)
 }
 
+// answer answers some pending calls; the rest stay pending.
 func (s *State) answer(results []fantasy.ToolResult) error {
-	if len(results) == 0 {
-		return nil
+	if err := s.checkPending(results, nil); err != nil {
+		return err
+	}
+	remaining := slices.DeleteFunc(slices.Clone(s.Pending), func(c fantasy.ToolCall) bool {
+		return slices.ContainsFunc(results, func(r fantasy.ToolResult) bool { return r.CallID == c.ID })
+	})
+	return s.settle(results, remaining)
+}
+
+func (s *State) checkPending(results []fantasy.ToolResult, pending []fantasy.ToolCall) error {
+	isPending := func(id string) bool {
+		return slices.ContainsFunc(s.Pending, func(c fantasy.ToolCall) bool { return c.ID == id })
 	}
 	for _, r := range results {
-		if !slices.ContainsFunc(s.Pending, func(c fantasy.ToolCall) bool { return c.ID == r.CallID }) {
+		if !isPending(r.CallID) {
 			return fmt.Errorf("agent: no pending tool call %q", r.CallID)
 		}
 	}
-	// Fast path: one batch answered every call, in order.
-	if len(s.Resolved) == 0 && len(results) == len(s.Pending) &&
-		slices.EqualFunc(results, s.Pending, func(r fantasy.ToolResult, c fantasy.ToolCall) bool { return r.CallID == c.ID }) {
+	for _, c := range pending {
+		if !isPending(c.ID) {
+			return fmt.Errorf("agent: no pending tool call %q", c.ID)
+		}
+	}
+	return nil
+}
+
+// settle stores results, makes remaining the pending set, and writes the
+// tool message once nothing is pending.
+func (s *State) settle(results []fantasy.ToolResult, remaining []fantasy.ToolCall) error {
+	switch {
+	case len(remaining) == 0 && len(s.Resolved) == 0 &&
+		slices.EqualFunc(results, s.Pending, func(r fantasy.ToolResult, c fantasy.ToolCall) bool { return r.CallID == c.ID }):
+		// Fast path: one batch answered every call, in order.
 		s.Pending = nil
+		if len(results) == 0 {
+			return nil
+		}
 		return s.insertToolMessage(results)
+	case len(results) > 0:
+		if s.Resolved == nil {
+			s.Resolved = make(map[string]fantasy.ToolResult, len(results))
+		}
+		for _, r := range results {
+			s.Resolved[r.CallID] = r
+		}
 	}
-	if s.Resolved == nil {
-		s.Resolved = make(map[string]fantasy.ToolResult, len(results))
-	}
-	for _, r := range results {
-		s.Resolved[r.CallID] = r
-	}
-	s.Pending = slices.DeleteFunc(s.Pending, func(c fantasy.ToolCall) bool {
-		_, ok := s.Resolved[c.ID]
-		return ok
-	})
-	if len(s.Pending) > 0 {
+	s.Pending = remaining
+	if len(s.Pending) > 0 || len(s.Resolved) == 0 {
 		return nil
 	}
 	return s.flush()
@@ -92,7 +120,7 @@ func (s *State) flush() error {
 	}
 	results := make([]fantasy.ToolResult, 0, len(s.Resolved))
 	for _, p := range s.Messages[ai].Parts {
-		if p.Kind != fantasy.PartToolCall || p.ToolCall.Provider {
+		if p.Kind != fantasy.PartToolCall || providerRan(*p.ToolCall) {
 			continue
 		}
 		r, ok := s.Resolved[p.ToolCall.ID]

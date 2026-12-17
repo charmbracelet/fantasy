@@ -126,6 +126,9 @@ func (d *decoder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body.Close()
+	if keep {
+		body = exact(body) // one right-sized copy serves the handler and the store
+	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
@@ -136,7 +139,7 @@ func (d *decoder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if t, ok := d.store.(interface{ TTL() time.Duration }); ok {
 			ack += ";ttl=" + strconv.Itoa(int(t.TTL().Seconds()))
 		}
-		sw := &storingWriter{ResponseWriter: w, store: d.store, key: DictKey{scope, hash}, body: exact(body), ack: ack}
+		sw := &storingWriter{ResponseWriter: w, store: d.store, key: DictKey{scope, hash}, body: body, ack: ack}
 		d.next.ServeHTTP(sw, r)
 		// A handler that writes nothing gets an implicit 200.
 		if !sw.wroteHeader {

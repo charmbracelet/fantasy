@@ -231,7 +231,7 @@ func (o languageModel) applyHeaders(header http.Header, providerMetadata fantasy
 // provider metadata, creating the metadata when the stream carried none.
 // It is a no-op when no header func is configured or no response was
 // captured. It must run once, after the stream loop, because
-// streamUsageFunc replaces the metadata on every chunk.
+// streamUsageFunc replaces the metadata on every usage chunk.
 func (o languageModel) applyHeadersStream(header http.Header, providerMetadata *fantasy.ProviderMetadata) {
 	if o.headerFunc == nil || header == nil {
 		return
@@ -245,6 +245,20 @@ func (o languageModel) applyHeadersStream(header http.Header, providerMetadata *
 		(*providerMetadata)[Name] = metadata
 	}
 	o.headerFunc(header, metadata)
+}
+
+// applyStreamUsage runs streamUsageFunc on chunk and stores its (usage,
+// metadata) pair. The previous pair is kept only when the chunk carries no
+// usage object and the hook reported nothing (zero usage, nil metadata), the
+// no-update convention of [LanguageModelStreamUsageFunc]; otherwise a chunk
+// trailing the usage chunk (e.g. NVIDIA NIM's final finish_reason chunk)
+// would wipe the real counts and usage metadata.
+func (o languageModel) applyStreamUsage(chunk openai.ChatCompletionChunk, ctx map[string]any, usage *fantasy.Usage, providerMetadata *fantasy.ProviderMetadata) {
+	chunkUsage, chunkMetadata := o.streamUsageFunc(chunk, ctx, *providerMetadata)
+	if !chunk.JSON.Usage.Valid() && chunkUsage == (fantasy.Usage{}) && chunkMetadata == nil {
+		return
+	}
+	*usage, *providerMetadata = chunkUsage, chunkMetadata
 }
 
 // Model implements fantasy.LanguageModel.
@@ -495,7 +509,7 @@ func (o languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.S
 			}
 			chunk := stream.Current()
 			acc.AddChunk(chunk)
-			usage, providerMetadata = o.streamUsageFunc(chunk, extraContext, providerMetadata)
+			o.applyStreamUsage(chunk, extraContext, &usage, &providerMetadata)
 			if len(chunk.Choices) == 0 {
 				continue
 			}
@@ -1060,7 +1074,7 @@ func (o languageModel) streamObjectWithJSONMode(ctx context.Context, call fantas
 			chunk := stream.Current()
 
 			// Update usage
-			usage, providerMetadata = o.streamUsageFunc(chunk, make(map[string]any), providerMetadata)
+			o.applyStreamUsage(chunk, make(map[string]any), &usage, &providerMetadata)
 
 			if len(chunk.Choices) == 0 {
 				continue

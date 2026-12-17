@@ -712,6 +712,39 @@ func anyToUserLocation(v any) *UserLocation {
 	}
 }
 
+// toolInputSchema converts a function tool's JSON schema into the map sent as
+// Anthropic's input_schema. Every root keyword ($defs, additionalProperties,
+// description, anyOf, ...) is forwarded and "type" is pinned to "object" as
+// Anthropic requires. A "required" array ([]string, or []any from decoded
+// JSON) is sent as given. The result is a map so encoding/json emits its keys
+// sorted: tool definitions are part of the cached prompt prefix and must
+// encode identically on every call, which the SDK's ExtraFields (applied in
+// map iteration order) does not guarantee. The caller's map is not mutated.
+func toolInputSchema(schema map[string]any) map[string]any {
+	// Legacy default: a schema without "required" sends an empty list.
+	inputSchema := map[string]any{"required": []string{}}
+	maps.Copy(inputSchema, schema)
+	inputSchema["type"] = "object"
+	// Legacy nil handling: nil properties and a nil []string required were
+	// omitted; any other nil or non-array required was sent as [].
+	if props, ok := inputSchema["properties"]; ok && props == nil {
+		delete(inputSchema, "properties")
+	}
+	switch req := inputSchema["required"].(type) {
+	case []string:
+		if req == nil {
+			delete(inputSchema, "required")
+		}
+	case []any:
+		if req == nil {
+			inputSchema["required"] = []string{}
+		}
+	default:
+		inputSchema["required"] = []string{}
+	}
+	return inputSchema
+}
+
 func (a languageModel) toTools(tools []fantasy.Tool, toolChoice *fantasy.ToolChoice, disableParallelToolCalls bool) (rawTools []json.RawMessage, anthropicToolChoice *anthropic.ToolChoiceUnionParam, warnings []fantasy.CallWarning, betaFlags []string) {
 	for _, tool := range tools {
 		if tool.GetType() == fantasy.ToolTypeFunction {
@@ -719,25 +752,12 @@ func (a languageModel) toTools(tools []fantasy.Tool, toolChoice *fantasy.ToolCho
 			if !ok {
 				continue
 			}
-			required := []string{}
-			var properties any
-			if props, ok := ft.InputSchema["properties"]; ok {
-				properties = props
-			}
-			if req, ok := ft.InputSchema["required"]; ok {
-				if reqArr, ok := req.([]string); ok {
-					required = reqArr
-				}
-			}
 			cacheControl := GetCacheControl(ft.ProviderOptions)
 
 			anthropicTool := anthropic.ToolParam{
 				Name:        ft.Name,
 				Description: anthropic.String(ft.Description),
-				InputSchema: anthropic.ToolInputSchemaParam{
-					Properties: properties,
-					Required:   required,
-				},
+				InputSchema: param.Override[anthropic.ToolInputSchemaParam](toolInputSchema(ft.InputSchema)),
 			}
 			if cacheControl != nil {
 				anthropicTool.CacheControl = anthropic.NewCacheControlEphemeralParam()

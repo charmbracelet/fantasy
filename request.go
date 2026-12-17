@@ -37,6 +37,8 @@ type ToolSpec struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description,omitzero"`
 	Schema      jsontext.Value `json:"schema"`
+	// Cache marks the end of a cacheable prefix after this tool.
+	Cache *CacheHint `json:"cache,omitzero"`
 }
 
 // ToolChoiceMode says how the model may use tools.

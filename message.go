@@ -79,6 +79,7 @@ const (
 	PartFile
 	PartToolCall
 	PartToolResult
+	PartProvider
 )
 
 var partKindNames = [...]string{
@@ -87,6 +88,7 @@ var partKindNames = [...]string{
 	PartFile:       "file",
 	PartToolCall:   "tool_call",
 	PartToolResult: "tool_result",
+	PartProvider:   "provider",
 }
 
 func (k PartKind) String() string {
@@ -112,6 +114,7 @@ type Part struct {
 	File       *File       `json:"file,omitzero"`
 	ToolCall   *ToolCall   `json:"tool_call,omitzero"`
 	ToolResult *ToolResult `json:"tool_result,omitzero"`
+	Provider   *Provider   `json:"provider,omitzero"`
 	// Cache marks the end of a cacheable prefix. APIs without explicit
 	// cache breakpoints ignore it.
 	Cache *CacheHint `json:"cache,omitzero"`
@@ -179,6 +182,15 @@ type ToolResult struct {
 	Name    string `json:"name"`
 	Parts   []Part `json:"parts"`
 	IsError bool   `json:"is_error,omitzero"`
+}
+
+// Provider is an API-specific block fantasy does not model, such as a web
+// search result. It is replayed verbatim to the same API and model
+// (Producer) and dropped elsewhere.
+type Provider struct {
+	Producer string         `json:"producer"`
+	Type     string         `json:"type"`
+	Data     jsontext.Value `json:"data"`
 }
 
 // CacheHint marks a cache breakpoint. A zero TTL means the API default.

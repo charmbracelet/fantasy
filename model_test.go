@@ -89,3 +89,23 @@ func TestKindOf(t *testing.T) {
 		t.Fatal("canceled")
 	}
 }
+
+func TestReasoningFrom(t *testing.T) {
+	r := Reasoning{Producer: ProducerOf("messages", "claude-x") + "#acct2"}
+	for _, tc := range []struct {
+		api, model string
+		want       bool
+	}{
+		{"messages", "claude-x", true},
+		{"messages", "", true},
+		{"messages", "claude-y", false},
+		{"chatcompletions", "claude-x", false},
+	} {
+		if got := r.From(tc.api, tc.model); got != tc.want {
+			t.Errorf("From(%q, %q) = %v", tc.api, tc.model, got)
+		}
+	}
+	if (&Reasoning{}).From("messages", "") {
+		t.Error("empty producer matched")
+	}
+}

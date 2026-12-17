@@ -137,9 +137,20 @@ type Reasoning struct {
 	Text      string `json:"text,omitzero"`
 	Signature []byte `json:"signature,omitzero"` // Anthropic thinking signature, Gemini thought signature
 	Encrypted []byte `json:"encrypted,omitzero"` // Anthropic redacted thinking, OpenAI encrypted content
-	// Producer identifies who made Signature and Encrypted. Fantasy sets the
-	// API and model; apps may append their own tag (instance, credential).
+	// Producer identifies who made Signature and Encrypted, as
+	// ProducerOf(api, model). Apps may append "#tag" (instance, credential).
 	Producer string `json:"producer,omitzero"`
+}
+
+// ProducerOf returns the Producer value for reasoning from api and model.
+func ProducerOf(api, model string) string { return api + ":" + model }
+
+// From reports whether r was produced by api and, unless model is empty,
+// that model. A "#tag" suffix on Producer is ignored.
+func (r *Reasoning) From(api, model string) bool {
+	p, _, _ := strings.Cut(r.Producer, "#")
+	a, m, ok := strings.Cut(p, ":")
+	return ok && a == api && (model == "" || m == model)
 }
 
 // File is media: Data inline, or a URL the API can fetch.
@@ -150,12 +161,14 @@ type File struct {
 	URL       string `json:"url,omitzero"`
 }
 
-// ToolCall is a model's request to run a tool. Input is the raw JSON
-// arguments as the model sent them.
+// ToolCall is a model's request to run a tool. Input is always valid JSON:
+// when the model's arguments do not parse, Input holds them as a JSON
+// string and Invalid is set, so the call is never run.
 type ToolCall struct {
-	ID    string         `json:"id"`
-	Name  string         `json:"name"`
-	Input jsontext.Value `json:"input"`
+	ID      string         `json:"id"`
+	Name    string         `json:"name"`
+	Input   jsontext.Value `json:"input"`
+	Invalid bool           `json:"invalid,omitzero"`
 	// Provider is true when the API ran the tool itself (web search).
 	Provider bool `json:"provider,omitzero"`
 }

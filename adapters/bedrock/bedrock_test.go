@@ -430,6 +430,38 @@ func TestSignedBytesCompressed(t *testing.T) {
 	}
 }
 
+func TestClientWideHeaders(t *testing.T) {
+	raw, err := os.ReadFile("testdata/TestBedrockBasicAuth_simple_streaming_0.eventstream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := &spy{next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
+	})}
+	c := New("us-east-1", APIKey("k"))
+	c.HTTP = &http.Client{Transport: sp}
+	c.Header = http.Header{"Anthropic-Beta": {"client-beta"}, "Anthropic-Version": {"2099-01-01"}, "X-App": {"a"}}
+	req := &fantasy.Request{
+		Model:    "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+		Messages: []fantasy.Message{fantasy.User("hi")},
+		Options:  []fantasy.Option{&messages.Options{Betas: []string{"option-beta"}}},
+	}
+	if _, err := fantasy.Generate(t.Context(), c, req); err != nil {
+		t.Fatal(err)
+	}
+	r := sp.reqs[0]
+	if r.Header.Get("Anthropic-Beta") != "" || r.Header.Get("Anthropic-Version") != "" || r.Header.Get("X-App") != "a" {
+		t.Errorf("headers %v", r.Header)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(sp.wire[0], &body); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(body["anthropic_beta"], []any{"client-beta", "option-beta"}) || body["anthropic_version"] != Version {
+		t.Errorf("body %v", body)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

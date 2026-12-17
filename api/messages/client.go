@@ -20,7 +20,7 @@ const (
 	DefaultBaseURL = "https://api.anthropic.com"
 	// DefaultPath is where requests go unless Adapter.Prepare says otherwise.
 	DefaultPath = "/v1/messages"
-	// Version is sent as anthropic-version unless Client.Header sets one.
+	// Version is sent as anthropic-version unless a header overrides it.
 	Version = "2023-06-01"
 )
 
@@ -86,12 +86,15 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 		return nil, err
 	}
 	w.Stream = true
-	h := make(http.Header, 2+len(req.Headers))
-	if c.Header.Get("Anthropic-Version") == "" {
-		h.Set("Anthropic-Version", Version)
+	// Prepare sees the full header set, client-wide ones included, so an
+	// adapter can move or drop any of them.
+	h := make(http.Header, 2+len(c.Header)+len(req.Headers))
+	h.Set("Anthropic-Version", Version)
+	for k, v := range c.Header {
+		h[http.CanonicalHeaderKey(k)] = v
 	}
 	if o, ok := fantasy.OptionFor[*Options](req); ok && len(o.Betas) > 0 {
-		h.Set("Anthropic-Beta", strings.Join(o.Betas, ","))
+		h.Add("Anthropic-Beta", strings.Join(o.Betas, ","))
 	}
 	for k, v := range req.Headers {
 		h[http.CanonicalHeaderKey(k)] = v
@@ -110,7 +113,9 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if err != nil {
 		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
 	}
-	resp, err := c.Post(ctx, API, path, body, h, release)
+	tc := c.Client
+	tc.Header = nil // already in h; don't let the transport re-add what Prepare removed
+	resp, err := tc.Post(ctx, API, path, body, h, release)
 	if err != nil {
 		if se, ok := errors.AsType[*transport.StatusError](err); ok && c.Adapter.Error != nil {
 			return nil, c.Adapter.Error(se)

@@ -1,0 +1,236 @@
+package messages
+
+import (
+	"bytes"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"strings"
+	"testing"
+	"time"
+
+	"charm.land/fantasy/v2"
+)
+
+func encodeReq(t *testing.T, r *fantasy.Request) map[string]any {
+	t.Helper()
+	w, err := NewRequest(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, release, err := Encode(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return m
+}
+
+func TestSchemaVerbatim(t *testing.T) {
+	// v1 dropped required when it was []any and every root key but
+	// properties (providers/anthropic/anthropic.go:722-740).
+	schema := `{"type":"object","$defs":{"p":{"type":"string"}},"properties":{"a":{"$ref":"#/$defs/p"}},"required":["a"],"additionalProperties":false}`
+	m := encodeReq(t, &fantasy.Request{Model: "m", Tools: []fantasy.ToolSpec{{Name: "t", Schema: jsontext.Value(schema)}}})
+	got, _ := json.Marshal(m["tools"].([]any)[0].(map[string]any)["input_schema"])
+	if !semanticEqual(t, got, []byte(schema)) {
+		t.Fatalf("schema = %s", got)
+	}
+}
+
+func TestNoHTMLEscaping(t *testing.T) {
+	w, _ := NewRequest(&fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("a<b && c>d")}})
+	body, release, _ := Encode(w)
+	defer release()
+	if !bytes.Contains(body, []byte("a<b && c>d")) {
+		t.Fatalf("escaped: %s", body)
+	}
+}
+
+func TestMergeAndToolResults(t *testing.T) {
+	img := fantasy.FilePart("image/png", []byte{1, 2, 3})
+	m := encodeReq(t, &fantasy.Request{Model: "m", Messages: []fantasy.Message{
+		fantasy.User("a"),
+		fantasy.User("b"),
+		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+			fantasy.TextPart(""), // dropped: the API rejects empty text
+			fantasy.ToolCallPart(fantasy.ToolCall{ID: "1", Name: "x", Input: jsontext.Value(`{"q":`)}),
+		}},
+		{Role: fantasy.RoleTool, Parts: []fantasy.Part{fantasy.ToolResultPart(fantasy.ToolResult{
+			CallID: "1", Name: "x", IsError: true, Parts: []fantasy.Part{fantasy.TextPart("boom"), img},
+		})}},
+		fantasy.User("c"),
+	}})
+	got, _ := json.Marshal(m["messages"])
+	want := `[{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]},` +
+		`{"role":"assistant","content":[{"type":"tool_use","id":"1","name":"x","input":{}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"1","is_error":true,"content":[{"type":"text","text":"boom"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}}]},{"type":"text","text":"c"}]}]`
+	if !semanticEqual(t, got, []byte(want)) {
+		t.Fatalf("messages:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestReasoningReplay(t *testing.T) {
+	reason := func(r fantasy.Reasoning) fantasy.Part {
+		return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &r}
+	}
+	m := encodeReq(t, &fantasy.Request{Model: "m", Messages: []fantasy.Message{
+		fantasy.User("q"),
+		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+			reason(fantasy.Reasoning{Text: "mine", Signature: []byte("sig"), Producer: "messages:claude-x/app"}),
+			reason(fantasy.Reasoning{Encrypted: []byte("enc"), Producer: "messages:claude-x"}),
+			reason(fantasy.Reasoning{Text: "unsigned", Producer: "messages:claude-x"}),
+			reason(fantasy.Reasoning{Text: "theirs", Signature: []byte("gem"), Producer: "generatecontent:gemini"}),
+			reason(fantasy.Reasoning{Text: "", Signature: []byte("omitted"), Producer: "messages:claude-x"}),
+			fantasy.TextPart("answer"),
+		}},
+		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+			reason(fantasy.Reasoning{Text: "foreign only", Producer: "chatcompletions:x"}),
+		}},
+	}})
+	got, _ := json.Marshal(m["messages"].([]any)[1])
+	want := `{"role":"assistant","content":[{"type":"thinking","thinking":"mine","signature":"sig"},{"type":"redacted_thinking","data":"enc"},{"type":"thinking","thinking":"","signature":"omitted"},{"type":"text","text":"answer"}]}`
+	if !semanticEqual(t, got, []byte(want)) {
+		t.Fatalf("got %s", got)
+	}
+	if n := len(m["messages"].([]any)); n != 2 {
+		t.Fatalf("assistant message with only foreign reasoning was kept: %d messages", n)
+	}
+	_, err := NewRequest(&fantasy.Request{Messages: []fantasy.Message{{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+		reason(fantasy.Reasoning{Signature: []byte{0xff}, Producer: "messages:m"}),
+	}}}})
+	if fantasy.KindOf(err) != fantasy.ErrReasoningRejected {
+		t.Fatalf("invalid UTF-8 signature: %v", err)
+	}
+}
+
+func TestThinkingConfig(t *testing.T) {
+	cases := []struct {
+		name string
+		req  fantasy.Request
+		want string // thinking, max_tokens, output_config
+		err  fantasy.ErrorKind
+	}{
+		{"none", fantasy.Request{}, `null 4096 null`, 0},
+		{"budget", fantasy.Request{MaxTokens: 4096, Reasoning: &fantasy.ReasoningConfig{Budget: 4000}}, `{"budget_tokens":4000,"type":"enabled"} 4096 null`, 0},
+		{"budget raises default max", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Budget: 8000}}, `{"budget_tokens":8000,"type":"enabled"} 12096 null`, 0},
+		{"budget over max", fantasy.Request{MaxTokens: 2000, Reasoning: &fantasy.ReasoningConfig{Budget: 4000}}, ``, fantasy.ErrInvalidRequest},
+		{"effort high", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}}, `{"budget_tokens":16384,"type":"enabled"} 20480 null`, 0},
+		{"effort fits max", fantasy.Request{MaxTokens: 5000, Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}}, `{"budget_tokens":4999,"type":"enabled"} 5000 null`, 0},
+		{"effort none", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}}, `{"type":"disabled"} 4096 null`, 0},
+		{"adaptive", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortMax}, Options: []fantasy.Option{&Options{AdaptiveThinking: true, ThinkingDisplay: "summarized"}}},
+			`{"display":"summarized","type":"adaptive"} 4096 {"effort":"max"}`, 0},
+		{"sampling dropped", fantasy.Request{Temperature: new(0.5), TopP: new(0.9), TopK: new(5), Reasoning: &fantasy.ReasoningConfig{Budget: 1024}},
+			`{"budget_tokens":1024,"type":"enabled"} 4096 null`, 0},
+		{"output", fantasy.Request{Output: &fantasy.OutputSchema{Name: "o", Schema: jsontext.Value(`{"type":"object"}`)}},
+			`null 4096 {"format":{"schema":{"type":"object"},"type":"json_schema"}}`, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.req.Model = "m"
+			w, err := NewRequest(&c.req)
+			if c.err != 0 || err != nil {
+				if fantasy.KindOf(err) != c.err {
+					t.Fatalf("err = %v, want kind %v", err, c.err)
+				}
+				return
+			}
+			body, release, _ := Encode(w)
+			defer release()
+			var m map[string]jsontext.Value
+			json.Unmarshal(body, &m)
+			got := strings.Join([]string{canon(m["thinking"]), canon(m["max_tokens"]), canon(m["output_config"])}, " ")
+			if c.req.Reasoning != nil && (m["temperature"] != nil || m["top_p"] != nil || m["top_k"] != nil) {
+				t.Fatalf("sampling kept with thinking: %s", body)
+			}
+			if got != c.want {
+				t.Fatalf("got  %s\nwant %s", got, c.want)
+			}
+		})
+	}
+}
+
+func canon(v jsontext.Value) string {
+	if v == nil {
+		return "null"
+	}
+	var x any
+	json.Unmarshal(v, &x)
+	b, _ := json.Marshal(x, json.Deterministic(true))
+	return string(b)
+}
+
+func TestToolChoiceCacheExtra(t *testing.T) {
+	tools := []fantasy.ToolSpec{{Name: "t", Schema: jsontext.Value(`{"type":"object"}`)}}
+	for _, c := range []struct {
+		choice fantasy.ToolChoice
+		want   string
+	}{
+		{fantasy.ToolChoice{}, `{"disable_parallel_tool_use":true,"type":"auto"}`},
+		{fantasy.ToolChoice{Mode: fantasy.ToolNone}, `{"type":"none"}`},
+		{fantasy.ToolChoice{Mode: fantasy.ToolRequired}, `{"disable_parallel_tool_use":true,"type":"any"}`},
+		{fantasy.ToolChoice{Mode: fantasy.ToolNamed, Name: "t"}, `{"disable_parallel_tool_use":true,"name":"t","type":"tool"}`},
+	} {
+		w, _ := NewRequest(&fantasy.Request{Tools: tools, ToolChoice: c.choice, Options: []fantasy.Option{&Options{DisableParallelToolUse: true}}})
+		body, release, _ := Encode(w)
+		var m map[string]jsontext.Value
+		json.Unmarshal(body, &m)
+		if got := canon(m["tool_choice"]); got != c.want {
+			t.Errorf("%+v: got %s want %s", c.choice, got, c.want)
+		}
+		release()
+	}
+
+	sys := fantasy.TextPart("s")
+	sys.Cache = &fantasy.CacheHint{TTL: time.Hour}
+	u := fantasy.TextPart("u")
+	u.Cache = &fantasy.CacheHint{TTL: 5 * time.Minute}
+	m := encodeReq(t, &fantasy.Request{
+		Model: "m", System: []fantasy.Part{sys}, Messages: []fantasy.Message{{Role: fantasy.RoleUser, Parts: []fantasy.Part{u}}},
+		Extra: map[string]jsontext.Value{"model": jsontext.Value(`"override"`), "service_tier": jsontext.Value(`"auto"`)},
+	})
+	got, _ := json.Marshal(m, json.Deterministic(true))
+	want := `{"max_tokens":4096,"messages":[{"content":[{"cache_control":{"ttl":"5m","type":"ephemeral"},"text":"u","type":"text"}],"role":"user"}],"model":"override","service_tier":"auto","system":[{"cache_control":{"ttl":"1h","type":"ephemeral"},"text":"s","type":"text"}]}`
+	if string(got) != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestWireRoundTrip(t *testing.T) {
+	// Decoding a request and encoding it again keeps every member,
+	// including unmodeled blocks, fields and string shorthands.
+	in := `{"model":"m","max_tokens":10,"system":"be brief","messages":[{"role":"user","content":"hi"},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"s"},{"type":"server_tool_use","id":"s1","name":"web_search","input":{"q":"x"}},` +
+		`{"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","url":"u","encrypted_content":"e"}]},` +
+		`{"type":"text","text":"t","citations":[{"type":"x"}]}]}],` +
+		`"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":3},{"name":"f","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}}],` +
+		`"thinking":{"type":"enabled","budget_tokens":1024},"metadata":{"user_id":"u"},"anthropic_version":"bedrock-2023-05-31"}`
+	var r Request
+	if err := json.Unmarshal([]byte(in), &r); err != nil {
+		t.Fatal(err)
+	}
+	out, release, err := Encode(&r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	want := strings.Replace(strings.Replace(in, `"system":"be brief"`, `"system":[{"type":"text","text":"be brief"}]`, 1),
+		`"content":"hi"`, `"content":[{"type":"text","text":"hi"}]`, 1)
+	if !semanticEqual(t, out, []byte(want)) {
+		t.Fatalf("got  %s\nwant %s", out, want)
+	}
+}
+
+func TestInvalidUTF8ToolOutput(t *testing.T) {
+	// Binary tool output must not fail the turn: bad bytes become U+FFFD,
+	// as v1's encoding/json did; NUL survives as an escape.
+	m := encodeReq(t, &fantasy.Request{Messages: []fantasy.Message{{Role: fantasy.RoleTool, Parts: []fantasy.Part{
+		fantasy.ToolResultPart(fantasy.ToolResult{CallID: "1", Parts: []fantasy.Part{fantasy.TextPart("a\xffb\x00c")}}),
+	}}}})
+	got := m["messages"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"]
+	if got != "a\uFFFDb\x00c" {
+		t.Fatalf("%q", got)
+	}
+}

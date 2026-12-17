@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/transport"
@@ -42,6 +43,12 @@ func ExceptionKind(code, message string) fantasy.ErrorKind {
 	return fantasy.ErrUnknown
 }
 
+// Folded forms of the case-insensitive member names (see looseName).
+const (
+	foldMessage = "MESSAGE"
+	foldCode    = "CODE"
+)
+
 // awsError is an AWS JSON error body: {"message"|"Message", "__type",
 // "code"|"Code"}.
 type awsError struct {
@@ -76,23 +83,37 @@ func parseAWSError(b []byte) (e awsError) {
 		switch {
 		case name == "__type":
 			e.Type = v.String()
-		case looseName(name) == "message":
+		case looseName(name) == foldMessage:
 			e.Message = v.String()
-		case looseName(name) == "code":
+		case looseName(name) == foldCode:
 			e.Code = v.String()
 		}
 	}
 	return e
 }
 
-// looseName folds case and drops '_' and '-', as v2's case:ignore did.
+// looseName folds a member name exactly as encoding/json/v2 does for
+// case:ignore: ASCII '_' and '-' are dropped and every rune is mapped to the
+// smallest rune of its unicode.SimpleFold orbit, so "MESSAGE", "Message"
+// and "mes_sage" all match. Names from AWS are ASCII; the full fold keeps
+// the old json.Unmarshal behavior for anything else.
 func looseName(s string) string {
-	return strings.Map(func(r rune) rune {
+	out := make([]byte, 0, len(s))
+	for _, r := range s {
 		if r == '_' || r == '-' {
-			return -1
+			continue
 		}
-		return unicode.ToLower(r)
-	}, s)
+		for {
+			r2 := unicode.SimpleFold(r)
+			if r2 <= r {
+				r = r2
+				break
+			}
+			r = r2
+		}
+		out = utf8.AppendRune(out, r)
+	}
+	return string(out)
 }
 
 func exceptionError(code string, payload []byte) *fantasy.Error {

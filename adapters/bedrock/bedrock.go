@@ -103,28 +103,41 @@ func moveBetas(w *messages.Request, h http.Header) error {
 	return nil
 }
 
-// stringArray decodes a JSON array of strings (or null) by hand; this
+// stringArray decodes a JSON array of strings (or null) by hand, matching
+// json.Unmarshal into []string, including rejecting trailing data; this
 // package avoids encoding/json/v2, whose init alone costs ~270 KiB.
 func stringArray(v jsontext.Value) ([]string, error) {
 	d := jsontext.NewDecoder(bytes.NewReader(v))
 	t, err := d.ReadToken()
-	if err != nil || t.Kind() == 'n' {
+	if err != nil {
 		return nil, err
 	}
-	if t.Kind() != '[' {
-		return nil, errors.New("not an array")
-	}
 	var out []string
-	for d.PeekKind() != ']' {
-		t, err := d.ReadToken()
-		if err != nil {
+	switch t.Kind() {
+	case 'n':
+	case '[':
+		for d.PeekKind() != ']' {
+			t, err := d.ReadToken()
+			if err != nil {
+				return nil, err
+			}
+			switch t.Kind() {
+			case '"':
+				out = append(out, t.String())
+			case 'n':
+				out = append(out, "") // as json.Unmarshal into []string does
+			default:
+				return nil, errors.New("not a string")
+			}
+		}
+		if _, err := d.ReadToken(); err != nil {
 			return nil, err
 		}
-		if t.Kind() != '"' {
-			return nil, errors.New("not a string")
-		}
-		out = append(out, t.String())
+	default:
+		return nil, errors.New("not an array")
 	}
-	_, err = d.ReadToken()
-	return out, err
+	if _, err := d.ReadToken(); err != io.EOF {
+		return nil, errors.New("trailing data after the array")
+	}
+	return out, nil
 }

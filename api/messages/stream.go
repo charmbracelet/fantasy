@@ -304,35 +304,41 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 // replay feeds a non-streaming response through the stream machinery so
 // both paths emit identical events.
 func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
-	evs := make([]StreamEvent, 0, 3*len(r.Content)+3)
-	evs = append(evs, StreamEvent{Type: EventMessageStart, Message: Response{ID: r.ID, Model: r.Model, Usage: r.Usage}})
+	var ev StreamEvent
+	emit := func(typ string, i int) bool {
+		ev.Type, ev.Index = typ, i
+		ok := s.handle(&ev, yield)
+		if !ok && s.err != nil {
+			yield(fantasy.Event{}, s.err)
+		}
+		ev = StreamEvent{}
+		return ok
+	}
+	ev.Message.ID, ev.Message.Model, ev.Message.Usage = r.ID, r.Model, r.Usage
+	if !emit(EventMessageStart, 0) {
+		return
+	}
 	for i := range r.Content {
 		cb := &r.Content[i]
-		d := StreamEvent{Type: EventContentBlockDelta, Index: i}
-		switch cb.Type {
-		case BlockText:
-			d.Delta = Delta{Type: DeltaText, Text: cb.Text}
-		case BlockThinking:
-			d.Delta = Delta{Type: DeltaThinking, Thinking: cb.Thinking}
-		case BlockToolUse:
-			d.Delta = Delta{Type: DeltaInputJSON, PartialJSON: string(cb.Input)}
-		}
-		start := ContentBlock{Type: cb.Type, ID: cb.ID, Name: cb.Name, Data: cb.Data, Signature: cb.Signature, Raw: cb.Raw}
-		evs = append(evs,
-			StreamEvent{Type: EventContentBlockStart, Index: i, ContentBlock: start},
-			d,
-			StreamEvent{Type: EventContentBlockStop, Index: i})
-	}
-	evs = append(evs,
-		StreamEvent{Type: EventMessageDelta, Delta: Delta{StopReason: r.StopReason}, Usage: Usage{OutputTokens: r.Usage.OutputTokens}},
-		StreamEvent{Type: EventMessageStop})
-	for i := range evs {
-		if !s.handle(&evs[i], yield) {
-			if s.err != nil {
-				yield(fantasy.Event{}, s.err)
-			}
+		ev.ContentBlock = ContentBlock{Type: cb.Type, ID: cb.ID, Name: cb.Name, Data: cb.Data, Signature: cb.Signature, Raw: cb.Raw}
+		if !emit(EventContentBlockStart, i) {
 			return
 		}
+		switch cb.Type {
+		case BlockText:
+			ev.Delta.Type, ev.Delta.Text = DeltaText, cb.Text
+		case BlockThinking:
+			ev.Delta.Type, ev.Delta.Thinking = DeltaThinking, cb.Thinking
+		case BlockToolUse:
+			ev.Delta.Type, ev.Delta.PartialJSON = DeltaInputJSON, string(cb.Input)
+		}
+		if !emit(EventContentBlockDelta, i) || !emit(EventContentBlockStop, i) {
+			return
+		}
+	}
+	ev.Delta.StopReason, ev.Usage.OutputTokens = r.StopReason, r.Usage.OutputTokens
+	if emit(EventMessageDelta, 0) {
+		emit(EventMessageStop, 0)
 	}
 }
 

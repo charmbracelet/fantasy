@@ -241,32 +241,10 @@ func toRef(t *testing.T, b ContentBlock) refBlock {
 	return r
 }
 
-// canonNoNull is canon with null members removed: the hand decoders treat
-// null as absent, reflection keeps a literal null in jsontext.Value fields.
-func canonNoNull(v any) string {
-	b, _ := json.Marshal(v)
-	var x any
-	json.Unmarshal(b, &x)
-	var strip func(any) any
-	strip = func(x any) any {
-		switch x := x.(type) {
-		case map[string]any:
-			for k, v := range x {
-				if v == nil {
-					delete(x, k)
-				} else {
-					x[k] = strip(v)
-				}
-			}
-		case []any:
-			for i := range x {
-				x[i] = strip(x[i])
-			}
-		}
-		return x
-	}
-	out, _ := json.Marshal(strip(x), json.Deterministic(true))
-	return string(out)
+// canonAny marshals v deterministically, so equal values compare equal.
+func canonAny(v any) string {
+	b, _ := json.Marshal(v, json.Deterministic(true))
+	return string(b)
 }
 
 func FuzzResponse(f *testing.F) {
@@ -281,6 +259,9 @@ func FuzzResponse(f *testing.F) {
 		}
 	}
 	f.Add([]byte(`{"id":"m","content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA==","x":1}},{"type":"mystery","a":[1]}]}],"usage":{"input_tokens":1,"service_tier":"s"},"container":null}`))
+	for _, s := range nullCases {
+		f.Add([]byte(s))
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var ref refResponse
 		if json.Unmarshal(data, &ref) != nil {
@@ -298,8 +279,55 @@ func FuzzResponse(f *testing.F) {
 		for _, b := range got.Content {
 			g.Content = append(g.Content, toRef(t, b))
 		}
-		if a, b := canonNoNull(g), canonNoNull(ref); a != b {
+		if a, b := canonAny(g), canonAny(ref); a != b {
 			t.Fatalf("mismatch on %s\nhand %s\nref  %s", data, a, b)
 		}
 	})
+}
+
+// nullCases exercise null in every position reflection treats specially.
+var nullCases = []string{
+	`{"content":[{"type":"tool_use","id":"t","name":"n","input":null}]}`,
+	`{"content":[{"type":"image","source":null}]}`,
+	`{"content":[null,{"type":"text","text":"x"}]}`,
+	`{"content":[{"type":"tool_result","content":null,"cache_control":null,"is_error":null,"x":null}]}`,
+	`{"content":null,"usage":null,"stop_reason":null,"extra":null}`,
+}
+
+func TestResponseNulls(t *testing.T) {
+	var r Response
+	if err := json.Unmarshal([]byte(nullCases[0]), &r); err != nil || string(r.Content[0].Input) != "null" {
+		t.Fatalf("input null: %q %v", r.Content[0].Input, err)
+	}
+	if err := json.Unmarshal([]byte(nullCases[1]), &r); err != nil || r.Content[0].Source != nil {
+		t.Fatalf("source null: %+v %v", r.Content[0].Source, err)
+	}
+	if err := json.Unmarshal([]byte(nullCases[2]), &r); err != nil || len(r.Content) != 2 || !reflect.DeepEqual(r.Content[0], ContentBlock{}) {
+		t.Fatalf("null element: %+v %v", r.Content, err)
+	}
+	if err := json.Unmarshal([]byte(nullCases[3]), &r); err != nil || r.Content[0].CacheControl != nil || r.Content[0].Content != nil ||
+		string(r.Content[0].Extra["x"]) != "null" {
+		t.Fatalf("nested nulls: %+v %v", r.Content[0], err)
+	}
+	if err := json.Unmarshal([]byte(nullCases[4]), &r); err != nil || r.Content != nil || string(r.Extra["extra"]) != "null" {
+		t.Fatalf("top-level nulls: %+v %v", r, err)
+	}
+	for _, c := range nullCases {
+		var ref refResponse
+		if err := json.Unmarshal([]byte(c), &ref); err != nil {
+			t.Fatalf("oracle rejects %s: %v", c, err)
+		}
+		var got Response
+		json.Unmarshal([]byte(c), &got)
+		g := refResponse{Extra: got.Extra, Usage: got.Usage}
+		if got.Content != nil {
+			g.Content = []refBlock{}
+		}
+		for _, b := range got.Content {
+			g.Content = append(g.Content, toRef(t, b))
+		}
+		if a, b := canonAny(g), canonAny(ref); a != b {
+			t.Errorf("%s\nhand %s\nref  %s", c, a, b)
+		}
+	}
 }

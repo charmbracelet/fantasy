@@ -1,6 +1,7 @@
-// Package jsonw holds the string quoting shared by the hand-written
-// request encoders. It copies clean runs 8 bytes at a time; jsontext's
-// encoder quotes byte by byte, which dominated multi-megabyte bodies.
+// Package jsonw is the encoder kit shared by the api packages' hand-written
+// request encoders: append-based objects and lists, raw value handling,
+// and a string quoter that copies clean runs 8 bytes at a time (jsontext's
+// encoder quotes byte by byte, which dominated multi-megabyte bodies).
 package jsonw
 
 import (

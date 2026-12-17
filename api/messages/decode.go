@@ -36,52 +36,27 @@ func readString(d *jsontext.Decoder, scratch *[]byte) (string, error) {
 	return string(b), err
 }
 
-// readName reads a type name, returning a constant when it is known so
-// the hot path does not allocate for it.
+// names are the type names readName returns without allocating, the
+// per-delta ones first since they are checked in order.
+var names = [...]string{
+	EventContentBlockDelta, DeltaText, DeltaThinking, DeltaInputJSON, DeltaSignature,
+	EventContentBlockStart, EventContentBlockStop, EventMessageStart, EventMessageDelta,
+	EventMessageStop, EventPing, EventError,
+	BlockText, BlockThinking, BlockRedactedThinking, BlockToolUse,
+}
+
+// readName reads a type name, returning a constant for the per-delta and
+// per-block names so the hot path does not allocate for them. A scan of
+// names is smaller than a switch and as fast with hot names first.
 func readName(d *jsontext.Decoder, scratch *[]byte) (string, error) {
 	b, err := readStr(d, scratch)
-	if err != nil {
+	if err != nil || len(b) == 0 {
 		return "", err
 	}
-	switch string(b) {
-	case "":
-		return "", nil
-	case EventContentBlockDelta:
-		return EventContentBlockDelta, nil
-	case DeltaText:
-		return DeltaText, nil
-	case DeltaThinking:
-		return DeltaThinking, nil
-	case DeltaInputJSON:
-		return DeltaInputJSON, nil
-	case DeltaSignature:
-		return DeltaSignature, nil
-	case EventContentBlockStart:
-		return EventContentBlockStart, nil
-	case EventContentBlockStop:
-		return EventContentBlockStop, nil
-	case EventMessageStart:
-		return EventMessageStart, nil
-	case EventMessageDelta:
-		return EventMessageDelta, nil
-	case EventMessageStop:
-		return EventMessageStop, nil
-	case EventPing:
-		return EventPing, nil
-	case EventError:
-		return EventError, nil
-	case BlockText:
-		return BlockText, nil
-	case BlockThinking:
-		return BlockThinking, nil
-	case BlockRedactedThinking:
-		return BlockRedactedThinking, nil
-	case BlockToolUse:
-		return BlockToolUse, nil
-	case "message":
-		return "message", nil
-	case "assistant":
-		return "assistant", nil
+	for _, n := range names {
+		if string(b) == n {
+			return n, nil
+		}
 	}
 	return string(b), nil
 }
@@ -149,7 +124,7 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "content_block":
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err == nil {
-				err = e.ContentBlock.split(v)
+				err = e.ContentBlock.split(v, false)
 			}
 		case "delta":
 			err = e.Delta.decode(d, s)
@@ -166,6 +141,9 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 
 // decode reads a message. The stream (message_start) wants only the
 // header; full also reads content, stop details and unknown members.
+// Not inlined: each inlined copy would duplicate the member closure.
+//
+//go:noinline
 func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 	return object(d, s, func(name []byte) (err error) {
 		switch string(name) {
@@ -211,43 +189,63 @@ func opaque(typ string) bool {
 	return true
 }
 
-// split reads the block in v: opaque types keep a copy of v in Raw, the
-// others get their scalar members. Input is skipped because
-// content_block_start always sends it empty; the cold path fills it in.
-// This runs once per block, so its own decoder is off the per-delta path.
-func (b *ContentBlock) split(v jsontext.Value) error {
+// split reads the block in v the way every path does: opaque types keep
+// a copy of v in Raw; the others get their scalar members, and with full
+// (whole replies, requests) everything else too. The stream skips input
+// because content_block_start always sends it empty. This runs once per
+// block, so its own decoder is off the per-delta path.
+func (b *ContentBlock) split(v jsontext.Value, full bool) error {
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-	err := object(d, &s, func(name []byte) (err error) {
+	if err := b.members(d, &s, false); err != nil {
+		return err
+	}
+	if opaque(b.Type) {
+		if v.Kind() == '{' {
+			*b = ContentBlock{Type: b.Type, Raw: bytes.Clone(v)}
+		}
+		return nil
+	}
+	if !full {
+		return nil
+	}
+	*b = ContentBlock{} // a second pass, now that the type is known modeled
+	d.Reset(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
+	return b.members(d, &s, true)
+}
+
+// members decodes a block's members: the scalar ones the stream needs,
+// and with full the rest (see coldMember).
+func (b *ContentBlock) members(d *jsontext.Decoder, s *[]byte, full bool) error {
+	return object(d, s, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
-			b.Type, err = readName(d, &s)
+			b.Type, err = readName(d, s)
 		case "text":
-			b.Text, err = readString(d, &s)
+			b.Text, err = readString(d, s)
 		case "thinking":
-			b.Thinking, err = readString(d, &s)
+			b.Thinking, err = readString(d, s)
 		case "signature":
-			b.Signature, err = readString(d, &s)
+			b.Signature, err = readString(d, s)
 		case "data":
-			b.Data, err = readString(d, &s)
+			b.Data, err = readString(d, s)
 		case "id":
-			b.ID, err = readString(d, &s)
+			b.ID, err = readString(d, s)
 		case "name":
-			b.Name, err = readString(d, &s)
+			b.Name, err = readString(d, s)
 		default:
-			err = d.SkipValue()
+			if !full {
+				return d.SkipValue()
+			}
+			err = b.coldMember(d, s, name)
 		}
 		return err
 	})
-	if err != nil {
-		return err
-	}
-	if opaque(b.Type) && v.Kind() == '{' {
-		*b = ContentBlock{Type: b.Type, Raw: bytes.Clone(v)}
-	}
-	return nil
 }
 
+// Not inlined: each inlined copy would duplicate the member closure.
+//
+//go:noinline
 func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
 	return object(d, s, func(name []byte) (err error) {
 		switch string(name) {
@@ -272,6 +270,9 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
 	})
 }
 
+// Not inlined: each inlined copy would duplicate the member closure.
+//
+//go:noinline
 func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 	return object(d, s, func(name []byte) (err error) {
 		switch string(name) {
@@ -293,6 +294,8 @@ func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 	})
 }
 
+var errTrailing = errors.New("messages: trailing data after the JSON value")
+
 // eventDecoder decodes stream payloads with no per-event setup cost: the
 // jsontext decoder reads straight from the SSE reader's buffer.
 type eventDecoder struct {
@@ -310,7 +313,7 @@ func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
 		return err
 	}
 	if x.dec.PeekKind() != 0 {
-		return errors.New("messages: trailing data after event")
+		return errTrailing
 	}
 	return nil
 }

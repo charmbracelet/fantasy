@@ -4,24 +4,16 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"errors"
-	"maps"
-	"math"
-	"slices"
-	"strconv"
 	"sync"
 
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
-// The request encoder appends straight to a byte slice, like
-// chatcompletions: jsontext.Encoder quotes byte by byte, and its reformat
-// machinery cost ~60 KiB of binary.
+// The request encoder appends straight to a byte slice with the shared
+// jsonw kit, like chatcompletions: jsontext.Encoder quotes byte by byte,
+// and its token machinery cost ~60 KiB of binary.
 
-var (
-	errBadFloat = errors.New("messages: NaN or infinite number")
-	errBadRaw   = errors.New("messages: invalid raw JSON value")
-	errNotObj   = errors.New("messages: not a JSON object")
-)
+var errNotObj = errors.New("messages: not a JSON object")
 
 // encodePool recycles request buffers; a 1.8 MB body is otherwise
 // reallocated on every agent step.
@@ -30,309 +22,185 @@ var encodePool sync.Pool
 type encodeBuffer struct{ b []byte }
 
 // Encode returns r's JSON in a pooled buffer. Call release when the bytes
-// are no longer needed; the slice must not be used after that.
+// are no longer needed; the slice must not be used after that. Raw values
+// (schemas, tool input, Extra) are compacted and their strings
+// canonicalized, so the body equals json.Marshal(r) byte for byte.
 func Encode(r *Request) (body []byte, release func(), err error) {
 	eb, _ := encodePool.Get().(*encodeBuffer)
 	if eb == nil {
 		eb = new(encodeBuffer)
 	}
-	e := enc{b: eb.b[:0]}
+	e := enc{B: eb.b[:0]}
 	e.request(r)
-	eb.b = e.b
+	eb.b = e.B
 	put := func() {
 		if cap(eb.b) <= 64<<20 {
 			encodePool.Put(eb)
 		}
 	}
-	if e.err != nil {
+	if e.Err != nil {
 		put()
-		return nil, nil, e.err
+		return nil, nil, e.Err
 	}
 	return eb.b, put, nil
 }
 
-// enc appends JSON and remembers the first error.
-type enc struct {
-	b   []byte
-	err error
-}
-
-func (e *enc) fail(err error) {
-	if e.err == nil {
-		e.err = err
-	}
-}
-
-// raw appends a caller-supplied value verbatim (schemas, tool input, Extra)
-// once it is known to be valid JSON.
-func (e *enc) raw(v jsontext.Value) {
-	if !v.IsValid(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)) {
-		e.fail(errBadRaw)
-		return
-	}
-	e.b = append(e.b, v...)
-}
-
-// obj writes one object's members, adding commas and skipping members
-// that extra replaces.
-type obj struct {
-	e     *enc
-	extra map[string]jsontext.Value
-	n     int
-}
-
-func (e *enc) object(extra map[string]jsontext.Value) obj {
-	e.b = append(e.b, '{')
-	return obj{e: e, extra: extra}
-}
-
-// name writes a member name unless extra replaces it.
-func (o *obj) name(k string) bool {
-	if len(o.extra) > 0 {
-		if _, ok := o.extra[k]; ok {
-			return false
-		}
-	}
-	o.key(k)
-	return true
-}
-
-func (o *obj) key(k string) {
-	if o.n > 0 {
-		o.e.b = append(o.e.b, ',')
-	}
-	o.n++
-	o.e.b = jsonw.AppendQuote(o.e.b, k)
-	o.e.b = append(o.e.b, ':')
-}
-
-func (o *obj) str(k, v string) {
-	if v != "" {
-		o.strAlways(k, v)
-	}
-}
-
-func (o *obj) strAlways(k, v string) {
-	if o.name(k) {
-		o.e.b = jsonw.AppendQuote(o.e.b, v)
-	}
-}
-
-func (o *obj) int(k string, v int64) {
-	if o.name(k) {
-		o.e.b = strconv.AppendInt(o.e.b, v, 10)
-	}
-}
-
-func (o *obj) float(k string, v *float64) {
-	if v == nil || !o.name(k) {
-		return
-	}
-	if math.IsNaN(*v) || math.IsInf(*v, 0) {
-		o.e.fail(errBadFloat)
-		return
-	}
-	o.e.b = jsontext.AppendFloat(o.e.b, *v, 64)
-}
-
-func (o *obj) flag(k string, v bool) {
-	if v && o.name(k) {
-		o.e.b = append(o.e.b, "true"...)
-	}
-}
-
-// raw writes v, or def when v is empty.
-func (o *obj) raw(k string, v jsontext.Value, def string) {
-	if !o.name(k) {
-		return
-	}
-	if len(v) == 0 {
-		v = jsontext.Value(def)
-	}
-	o.e.raw(v)
-}
-
-// end writes extra in sorted order, so bodies are byte-stable for prompt
-// caching, then closes the object.
-func (o *obj) end() {
-	if len(o.extra) > 0 {
-		for _, k := range slices.Sorted(maps.Keys(o.extra)) {
-			o.key(k)
-			o.e.raw(o.extra[k])
-		}
-	}
-	o.e.b = append(o.e.b, '}')
-}
-
-// list writes n elements with f between brackets.
-func (e *enc) list(n int, f func(i int)) {
-	e.b = append(e.b, '[')
-	for i := range n {
-		if i > 0 {
-			e.b = append(e.b, ',')
-		}
-		f(i)
-	}
-	e.b = append(e.b, ']')
-}
+// enc is the shared kit with this package's writers on top.
+type enc struct{ jsonw.Enc }
 
 // request writes r in one pass. Members of r.Extra replace modeled members
 // of the same name.
 func (e *enc) request(r *Request) {
-	o := e.object(r.Extra)
-	o.str("model", r.Model)
-	o.int("max_tokens", int64(r.MaxTokens))
-	if len(r.System) > 0 && o.name("system") {
+	o := e.Object(r.Extra)
+	o.Str("model", r.Model)
+	o.Int("max_tokens", int64(r.MaxTokens))
+	if len(r.System) > 0 && o.Name("system") {
 		e.content(r.System)
 	}
-	if o.name("messages") {
-		e.list(len(r.Messages), func(i int) {
+	if o.Name("messages") {
+		e.List(len(r.Messages), func(i int) {
 			m := &r.Messages[i]
-			mo := e.object(nil)
-			mo.strAlways("role", m.Role)
-			mo.key("content")
+			mo := e.Object(nil)
+			mo.StrAlways("role", m.Role)
+			mo.Key("content")
 			e.content(m.Content)
-			mo.end()
+			mo.End()
 		})
 	}
-	if len(r.Tools) > 0 && o.name("tools") {
-		e.list(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+	if len(r.Tools) > 0 && o.Name("tools") {
+		e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
 	}
-	if c := r.ToolChoice; c != nil && o.name("tool_choice") {
-		co := e.object(nil)
-		co.strAlways("type", c.Type)
-		co.str("name", c.Name)
-		co.flag("disable_parallel_tool_use", c.DisableParallelToolUse)
-		co.end()
+	if c := r.ToolChoice; c != nil && o.Name("tool_choice") {
+		co := e.Object(nil)
+		co.StrAlways("type", c.Type)
+		co.Str("name", c.Name)
+		co.Flag("disable_parallel_tool_use", c.DisableParallelToolUse)
+		co.End()
 	}
-	o.float("temperature", r.Temperature)
-	o.float("top_p", r.TopP)
+	o.Float("temperature", r.Temperature)
+	o.Float("top_p", r.TopP)
 	if r.TopK != nil {
-		o.int("top_k", int64(*r.TopK))
+		o.Int("top_k", int64(*r.TopK))
 	}
-	if len(r.StopSequences) > 0 && o.name("stop_sequences") {
-		e.list(len(r.StopSequences), func(i int) { e.b = jsonw.AppendQuote(e.b, r.StopSequences[i]) })
+	if len(r.StopSequences) > 0 && o.Name("stop_sequences") {
+		e.List(len(r.StopSequences), func(i int) { e.B = jsonw.AppendQuote(e.B, r.StopSequences[i]) })
 	}
-	o.flag("stream", r.Stream)
-	if t := r.Thinking; t != nil && o.name("thinking") {
-		to := e.object(nil)
-		to.strAlways("type", t.Type)
+	o.Flag("stream", r.Stream)
+	if t := r.Thinking; t != nil && o.Name("thinking") {
+		to := e.Object(nil)
+		to.StrAlways("type", t.Type)
 		if t.BudgetTokens != 0 {
-			to.int("budget_tokens", int64(t.BudgetTokens))
+			to.Int("budget_tokens", int64(t.BudgetTokens))
 		}
-		to.str("display", t.Display)
-		to.end()
+		to.Str("display", t.Display)
+		to.End()
 	}
-	if c := r.OutputConfig; c != nil && o.name("output_config") {
-		co := e.object(nil)
-		co.str("effort", c.Effort)
+	if c := r.OutputConfig; c != nil && o.Name("output_config") {
+		co := e.Object(nil)
+		co.Str("effort", c.Effort)
 		if f := c.Format; f != nil {
-			co.key("format")
-			fo := e.object(nil)
-			fo.strAlways("type", f.Type)
-			fo.raw("schema", f.Schema, "{}")
-			fo.end()
+			co.Key("format")
+			fo := e.Object(nil)
+			fo.StrAlways("type", f.Type)
+			fo.RawOr("schema", f.Schema, "{}")
+			fo.End()
 		}
-		co.end()
+		co.End()
 	}
-	if m := r.Metadata; m != nil && o.name("metadata") {
-		mo := e.object(nil)
-		mo.str("user_id", m.UserID)
-		mo.end()
+	if m := r.Metadata; m != nil && o.Name("metadata") {
+		mo := e.Object(nil)
+		mo.Str("user_id", m.UserID)
+		mo.End()
 	}
-	o.end()
+	o.End()
 }
 
 func (e *enc) tool(t *Tool) {
-	o := e.object(t.Extra)
-	o.str("type", t.Type)
-	o.strAlways("name", t.Name)
-	o.str("description", t.Description)
+	o := e.Object(t.Extra)
+	o.Str("type", t.Type)
+	o.StrAlways("name", t.Name)
+	o.Str("description", t.Description)
 	if len(t.InputSchema) > 0 || t.Type == "" {
-		o.raw("input_schema", t.InputSchema, `{"type":"object"}`)
+		o.RawOr("input_schema", t.InputSchema, `{"type":"object"}`)
 	}
 	e.cache(&o, t.CacheControl)
-	o.end()
+	o.End()
 }
 
-func (e *enc) cache(o *obj, c *CacheControl) {
-	if c != nil && o.name("cache_control") {
+func (e *enc) cache(o *jsonw.Obj, c *CacheControl) {
+	if c != nil && o.Name("cache_control") {
 		e.cacheControl(c)
 	}
 }
 
 func (e *enc) cacheControl(c *CacheControl) {
-	co := e.object(nil)
-	co.strAlways("type", c.Type)
-	co.str("ttl", c.TTL)
-	co.end()
+	co := e.Object(nil)
+	co.StrAlways("type", c.Type)
+	co.Str("ttl", c.TTL)
+	co.End()
 }
 
 // json returns c as a JSON object.
 func (c *CacheControl) json() jsontext.Value {
 	var e enc
 	e.cacheControl(c)
-	return e.b
+	return e.B
 }
 
 func (e *enc) content(c Content) {
-	e.list(len(c), func(i int) { e.block(&c[i]) })
+	e.List(len(c), func(i int) { e.block(&c[i]) })
 }
 
 // block writes the members b's type needs plus any other non-zero ones,
 // so unmodeled combinations still round-trip.
 func (e *enc) block(b *ContentBlock) {
 	if len(b.Raw) > 0 {
-		e.raw(b.Raw)
+		e.Raw(b.Raw)
 		return
 	}
-	o := e.object(b.Extra)
-	o.strAlways("type", b.Type)
+	o := e.Object(b.Extra)
+	o.StrAlways("type", b.Type)
 	if b.Text != "" || b.Type == BlockText {
-		o.strAlways("text", b.Text)
+		o.StrAlways("text", b.Text)
 	}
-	if s := b.Source; s != nil && o.name("source") {
-		so := e.object(s.Extra)
-		so.strAlways("type", s.Type)
-		so.str("media_type", s.MediaType)
-		so.str("data", s.Data)
-		so.str("url", s.URL)
-		so.end()
+	if s := b.Source; s != nil && o.Name("source") {
+		so := e.Object(s.Extra)
+		so.StrAlways("type", s.Type)
+		so.Str("media_type", s.MediaType)
+		so.Str("data", s.Data)
+		so.Str("url", s.URL)
+		so.End()
 	}
-	o.str("title", b.Title)
-	o.str("context", b.Context)
+	o.Str("title", b.Title)
+	o.Str("context", b.Context)
 	if b.Type == BlockThinking {
 		// Both are required, even when display is omitted and text is empty.
-		o.strAlways("thinking", b.Thinking)
-		o.strAlways("signature", b.Signature)
+		o.StrAlways("thinking", b.Thinking)
+		o.StrAlways("signature", b.Signature)
 	} else {
-		o.str("thinking", b.Thinking)
-		o.str("signature", b.Signature)
+		o.Str("thinking", b.Thinking)
+		o.Str("signature", b.Signature)
 	}
-	o.str("data", b.Data)
-	o.str("id", b.ID)
-	o.str("name", b.Name)
+	o.Str("data", b.Data)
+	o.Str("id", b.ID)
+	o.Str("name", b.Name)
 	if len(b.Input) > 0 || b.Type == BlockToolUse {
-		o.raw("input", b.Input, "{}")
+		o.RawOr("input", b.Input, "{}")
 	}
-	o.str("tool_use_id", b.ToolUseID)
-	if len(b.Content) > 0 && o.name("content") {
+	o.Str("tool_use_id", b.ToolUseID)
+	if len(b.Content) > 0 && o.Name("content") {
 		e.content(b.Content)
 	}
-	o.flag("is_error", b.IsError)
+	o.Flag("is_error", b.IsError)
 	e.cache(&o, b.CacheControl)
-	o.end()
+	o.End()
 }
 
-// writeTo encodes with f and hands the bytes to a jsontext.Encoder, so
-// json.Marshal on the wire types gives the same bytes as Encode.
+// writeTo runs f on this package's encoder for MarshalJSONTo.
 func writeTo(je *jsontext.Encoder, f func(*enc)) error {
 	var e enc
 	f(&e)
-	if e.err != nil {
-		return e.err
-	}
-	return je.WriteValue(e.b)
+	return jsonw.WriteTo(je, &e.Enc)
 }
 
 // MarshalJSONTo writes r with the same rules as Encode.
@@ -357,8 +225,8 @@ func setMember(obj jsontext.Value, name string, val jsontext.Value) (jsontext.Va
 	if t, err := d.ReadToken(); err != nil || t.Kind() != '{' {
 		return nil, errNotObj
 	}
-	e := enc{b: make([]byte, 0, len(obj)+len(val)+len(name)+4)}
-	o := e.object(nil)
+	e := enc{jsonw.Enc{B: make([]byte, 0, len(obj)+len(val)+len(name)+4)}}
+	o := e.Object(nil)
 	set := false
 	for d.PeekKind() != '}' {
 		k, err := d.ReadToken()
@@ -373,13 +241,13 @@ func setMember(obj jsontext.Value, name string, val jsontext.Value) (jsontext.Va
 		if key == name {
 			v, set = val, true
 		}
-		o.key(key)
-		e.raw(v)
+		o.Key(key)
+		e.Raw(v)
 	}
 	if !set {
-		o.key(name)
-		e.raw(val)
+		o.Key(name)
+		e.Raw(val)
 	}
-	o.end()
-	return e.b, e.err
+	o.End()
+	return e.B, e.Err
 }

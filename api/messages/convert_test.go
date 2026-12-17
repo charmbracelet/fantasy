@@ -320,3 +320,77 @@ func TestSetMember(t *testing.T) {
 		t.Error("array accepted")
 	}
 }
+
+func TestEncodeExtras(t *testing.T) {
+	// An empty Extra value is null; a key naming a modeled member replaces
+	// it, at every level that has Extra.
+	r := &Request{
+		Model: "m", MaxTokens: 5,
+		Messages: []Message{{Role: "user", Content: Content{{
+			Type: BlockImage, Text: "dropped",
+			Source: &Source{Type: "base64", Data: "AA==", Extra: map[string]jsontext.Value{"data": jsontext.Value(`"BB=="`), "e": nil}},
+			Extra:  map[string]jsontext.Value{"text": jsontext.Value(`"kept"`), "z": {}},
+		}}}},
+		Tools: []Tool{{Name: "t", InputSchema: jsontext.Value(`{"type":"object"}`),
+			Extra: map[string]jsontext.Value{"input_schema": jsontext.Value(`{"type":"string"}`), "n": nil}}},
+		Extra: map[string]jsontext.Value{"max_tokens": jsontext.Value("9"), "empty": nil},
+	}
+	body, release, err := Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	want := `{"model":"m","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"BB==","e":null},"text":"kept","z":null}]}],` +
+		`"tools":[{"name":"t","input_schema":{"type":"string"},"n":null}],"empty":null,"max_tokens":9}`
+	if string(body) != want {
+		t.Fatalf("got  %s\nwant %s", body, want)
+	}
+}
+
+func TestEncodeMatchesMarshal(t *testing.T) {
+	// Raw values are compacted and their strings canonicalized once, so
+	// Encode and json.Marshal agree byte for byte even on spaced input.
+	r := &Request{
+		Model: "m",
+		Messages: []Message{{Role: "assistant", Content: Content{
+			{Type: BlockToolUse, ID: "1", Name: "x", Input: jsontext.Value("{ \"q\" : \"\\u0041\\/é\" ,\n \"n\": [1, 2.50, 1e3] }")},
+			{Type: "web_search_tool_result", Raw: jsontext.Value(`{ "type" : "web_search_tool_result", "content" : [ ] }`)},
+		}}},
+		Tools:        []Tool{{Name: "t", InputSchema: jsontext.Value("{\n  \"type\": \"object\",\n  \"properties\": {}\n}")}},
+		OutputConfig: &OutputConfig{Format: &OutputFormat{Type: "json_schema", Schema: jsontext.Value(` { "type" : "object" } `)}},
+		Extra:        map[string]jsontext.Value{"x": jsontext.Value(" [ \"\\u00e9\" , null ] ")},
+	}
+	body, release, err := Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	marshaled, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != string(marshaled) {
+		t.Fatalf("Encode      %s\njson.Marshal %s", body, marshaled)
+	}
+	want := `{"model":"m","max_tokens":0,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"1","name":"x","input":{"q":"A/é","n":[1,2.50,1e3]}},` +
+		`{"type":"web_search_tool_result","content":[]}]}],"tools":[{"name":"t","input_schema":{"type":"object","properties":{}}}],` +
+		`"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}},"x":["é",null]}`
+	if string(body) != want {
+		t.Fatalf("got  %s\nwant %s", body, want)
+	}
+
+	// Encode allows duplicate names in raw values (the API decides);
+	// json.Marshal applies its default and rejects them.
+	r = &Request{Tools: []Tool{{Name: "t", InputSchema: jsontext.Value(`{"a":1,"a":2}`)}}}
+	if body, release, err := Encode(r); err != nil || !strings.Contains(string(body), `{"a":1,"a":2}`) {
+		t.Fatalf("Encode: %s %v", body, err)
+	} else {
+		release()
+	}
+	if _, err := json.Marshal(r); err == nil {
+		t.Fatal("json.Marshal accepted duplicate names")
+	}
+	if _, _, err := Encode(&Request{Extra: map[string]jsontext.Value{"x": jsontext.Value(`{`)}}); err == nil {
+		t.Fatal("invalid raw accepted")
+	}
+}

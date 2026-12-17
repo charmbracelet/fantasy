@@ -524,3 +524,23 @@ func TestBufferNotReusedWhileHeld(t *testing.T) {
 		})
 	}
 }
+
+func TestReplyTrailingData(t *testing.T) {
+	reply := `{"id":"m","type":"message","role":"assistant","model":"x","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"output_tokens":1}}`
+	for body, ok := range map[string]bool{
+		reply:               true,
+		reply + " \n":       true,
+		reply + " " + reply: false,
+		reply + "junk":      false,
+		reply + "]":         false,
+		reply[:40]:          false,
+	} {
+		_, err := collect(t, client(&fake{ctype: "application/json", body: body}).Stream(t.Context(), &fantasy.Request{}))
+		if (err == nil) != ok {
+			t.Errorf("%q: err %v", body[max(0, len(body)-12):], err)
+		}
+		if err != nil && body != reply[:40] && fantasy.KindOf(err) != fantasy.ErrUnknown {
+			t.Errorf("trailing data: kind %v", fantasy.KindOf(err))
+		}
+	}
+}

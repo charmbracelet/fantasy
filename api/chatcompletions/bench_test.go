@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -187,7 +188,7 @@ func BenchmarkQuote(b *testing.B) {
 	b.Run("appendQuote", func(b *testing.B) {
 		b.SetBytes(int64(len(s)))
 		for b.Loop() {
-			buf = appendQuote(buf[:0], s)
+			buf = jsonw.AppendQuote(buf[:0], s)
 		}
 	})
 	b.Run("jsontext", func(b *testing.B) {

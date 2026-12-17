@@ -133,14 +133,14 @@ func hasGoMod(dir string) bool {
 	return err == nil
 }
 
-// budgets are bytes allowed above the bare net/http baseline.
+// budgets are bytes allowed above the bare net/http baseline. Stripped
+// darwin/arm64 binaries grow in 16 KiB page steps, so each budget is the
+// measured size rounded up to the next step.
 var budgets = map[string]int64{
-	"core":            300 << 10,
-	"chatcompletions": 300 << 10,
-	// measured 297 KiB without encoding/json/v2, +5%.
-	"messages": 312 << 10,
-	// messages + eventstream + Bedrock adapter; measured 330 KiB, +5%.
-	"bedrock": 347 << 10,
+	"core":            32 << 10,  // measured 16 KiB
+	"chatcompletions": 304 << 10, // measured 298 KiB
+	"messages":        304 << 10, // measured 297 KiB
+	"bedrock":         336 << 10, // messages + eventstream + adapter; measured 330 KiB
 }
 
 func TestBinarySize(t *testing.T) {

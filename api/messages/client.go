@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"iter"
-	"mime"
 	"net/http"
 	"strings"
 
@@ -64,12 +63,12 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		defer resp.Body.Close()
 		switch {
 		case isJSON(resp.Header):
-			var r Response
-			if err := r.UnmarshalJSONFrom(jsontext.NewDecoder(resp.Body)); err != nil {
-				yield(fantasy.Event{}, transport.NetError(API, err))
+			r, err := decodeReply(resp.Body)
+			if err != nil {
+				yield(fantasy.Event{}, err)
 				return
 			}
-			s.replay(&r, yield)
+			s.replay(r, yield)
 		case c.Adapter.Events != nil:
 			s.run(c.Adapter.Events(resp.Body), yield)
 		default:
@@ -125,7 +124,24 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	return resp, nil
 }
 
+// decodeReply reads a whole non-streamed reply. Anything after the one
+// value is a malformed response; failures inside it are reported as
+// network errors, as a truncated body usually is.
+func decodeReply(body io.Reader) (*Response, error) {
+	d := jsontext.NewDecoder(body)
+	var r Response
+	if err := r.UnmarshalJSONFrom(d); err != nil {
+		return nil, transport.NetError(API, err)
+	}
+	if _, err := d.ReadToken(); err != io.EOF {
+		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: errTrailing}
+	}
+	return &r, nil
+}
+
+// isJSON reports whether the media type, parameters aside, is
+// application/json. Parsed by hand: mime.ParseMediaType adds ~15 KiB.
 func isJSON(h http.Header) bool {
-	mt, _, _ := mime.ParseMediaType(h.Get("Content-Type"))
-	return mt == "application/json"
+	mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
+	return strings.EqualFold(strings.TrimSpace(mt), "application/json")
 }

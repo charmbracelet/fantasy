@@ -39,10 +39,11 @@ func readBool(d *jsontext.Decoder) (bool, error) {
 	return false, fmt.Errorf("messages: expected boolean, got %s", t.Kind())
 }
 
-// readRaw returns a copy of the next value, or nil for null.
+// readRaw returns a copy of the next value; null stays a literal null,
+// as reflective decoding into a jsontext.Value keeps it.
 func readRaw(d *jsontext.Decoder) (jsontext.Value, error) {
 	v, err := d.ReadValue()
-	if err != nil || v.Kind() == 'n' {
+	if err != nil {
 		return nil, err
 	}
 	return bytes.Clone(v), nil
@@ -87,91 +88,64 @@ func (c *Content) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 }
 
 // UnmarshalJSONFrom decodes a block with the same opaque rule as the
-// stream: unmodeled types keep their JSON in Raw.
+// stream: unmodeled types keep their JSON in Raw. null is a zero block.
 func (b *ContentBlock) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	v, err := d.ReadValue()
 	if err != nil {
 		return err
 	}
 	*b = ContentBlock{}
+	if v.Kind() == 'n' {
+		return nil
+	}
 	if v.Kind() != '{' {
 		return fmt.Errorf("messages: content block must be an object, got %s", v.Kind())
 	}
-	var s []byte
-	vd := jsontext.NewDecoder(bytes.NewReader(v))
-	typ, err := blockType(vd, &s)
-	if err != nil {
-		return err
-	}
-	if opaque(typ) {
-		*b = ContentBlock{Type: typ, Raw: bytes.Clone(v)}
-		return nil
-	}
-	vd.Reset(bytes.NewReader(v))
-	return object(vd, &s, func(name []byte) (err error) {
-		switch string(name) {
-		case "type":
-			b.Type, err = readName(vd, &s)
-		case "text":
-			b.Text, err = readString(vd, &s)
-		case "source":
-			b.Source = new(Source)
-			err = b.Source.decode(vd, &s)
-		case "title":
-			b.Title, err = readString(vd, &s)
-		case "context":
-			b.Context, err = readString(vd, &s)
-		case "thinking":
-			b.Thinking, err = readString(vd, &s)
-		case "signature":
-			b.Signature, err = readString(vd, &s)
-		case "data":
-			b.Data, err = readString(vd, &s)
-		case "id":
-			b.ID, err = readString(vd, &s)
-		case "name":
-			b.Name, err = readString(vd, &s)
-		case "input":
-			b.Input, err = readRaw(vd)
-		case "tool_use_id":
-			b.ToolUseID, err = readString(vd, &s)
-		case "content":
-			err = b.Content.UnmarshalJSONFrom(vd)
-		case "is_error":
-			b.IsError, err = readBool(vd)
-		case "cache_control":
-			if vd.PeekKind() == 'n' {
-				return vd.SkipValue()
-			}
-			b.CacheControl = new(CacheControl)
-			err = object(vd, &s, func(name []byte) (err error) {
-				switch string(name) {
-				case "type":
-					b.CacheControl.Type, err = readString(vd, &s)
-				case "ttl":
-					b.CacheControl.TTL, err = readString(vd, &s)
-				default:
-					err = vd.SkipValue()
-				}
-				return err
-			})
-		default:
-			err = extra(vd, &b.Extra, name)
-		}
-		return err
-	})
+	return b.split(v, true)
 }
 
-// blockType returns the type member of the object d is positioned at.
-func blockType(d *jsontext.Decoder, s *[]byte) (typ string, err error) {
-	err = object(d, s, func(name []byte) (err error) {
-		if string(name) == "type" {
-			typ, err = readName(d, s)
-			return err
+// coldMember decodes the block members only whole replies and requests
+// carry; unknown ones go to Extra.
+func (b *ContentBlock) coldMember(d *jsontext.Decoder, s *[]byte, name []byte) (err error) {
+	switch string(name) {
+	case "source":
+		if d.PeekKind() == 'n' {
+			return d.SkipValue() // a nil pointer, as reflection leaves it
 		}
-		return d.SkipValue()
-	})
-	return typ, err
+		b.Source = new(Source)
+		err = b.Source.decode(d, s)
+	case "title":
+		b.Title, err = readString(d, s)
+	case "context":
+		b.Context, err = readString(d, s)
+	case "input":
+		b.Input, err = readRaw(d)
+	case "tool_use_id":
+		b.ToolUseID, err = readString(d, s)
+	case "content":
+		err = b.Content.UnmarshalJSONFrom(d)
+	case "is_error":
+		b.IsError, err = readBool(d)
+	case "cache_control":
+		if d.PeekKind() == 'n' {
+			return d.SkipValue()
+		}
+		b.CacheControl = new(CacheControl)
+		err = object(d, s, func(name []byte) (err error) {
+			switch string(name) {
+			case "type":
+				b.CacheControl.Type, err = readString(d, s)
+			case "ttl":
+				b.CacheControl.TTL, err = readString(d, s)
+			default:
+				err = d.SkipValue()
+			}
+			return err
+		})
+	default:
+		err = extra(d, &b.Extra, name)
+	}
+	return err
 }
 
 func (src *Source) decode(d *jsontext.Decoder, s *[]byte) error {

@@ -1,8 +1,8 @@
 package bedrock
 
 import (
-	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"slices"
 	"testing"
 )
 
@@ -14,6 +14,9 @@ func TestParseAWSError(t *testing.T) {
 		{`{"message":"m","__type":"com.amazon#ThrottlingException"}`, awsError{Message: "m", Type: "com.amazon#ThrottlingException"}},
 		{`{"Message":"M","Code":"ValidationException","extra":{"a":[1,{"message":"no"}]},"n":5}`, awsError{Message: "M", Code: "ValidationException"}},
 		{`{"MESSAGE":"x","code":null}`, awsError{Message: "x"}},
+		{`{"mEs-Sa_Ge":"dash","C_O-D_E":"c"}`, awsError{Message: "dash", Code: "c"}},
+		{`{"meſſage":"long s"}`, awsError{Message: "long s"}}, // ſ folds to S, as in v2
+		{`{"Ｍessage":"fullwidth"}`, awsError{}},
 		{`<html>bad gateway</html>`, awsError{}},
 		{`[1]`, awsError{}},
 	} {
@@ -45,26 +48,33 @@ func FuzzParseAWSError(f *testing.F) {
 }
 
 func TestStringArray(t *testing.T) {
-	for _, c := range []struct {
-		in   string
-		want []string
-		ok   bool
-	}{
-		{`["a","b\u0022"]`, []string{"a", `b"`}, true},
-		{`null`, nil, true},
-		{`[]`, nil, true},
-		{`"x"`, nil, false},
-		{`[1]`, nil, false},
-	} {
-		got, err := stringArray(jsontext.Value(c.in))
-		if (err == nil) != c.ok || len(got) != len(c.want) {
-			t.Errorf("%s: %q %v", c.in, got, err)
-			continue
-		}
-		for i := range got {
-			if got[i] != c.want[i] {
-				t.Errorf("%s: %q", c.in, got)
-			}
-		}
+	for _, in := range []string{`["a","b\u0022"]`, `null`, `[]`, `"x"`, `[1]`, `["a",null]`,
+		`["a"] ["b"]`, `["a"]junk`, `null junk`, `["a"]   `, `[`, ``} {
+		checkStringArray(t, []byte(in))
 	}
+}
+
+// checkStringArray compares stringArray with json.Unmarshal into []string,
+// which this package used before.
+func checkStringArray(t *testing.T, in []byte) {
+	t.Helper()
+	var want []string
+	wantErr := json.Unmarshal(in, &want)
+	got, err := stringArray(in)
+	if (wantErr == nil) != (err == nil) {
+		t.Fatalf("%q: err %v, json.Unmarshal err %v", in, err, wantErr)
+	}
+	if err != nil {
+		return
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%q: got %q, want %q", in, got, want)
+	}
+}
+
+func FuzzStringArray(f *testing.F) {
+	for _, s := range []string{`["a","b"]`, `null`, `["a"] ["b"]`, `["\u00e9"]`} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) { checkStringArray(t, in) })
 }

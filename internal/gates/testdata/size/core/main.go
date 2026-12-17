@@ -11,7 +11,7 @@ import (
 
 func main() {
 	c := &transport.Client{BaseURL: os.Args[1], Auth: transport.Bearer(os.Getenv("K"))}
-	resp, err := c.Post(context.Background(), "x", "/", []byte(os.Args[2]), nil)
+	resp, err := c.Post(context.Background(), "x", "/", []byte(os.Args[2]), nil, nil)
 	if err != nil {
 		os.Exit(int(fantasy.KindOf(err)))
 	}

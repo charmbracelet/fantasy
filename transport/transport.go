@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy/v2"
@@ -48,36 +49,87 @@ type Client struct {
 	Header http.Header
 	// Auth, if set, authorizes every request.
 	Auth Authorizer
+	// Compress, if set, encodes request bodies. It runs before Auth so a
+	// signature covers the bytes and Content-Encoding actually sent.
+	Compress Compressor
 }
 
 // Post sends body to BaseURL+path and returns the response if it is 2xx.
 // Any other status is read (up to 1 MiB) and returned as *StatusError for
 // the api package to classify. Network failures come back as
 // *fantasy.Error with Kind ErrTransient or ErrCanceled.
-func (c *Client) Post(ctx context.Context, api, path string, body []byte, header http.Header) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.BaseURL, "/")+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Cause: err}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range c.Header {
-		req.Header[k] = v
-	}
-	for k, v := range header {
-		req.Header[k] = v
-	}
-	if c.Auth != nil {
-		if err := c.Auth.Authorize(ctx, req, body); err != nil {
-			return nil, &fantasy.Error{Kind: fantasy.ErrAuth, API: api, Cause: err}
-		}
-	}
+//
+// release, if non-nil, is called exactly once when the transport no
+// longer reads body, so the caller may reuse its buffer: after the HTTP
+// client has closed every request body it made over body (which may be
+// after Post returns, when the server answers before the upload ends) and
+// after the last attempt. This relies on the RoundTripper contract that
+// request bodies are always closed.
+//
+// A compressed body answered with 400 or 415 is sent once more
+// uncompressed: those statuses are decided before the server does any
+// work, so the resend cannot double-charge, while a 429 or 5xx might
+// follow a served request and is returned as is.
+func (c *Client) Post(ctx context.Context, api, path string, body []byte, header http.Header, release func()) (*http.Response, error) {
+	// Post holds one reference until it stops attempting; every reader
+	// over body holds another until the HTTP client closes it.
+	ref := &bodyRef{release: release}
+	ref.n.Store(1)
+	defer ref.drop()
 	hc := c.HTTP
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, NetError(api, err)
+	url := strings.TrimSuffix(c.BaseURL, "/") + path
+	comp := c.Compress
+	obs, _ := comp.(Observer)
+	recompressed := false
+	var resp *http.Response
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+		if err != nil {
+			return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Cause: err}
+		}
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range c.Header {
+			req.Header[k] = v
+		}
+		for k, v := range header {
+			req.Header[k] = v
+		}
+		sent, encoded, owner := body, false, ref
+		// A caller-set Content-Encoding means the body is already encoded.
+		if comp != nil && req.Header.Get("Content-Encoding") == "" {
+			if out, enc, ok := comp.Compress(req, body); ok {
+				sent, encoded, owner = out, true, nil
+				req.Header.Set("Content-Encoding", enc)
+			}
+		}
+		setBody(req, sent, owner)
+		if c.Auth != nil {
+			if err := c.Auth.Authorize(ctx, req, sent); err != nil {
+				req.Body.Close()
+				return nil, &fantasy.Error{Kind: fantasy.ErrAuth, API: api, Cause: err}
+			}
+		}
+		resp, err = hc.Do(req)
+		if err != nil {
+			return nil, NetError(api, err)
+		}
+		retry := false
+		if obs != nil {
+			retry = obs.Observe(req, body, resp)
+		}
+		if !encoded || !BodyRejected(resp.StatusCode) {
+			break
+		}
+		// Drain so the connection is reused for the resend.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if !retry || recompressed {
+			comp = nil
+		}
+		recompressed = true
 	}
 	if resp.StatusCode/100 == 2 {
 		return resp, nil
@@ -85,6 +137,51 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return nil, &StatusError{Status: resp.StatusCode, Header: resp.Header, Body: b}
+}
+
+// setBody gives req a body over b; readers count against ref when b is
+// the caller's buffer.
+func setBody(req *http.Request, b []byte, ref *bodyRef) {
+	req.ContentLength = int64(len(b))
+	if len(b) == 0 {
+		req.Body, req.GetBody = http.NoBody, nil
+		return
+	}
+	open := func() (io.ReadCloser, error) {
+		if ref == nil {
+			return io.NopCloser(bytes.NewReader(b)), nil
+		}
+		ref.n.Add(1)
+		return &refReader{Reader: bytes.NewReader(b), ref: ref}, nil
+	}
+	req.Body, _ = open()
+	req.GetBody = open
+}
+
+// bodyRef calls release when its count drops to zero, which happens once:
+// Post's own reference outlives every GetBody call.
+type bodyRef struct {
+	n       atomic.Int32
+	release func()
+}
+
+func (r *bodyRef) drop() {
+	if r.n.Add(-1) == 0 && r.release != nil {
+		r.release()
+	}
+}
+
+type refReader struct {
+	*bytes.Reader
+	ref    *bodyRef
+	closed atomic.Bool
+}
+
+func (r *refReader) Close() error {
+	if !r.closed.Swap(true) {
+		r.ref.drop()
+	}
+	return nil
 }
 
 // StatusError is a non-2xx response, before the api package has parsed

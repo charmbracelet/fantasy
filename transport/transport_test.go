@@ -28,13 +28,13 @@ func TestPost(t *testing.T) {
 	defer srv.Close()
 	c := &Client{BaseURL: srv.URL + "/v1/", Header: http.Header{"X-App": {"a"}}, Auth: Bearer("k")}
 
-	resp, err := c.Post(t.Context(), "test", "/chat", []byte(`{}`), nil)
+	resp, err := c.Post(t.Context(), "test", "/chat", []byte(`{}`), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 
-	_, err = c.Post(t.Context(), "test", "/chat", []byte(`{}`), http.Header{"X-Fail": {"1"}})
+	_, err = c.Post(t.Context(), "test", "/chat", []byte(`{}`), http.Header{"X-Fail": {"1"}}, nil)
 	se, ok := errors.AsType[*StatusError](err)
 	if !ok {
 		t.Fatalf("got %T %v", err, err)
@@ -52,7 +52,7 @@ func TestPost(t *testing.T) {
 func TestPostCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := (&Client{BaseURL: "http://127.0.0.1:1"}).Post(ctx, "test", "/", nil, nil)
+	_, err := (&Client{BaseURL: "http://127.0.0.1:1"}).Post(ctx, "test", "/", nil, nil, nil)
 	if fantasy.KindOf(err) != fantasy.ErrCanceled {
 		t.Fatalf("got %v", err)
 	}

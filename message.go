@@ -150,8 +150,14 @@ func ProducerOf(api, model string) string { return api + ":" + model }
 
 // From reports whether r was produced by api and, unless model is empty,
 // that model. A "#tag" suffix on Producer is ignored.
-func (r *Reasoning) From(api, model string) bool {
-	p, _, _ := strings.Cut(r.Producer, "#")
+func (r *Reasoning) From(api, model string) bool { return producedBy(r.Producer, api, model) }
+
+// From reports whether p was produced by api and, unless model is empty,
+// that model. A "#tag" suffix on Producer is ignored.
+func (p *Provider) From(api, model string) bool { return producedBy(p.Producer, api, model) }
+
+func producedBy(producer, api, model string) bool {
+	p, _, _ := strings.Cut(producer, "#")
 	a, m, ok := strings.Cut(p, ":")
 	return ok && a == api && (model == "" || m == model)
 }

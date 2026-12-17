@@ -1,0 +1,29 @@
+{"type":"message_start","message":{"model":"claude-opus-4-6","id":"msg_bdrk_01DjdEFJhomcp4xxoFTgVjPY","type":"message","role":"assistant","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":647,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":2}}}
+{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The current"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" weather in **"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Florence, Italy** is **40°"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"C**"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" (104"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"°F). That"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'s extremely"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" hot! "}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"🌡️"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"☀️\n\nMake"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" sure to"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" stay hydrated,"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" wear sunscreen, and try"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" to stay"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" in"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" the"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" shade or"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" ind"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"oors during the hottest parts of the"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" day if"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" you're visiting"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"."}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" Is there anything else you'd like to"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" know?"}}
+{"type":"content_block_stop","index":0}
+{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":81}}
+{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":647,"outputTokenCount":81,"invocationLatency":3019,"firstByteLatency":1446}}

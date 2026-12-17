@@ -1,0 +1,327 @@
+package awsauth
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/smithy-go/auth/bearer"
+	"github.com/aws/smithy-go/logging"
+
+	"charm.land/fantasy/v2/adapters/bedrock"
+)
+
+var suiteTime = time.Date(2015, 8, 30, 12, 36, 0, 0, time.UTC)
+
+// TestSuite checks against the published AWS SigV4 test suite vectors
+// (aws-sig-v4-test-suite, as vendored by botocore and aws-sdk-ruby).
+func TestSuite(t *testing.T) {
+	tests := []struct {
+		name, contentType, body, want string
+	}{
+		{"post-vanilla", "", "",
+			"AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b"},
+		{"post-x-www-form-urlencoded", "application/x-www-form-urlencoded", "Param1=value1",
+			"AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=ff11897932ad3f4e8b18135d722051e5ac45fc38421b1da7b9d196a0fe09473a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := NewSigV4(credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", ""), "us-east-1")
+			a.service = "service"
+			a.now = func() time.Time { return suiteTime }
+			// The suite's requests carry no Content-Length, so the body is
+			// only hashed, not attached.
+			req, _ := http.NewRequest("POST", "https://example.amazonaws.com/", nil)
+			if tt.contentType != "" {
+				req.Header.Set("Content-Type", tt.contentType)
+			}
+			if err := a.Authorize(context.Background(), req, []byte(tt.body)); err != nil {
+				t.Fatal(err)
+			}
+			if got := req.Header.Get("Authorization"); got != tt.want {
+				t.Fatalf("got  %s\nwant %s", got, tt.want)
+			}
+			if req.Header.Get("X-Amz-Date") != "20150830T123600Z" {
+				t.Fatal(req.Header)
+			}
+		})
+	}
+}
+
+func bedrockRequest(t *testing.T) (*http.Request, []byte) {
+	body := []byte(`{"max_tokens":4000,"messages":[{"content":[{"text":"hi","type":"text"}],"role":"user"}],"anthropic_version":"bedrock-2023-05-31"}`)
+	req, err := http.NewRequest("POST", bedrock.BaseURL("us-west-2")+bedrock.ModelPath("us.anthropic.claude-haiku-4-5-20251001-v1:0", true), strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "fantasy-test")
+	req.Header.Set("Traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+	return req, body
+}
+
+func TestBedrockSignature(t *testing.T) {
+	sign := func() *http.Request {
+		a := NewSigV4(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "SESSION"), "us-west-2")
+		a.now = func() time.Time { return time.Unix(1700000000, 0) }
+		req, body := bedrockRequest(t)
+		if err := a.Authorize(context.Background(), req, body); err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	r1, r2 := sign(), sign()
+	auth := r1.Header.Get("Authorization")
+	if auth == "" || auth != r2.Header.Get("Authorization") {
+		t.Fatalf("unstable signature:\n%s\n%s", auth, r2.Header.Get("Authorization"))
+	}
+	for _, want := range []string{
+		"AWS4-HMAC-SHA256 Credential=AKID/20231114/us-west-2/bedrock/aws4_request",
+		"SignedHeaders=content-length;content-type;host;x-amz-date;x-amz-security-token,",
+	} {
+		if !strings.Contains(auth, want) {
+			t.Errorf("Authorization %q lacks %q", auth, want)
+		}
+	}
+	if r1.Header.Get("X-Amz-Date") != "20231114T221320Z" || r1.Header.Get("X-Amz-Security-Token") != "SESSION" {
+		t.Errorf("headers %v", r1.Header)
+	}
+	if r1.Header.Get("Traceparent") == "" {
+		t.Error("traceparent dropped")
+	}
+	// Model ids with ':' keep their escaping, which SigV4 double-encodes.
+	if r1.URL.EscapedPath() != "/model/us.anthropic.claude-haiku-4-5-20251001-v1%3A0/invoke-with-response-stream" {
+		t.Error(r1.URL.EscapedPath())
+	}
+}
+
+func TestBodyIsSigned(t *testing.T) {
+	a := NewSigV4(credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""), "us-east-1")
+	a.now = func() time.Time { return suiteTime }
+	sig := func(body string) string {
+		req, _ := http.NewRequest("POST", "https://example.com/", nil)
+		_ = a.Authorize(context.Background(), req, []byte(body))
+		return req.Header.Get("Authorization")
+	}
+	if sig("a") == sig("b") {
+		t.Fatal("body not part of the signature")
+	}
+}
+
+// isolate points the AWS config loader at empty files and no IMDS.
+func isolate(t *testing.T) {
+	dir := t.TempDir()
+	for k, v := range map[string]string{
+		"AWS_CONFIG_FILE":             filepath.Join(dir, "config"),
+		"AWS_SHARED_CREDENTIALS_FILE": filepath.Join(dir, "credentials"),
+		"AWS_EC2_METADATA_DISABLED":   "true",
+		"AWS_PROFILE":                 "",
+		"AWS_ACCESS_KEY_ID":           "",
+		"AWS_SECRET_ACCESS_KEY":       "",
+		"AWS_SESSION_TOKEN":           "",
+		"AWS_REGION":                  "",
+		"AWS_DEFAULT_REGION":          "",
+		bedrock.EnvAPIKey:             "",
+	} {
+		t.Setenv(k, v)
+	}
+}
+
+func TestLoadEnvCredentials(t *testing.T) {
+	isolate(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+	t.Setenv("AWS_REGION", "eu-west-1")
+	a, err := Load(context.Background(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Region != "eu-west-1" || a.bearer != "" || a.creds == nil {
+		t.Fatalf("%+v", a)
+	}
+	a, err = Load(context.Background(), Options{Region: "ap-southeast-2"})
+	if err != nil || a.Region != "ap-southeast-2" {
+		t.Fatal(a, err)
+	}
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(req.Header.Get("Authorization"), "/ap-southeast-2/bedrock/aws4_request") {
+		t.Fatal(req.Header.Get("Authorization"))
+	}
+}
+
+func TestLoadSharedProfile(t *testing.T) {
+	isolate(t)
+	creds := os.Getenv("AWS_SHARED_CREDENTIALS_FILE")
+	os.WriteFile(creds, []byte("[work]\naws_access_key_id = PROFILEKEY\naws_secret_access_key = s\n"), 0o600)
+	t.Setenv("AWS_PROFILE", "work")
+	a, err := Load(context.Background(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Region != bedrock.DefaultRegion {
+		t.Fatal(a.Region)
+	}
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(req.Header.Get("Authorization"), "Credential=PROFILEKEY/") {
+		t.Fatal(req.Header.Get("Authorization"))
+	}
+}
+
+func TestBearerEnvWins(t *testing.T) {
+	isolate(t)
+	t.Setenv(bedrock.EnvAPIKey, "bedrock-key")
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+	a, err := Load(context.Background(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatal(err)
+	}
+	if req.Header.Get("Authorization") != "Bearer bedrock-key" || req.Header.Get("X-Amz-Date") != "" {
+		t.Fatal(req.Header)
+	}
+}
+
+// TestSSOBearerIgnored ports v1's fix: an SSO profile fills both
+// BearerAuthTokenProvider and Credentials, and Bedrock only accepts SigV4.
+func TestSSOBearerIgnored(t *testing.T) {
+	isolate(t)
+	cfg := aws.Config{
+		Region:                  "us-east-1",
+		Credentials:             credentials.NewStaticCredentialsProvider("SSOKEY", "s", "tok"),
+		BearerAuthTokenProvider: bearer.StaticTokenProvider{Token: bearer.Token{Value: "sso-access-token"}},
+	}
+	a, err := FromConfig(cfg, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Header.Get("Authorization"); !strings.HasPrefix(got, "AWS4-HMAC-SHA256 Credential=SSOKEY/") {
+		t.Fatal(got)
+	}
+}
+
+func TestNoCredentials(t *testing.T) {
+	isolate(t)
+	if _, err := FromConfig(aws.Config{}, Options{}); err == nil {
+		t.Fatal("want error")
+	}
+}
+
+func TestCredentialErrorSurfaces(t *testing.T) {
+	failing := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{}, context.DeadlineExceeded
+	})
+	a := NewSigV4(failing, "us-east-1")
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err == nil {
+		t.Fatal("want error")
+	}
+}
+
+// TestSignRequestVector reproduces aws-sdk-go-v2's TestSignRequest
+// (aws/signer/v4/v4_test.go), whose signature is fixed in that repo.
+func TestSignRequestVector(t *testing.T) {
+	a := NewSigV4(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "SESSION"), "us-east-1")
+	a.service = "dynamodb"
+	a.now = func() time.Time { return time.Unix(0, 0) }
+	req, _ := http.NewRequest("POST", "https://dynamodb.us-east-1.amazonaws.com", strings.NewReader("{}"))
+	req.URL.Opaque = "//example.org/bucket/key-._~,!@#$%^&*()"
+	req.ContentLength = 2
+	req.Header.Set("X-Amz-Target", "prefix.Operation")
+	req.Header.Set("Content-Type", "application/x-amz-json-1.0")
+	req.Header.Set("X-Amz-Meta-Other-Header", "some-value=!@#$%^&* (+)")
+	req.Header.Add("X-Amz-Meta-Other-Header_With_Underscore", "some-value=!@#$%^&* (+)")
+	req.Header.Add("X-amz-Meta-Other-Header_With_Underscore", "some-value=!@#$%^&* (+)")
+	req.Header.Set("User-Agent", "foo")
+	req.Header.Set("X-Amzn-Trace-Id", "bar")
+	req.Header.Set("Expect", "baz")
+	req.Header.Set("Transfer-Encoding", "qux")
+	req.Header.Set("Traceparent", "00-x-y-01")
+	if err := a.Authorize(context.Background(), req, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	want := "AWS4-HMAC-SHA256 Credential=" + "AKID/19700101/us-east-1/dynamodb/aws4_request" +
+		", SignedHeaders=content-length;content-type;host;x-amz-date;x-amz-meta-other-header;x-amz-meta-other-header_with_underscore;x-amz-security-token;x-amz-target" +
+		", Signature=a518299330494908a70222cec6899f6f32f297f8595f6df1776d998936652ad9"
+	if got := req.Header.Get("Authorization"); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	if req.Header.Get("Traceparent") != "00-x-y-01" {
+		t.Fatal("traceparent not restored")
+	}
+}
+
+// TestCanonicalPath checks the signer double-escapes the model segment,
+// which Bedrock requires: %3A on the wire, %253A in the canonical request.
+func TestCanonicalPath(t *testing.T) {
+	for id, want := range map[string]string{
+		"us.anthropic.claude-haiku-4-5-20251001-v1:0":        "/model/us.anthropic.claude-haiku-4-5-20251001-v1%253A0/invoke-with-response-stream",
+		"arn:aws:bedrock:us-east-1:1:inference-profile/us.x": "/model/arn%253Aaws%253Abedrock%253Aus-east-1%253A1%253Ainference-profile%252Fus.x/invoke-with-response-stream",
+	} {
+		var canon string
+		a := NewSigV4(credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""), "us-east-1")
+		a.signer = v4.NewSigner(func(o *v4.SignerOptions) {
+			o.LogSigning = true
+			o.Logger = logging.LoggerFunc(func(_ logging.Classification, format string, v ...any) {
+				canon = fmt.Sprint(v[0])
+			})
+		})
+		req, _ := http.NewRequest("POST", bedrock.BaseURL("")+bedrock.ModelPath(id, true), nil)
+		req.Header.Set("Traceparent", "00-x-y-01")
+		if err := a.Authorize(context.Background(), req, nil); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(canon, "\n")
+		if len(lines) < 2 || lines[1] != want {
+			t.Fatalf("canonical request:\n%s", canon)
+		}
+		if strings.Contains(canon, "traceparent") {
+			t.Fatal("traceparent signed")
+		}
+	}
+}
+
+func TestLoadPrecedence(t *testing.T) {
+	isolate(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+	check := func(apiKey, want string) {
+		t.Helper()
+		a, err := Load(context.Background(), Options{APIKey: apiKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, body := bedrockRequest(t)
+		if err := a.Authorize(context.Background(), req, body); err != nil {
+			t.Fatal(err)
+		}
+		if got := req.Header.Get("Authorization"); !strings.HasPrefix(got, want) {
+			t.Fatalf("apiKey %q: got %s", apiKey, got)
+		}
+	}
+	check("", "AWS4-HMAC-SHA256 Credential=AKID/")
+	check("opt-key", "Bearer opt-key")
+	t.Setenv(bedrock.EnvAPIKey, "env-key")
+	check("opt-key", "Bearer env-key")
+}

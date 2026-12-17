@@ -1,0 +1,108 @@
+package bedrock
+
+import (
+	"cmp"
+	"os"
+	"strings"
+
+	"charm.land/fantasy/v2/transport"
+)
+
+// Version is the anthropic_version Bedrock requires in the request body.
+const Version = "bedrock-2023-05-31"
+
+// EnvAPIKey holds a Bedrock API key; the AWS SDKs prefer it over SigV4.
+const EnvAPIKey = "AWS_BEARER_TOKEN_BEDROCK"
+
+// DefaultRegion is used when neither the caller nor the environment names one.
+const DefaultRegion = "us-east-1"
+
+// ModelPath is the InvokeModel path for modelID. The id is escaped as one
+// path segment, so ARNs keep their ':' and '/' inside it.
+func ModelPath(modelID string, stream bool) string {
+	method := "/invoke"
+	if stream {
+		method = "/invoke-with-response-stream"
+	}
+	return "/model/" + escapeSegment(modelID) + method
+}
+
+// escapeSegment percent-encodes everything but RFC 3986 unreserved bytes,
+// matching how the AWS SDKs encode path labels.
+func escapeSegment(s string) string {
+	const hex = "0123456789ABCDEF"
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if !unreserved(s[i]) {
+			n++
+		}
+	}
+	if n == 0 {
+		return s
+	}
+	b := make([]byte, 0, len(s)+2*n)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if unreserved(c) {
+			b = append(b, c)
+		} else {
+			b = append(b, '%', hex[c>>4], hex[c&15])
+		}
+	}
+	return string(b)
+}
+
+func unreserved(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
+		c == '-' || c == '.' || c == '_' || c == '~'
+}
+
+// BaseURL is the bedrock-runtime endpoint for region.
+func BaseURL(region string) string {
+	region = cmp.Or(region, DefaultRegion)
+	domain := ".amazonaws.com"
+	if strings.HasPrefix(region, "cn-") {
+		domain = ".amazonaws.com.cn"
+	}
+	return "https://bedrock-runtime." + region + domain
+}
+
+// Region reads AWS_REGION, then AWS_DEFAULT_REGION; empty if neither is set.
+func Region() string { return cmp.Or(os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION")) }
+
+// APIKey authorizes with a Bedrock API key.
+func APIKey(key string) transport.Authorizer { return transport.Bearer(key) }
+
+// ProfileID prefixes a bare model id with the cross-region inference
+// profile for region, as newer Claude models require. Ids that already
+// carry a profile prefix, and ARNs, are returned unchanged.
+func ProfileID(modelID, region string) string {
+	if strings.HasPrefix(modelID, "arn:") {
+		return modelID
+	}
+	// Only prefixes AWS documents with real profile ids; ca., in. and
+	// us-gov. are named as geographies but no id uses them yet.
+	for _, p := range [...]string{"us.", "eu.", "apac.", "jp.", "au.", "global."} {
+		if strings.HasPrefix(modelID, p) {
+			return modelID
+		}
+	}
+	return profilePrefix(cmp.Or(region, DefaultRegion)) + "." + modelID
+}
+
+// profilePrefix follows v1's bedrock-region fix: jp and au for the
+// regions that have their own profiles, global where no geography fits.
+// GovCloud and Canada are sources of the us. profiles per AWS model cards.
+func profilePrefix(region string) string {
+	switch {
+	case strings.HasPrefix(region, "us-"), strings.HasPrefix(region, "ca-"):
+		return "us"
+	case strings.HasPrefix(region, "eu-"):
+		return "eu"
+	case region == "ap-northeast-1", region == "ap-northeast-3":
+		return "jp"
+	case region == "ap-southeast-2", region == "ap-southeast-4":
+		return "au"
+	}
+	return "global"
+}

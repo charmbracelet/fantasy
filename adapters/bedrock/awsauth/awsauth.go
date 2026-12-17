@@ -1,0 +1,109 @@
+// Package awsauth authorizes Bedrock requests with credentials from the
+// AWS SDK's default chain. It is its own module so only programs that
+// import it pay for aws-sdk-go-v2.
+package awsauth
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"os"
+	"time"
+
+	"charm.land/fantasy/v2/adapters/bedrock"
+	"charm.land/fantasy/v2/transport"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/config"
+)
+
+// Options select the region and an optional Bedrock API key.
+type Options struct {
+	// Region overrides AWS_REGION and the shared config's region.
+	Region string
+	// APIKey is a Bedrock API key; AWS_BEARER_TOKEN_BEDROCK takes precedence.
+	APIKey string
+}
+
+// Auth authorizes with a Bedrock API key as a bearer token, or with SigV4.
+type Auth struct {
+	// Region is the signing region; use bedrock.BaseURL(Region) as the endpoint.
+	Region string
+
+	bearer  string
+	creds   aws.CredentialsProvider
+	signer  *v4.Signer
+	service string
+	now     func() time.Time
+}
+
+var _ transport.Authorizer = (*Auth)(nil)
+
+// Load resolves credentials in v1's order: AWS_BEARER_TOKEN_BEDROCK, then
+// o.APIKey, then SigV4 with the default AWS chain (env, shared files,
+// profiles, SSO, assume-role, credential_process, IMDS).
+func Load(ctx context.Context, o Options, optFns ...func(*config.LoadOptions) error) (*Auth, error) {
+	if key := cmp.Or(os.Getenv(bedrock.EnvAPIKey), o.APIKey); key != "" {
+		return &Auth{Region: cmp.Or(o.Region, bedrock.Region(), bedrock.DefaultRegion), bearer: key}, nil
+	}
+	cfg, err := config.LoadDefaultConfig(ctx, optFns...)
+	if err != nil {
+		return nil, err
+	}
+	return FromConfig(cfg, o)
+}
+
+// FromConfig builds an Auth from an existing aws.Config, with the same
+// precedence as Load. cfg.BearerAuthTokenProvider is ignored: for SSO
+// profiles it holds the SSO token, which Bedrock rejects ("Invalid API
+// Key format"), so SigV4 must win.
+func FromConfig(cfg aws.Config, o Options) (*Auth, error) {
+	region := cmp.Or(o.Region, cfg.Region, bedrock.DefaultRegion)
+	if key := cmp.Or(os.Getenv(bedrock.EnvAPIKey), o.APIKey); key != "" {
+		return &Auth{Region: region, bearer: key}, nil
+	}
+	if cfg.Credentials == nil {
+		return nil, errors.New("awsauth: no AWS credentials found")
+	}
+	return NewSigV4(cfg.Credentials, region), nil
+}
+
+// NewSigV4 signs with creds, cached until they near expiry.
+func NewSigV4(creds aws.CredentialsProvider, region string) *Auth {
+	if _, ok := creds.(*aws.CredentialsCache); !ok {
+		creds = aws.NewCredentialsCache(creds)
+	}
+	return &Auth{Region: region, creds: creds, signer: v4.NewSigner(), service: "bedrock", now: time.Now}
+}
+
+// Authorize implements transport.Authorizer.
+func (a *Auth) Authorize(ctx context.Context, req *http.Request, body []byte) error {
+	if a.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+a.bearer)
+		return nil
+	}
+	creds, err := a.creds.Retrieve(ctx)
+	if err != nil {
+		return err
+	}
+	// Tracing headers may be rewritten by proxies, so they stay unsigned.
+	var held http.Header
+	for _, k := range [...]string{"Traceparent", "Tracestate", "Baggage"} {
+		if v, ok := req.Header[k]; ok {
+			if held == nil {
+				held = http.Header{}
+			}
+			held[k] = v
+			delete(req.Header, k)
+		}
+	}
+	sum := sha256.Sum256(body)
+	err = a.signer.SignHTTP(ctx, creds, req, hex.EncodeToString(sum[:]), a.service, a.Region, a.now())
+	for k, v := range held {
+		req.Header[k] = v
+	}
+	return err
+}

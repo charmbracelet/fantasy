@@ -1,0 +1,8 @@
+The files in this directory are test vectors copied from
+github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream (v1.7.30), testdata/.
+
+AWS SDK for Go v2
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0

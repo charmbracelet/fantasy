@@ -1,0 +1,23 @@
+{"type":"message_start","message":{"model":"claude-sonnet-4-5-20250929","id":"msg_bdrk_017MJgn1W8myVyhQVPBZrthw","type":"message","role":"assistant","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":646,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":8}}}
+{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The weather in Florence, Italy is currently"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" **"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"40°C**"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" (104°F)."}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" That"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'s quite"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" hot! If"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" you're planning to"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" visit or"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" are"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" there"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" now"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":", make"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" sure to stay"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" hydrated and seek"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" shade during"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" the hottest parts"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" of the day."}}
+{"type":"content_block_stop","index":0}
+{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":55}}
+{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":646,"outputTokenCount":55,"invocationLatency":3032,"firstByteLatency":2018}}

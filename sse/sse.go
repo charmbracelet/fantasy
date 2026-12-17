@@ -19,7 +19,7 @@ type Reader struct {
 }
 
 // NewReader returns a Reader over r.
-func NewReader(r io.Reader) *Reader { return &Reader{r: bufio.NewReaderSize(r, 32<<10)} }
+func NewReader(r io.Reader) *Reader { return &Reader{r: bufio.NewReaderSize(r, 4<<10)} }
 
 // Event is the current event's name, empty for unnamed events.
 func (s *Reader) Event() []byte { return s.event }

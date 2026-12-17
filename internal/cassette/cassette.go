@@ -26,6 +26,8 @@ type Interaction struct {
 		Code    int                 `json:"code"`
 		Headers map[string][]string `json:"headers"`
 		Body    string              `json:"body"`
+		// Body64 holds binary bodies (AWS eventstream) that are not valid UTF-8.
+		Body64 []byte `json:"body_base64"`
 	} `json:"response"`
 }
 
@@ -83,7 +85,15 @@ func (r *Replayer) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{
 		StatusCode: in.Response.Code,
 		Header:     h,
-		Body:       io.NopCloser(bytes.NewReader([]byte(in.Response.Body))),
+		Body:       io.NopCloser(bytes.NewReader(in.ResponseBody())),
 		Request:    req,
 	}, nil
+}
+
+// ResponseBody returns the recorded response bytes.
+func (i *Interaction) ResponseBody() []byte {
+	if i.Response.Body64 != nil {
+		return i.Response.Body64
+	}
+	return []byte(i.Response.Body)
 }

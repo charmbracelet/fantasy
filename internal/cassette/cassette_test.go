@@ -26,3 +26,14 @@ func TestLoadAll(t *testing.T) {
 		t.Fatal("no streaming interactions found")
 	}
 }
+
+func TestBinaryBodies(t *testing.T) {
+	is, err := Load("../../testdata/cassettes/TestBedrockBasicAuth/simple_streaming.json")
+	if err != nil {
+		t.Skip(err)
+	}
+	b := is[0].ResponseBody()
+	if len(b) < 16 || b[0] != 0 {
+		t.Fatalf("eventstream body looks wrong: % x", b[:min(16, len(b))])
+	}
+}

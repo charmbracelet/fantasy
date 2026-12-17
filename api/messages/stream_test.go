@@ -395,3 +395,112 @@ func TestInvalidToolInput(t *testing.T) {
 		t.Fatalf("%+v %s", c, c.Input)
 	}
 }
+
+func TestStreamJSONParity(t *testing.T) {
+	// The same answer as SSE and as one JSON body must yield the same
+	// events: both go through stream.handle with the same block split.
+	srv := `{"type":"server_tool_use","id":"s1","name":"web_search","input":{"q":"x"},"caller":{"type":"direct"}}`
+	res := `{"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","url":"u","encrypted_content":"e"}]}`
+	sse := sseBody(evStart,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"ENC"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","id":"s1","name":"web_search","input":{},"caller":{"type":"direct"}}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"q\":\"x\"}"}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"content_block_start","index":3,"content_block":`+res+`}`,
+		`{"type":"content_block_stop","index":3}`,
+		`{"type":"content_block_start","index":4,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"hi"}}`,
+		`{"type":"content_block_stop","index":4}`,
+		`{"type":"content_block_start","index":5,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{}}}`,
+		`{"type":"content_block_delta","index":5,"delta":{"type":"input_json_delta","partial_json":"{\"p\":1}"}}`,
+		`{"type":"content_block_stop","index":5}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}`,
+		evStop)
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","stop_reason":"tool_use",` +
+		`"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":9},"content":[` +
+		`{"type":"thinking","thinking":"hm","signature":"sig"},{"type":"redacted_thinking","data":"ENC"},` + srv + `,` + res + `,` +
+		`{"type":"text","text":"hi","citations":null},{"type":"tool_use","id":"t1","name":"read","input":{"p":1}}]}`
+
+	norm := func(evs []fantasy.Event) []string {
+		var out []string
+		for _, e := range evs {
+			e.Info = nil // headers differ by Content-Type
+			if e.Part != nil && e.Part.Provider != nil {
+				p := *e.Part
+				p.Provider = &fantasy.Provider{Producer: p.Provider.Producer, Type: p.Provider.Type, Data: jsontext.Value(canon(p.Provider.Data))}
+				e.Part = &p
+			}
+			out = append(out, mustJSON(e))
+		}
+		return out
+	}
+	got := map[string][]string{}
+	for ctype, b := range map[string]string{"text/event-stream": sse, "application/json": body} {
+		evs, err := collect(t, client(&fake{ctype: ctype, body: b}).Stream(t.Context(), &fantasy.Request{Model: "claude-x"}))
+		if err != nil {
+			t.Fatalf("%s: %v", ctype, err)
+		}
+		got[ctype] = norm(evs)
+	}
+	s, j := got["text/event-stream"], got["application/json"]
+	if !reflect.DeepEqual(s, j) {
+		t.Fatalf("sse:\n%s\njson:\n%s", strings.Join(s, "\n"), strings.Join(j, "\n"))
+	}
+	if !strings.Contains(strings.Join(s, ""), `"kind":"provider"`) {
+		t.Fatal("no provider parts")
+	}
+}
+
+// holdBody keeps request bodies to read after RoundTrip returns, as an
+// HTTP/2 transport may, and answers with resp.
+type holdBody struct {
+	bodies []io.Reader
+	status int
+	body   string
+}
+
+func (h *holdBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	h.bodies = append(h.bodies, r.Body)
+	return &http.Response{StatusCode: h.status, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader(h.body)), Request: r}, nil
+}
+
+func TestBufferNotReusedWhileHeld(t *testing.T) {
+	big := strings.Repeat("x", 64<<10)
+	complete := sseBody(evStart, `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, evStop)
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		brk    bool
+	}{
+		{"status error", 500, `{"type":"error","error":{"type":"api_error","message":"x"}}`, false},
+		{"stream error", 200, sseBody(evStart, `{"type":"error","error":{"type":"overloaded_error","message":"x"}}`), false},
+		{"truncated", 200, sseBody(evStart), false},
+		{"early break", 200, complete, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := &holdBody{status: c.status, body: c.body}
+			cl := &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: h}}}
+			for range cl.Stream(t.Context(), &fantasy.Request{Model: "first", Messages: []fantasy.Message{fantasy.User(big)}}) {
+				if c.brk {
+					break
+				}
+			}
+			// A complete request in between would reuse a released buffer.
+			h.status, h.body = 200, complete
+			for range cl.Stream(t.Context(), &fantasy.Request{Model: "second", Messages: []fantasy.Message{fantasy.User("y")}}) {
+			}
+			b, _ := io.ReadAll(h.bodies[0])
+			var r Request
+			if err := json.Unmarshal(b, &r); err != nil || r.Model != "first" || r.Messages[0].Content[0].Text != big {
+				t.Fatalf("held body changed: %v %.80s", err, b)
+			}
+		})
+	}
+}

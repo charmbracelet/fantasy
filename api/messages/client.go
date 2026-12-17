@@ -57,8 +57,15 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, err)
 			return
 		}
-		defer resp.Body.Close()
 		s := &stream{model: req.Model, header: resp.Header, resp: resp}
+		defer func() {
+			resp.Body.Close()
+			// Only a complete answer proves the server read the request body;
+			// on errors and early breaks the buffer is left to the GC.
+			if s.done {
+				release()
+			}
+		}()
 		switch {
 		case c.Adapter.Events != nil:
 			s.run(c.Adapter.Events(resp.Body), yield)
@@ -72,15 +79,12 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		default:
 			s.run(sse.NewReader(resp.Body), yield)
 		}
-		if s.done {
-			// The server answered in full, so it has read the request body.
-			release()
-		}
 	}
 }
 
 // send converts, encodes and posts req. release returns the body buffer
-// to the pool; call it only once the request body is surely consumed.
+// to the pool; call it only once the request body is surely consumed. On
+// error the buffer is never released: the transport may still be reading it.
 func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response, func(), error) {
 	w, err := NewRequest(req)
 	if err != nil {

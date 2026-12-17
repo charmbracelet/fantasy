@@ -79,8 +79,6 @@ func readName(d *jsontext.Decoder, scratch *[]byte) (string, error) {
 		return BlockRedactedThinking, nil
 	case BlockToolUse:
 		return BlockToolUse, nil
-	case BlockServerToolUse:
-		return BlockServerToolUse, nil
 	case "message":
 		return "message", nil
 	case "assistant":
@@ -152,7 +150,7 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "content_block":
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err == nil {
-				err = e.ContentBlock.decodeStart(v)
+				err = e.ContentBlock.split(v)
 			}
 		case "delta":
 			err = e.Delta.decode(d, s)
@@ -198,11 +196,24 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte) error {
 	})
 }
 
-// decodeStart reads a content_block_start block. Input is skipped: the
-// API starts it empty and streams it as input_json_delta. Block types the
-// client does not surface as fantasy parts keep their JSON in Raw. This runs
-// once per block, so the second decoder is off the per-delta path.
-func (b *ContentBlock) decodeStart(v jsontext.Value) error {
+// opaque reports whether blocks of type typ are kept verbatim in Raw. It is
+// the one place that decides what this package models: the client's part
+// types plus the request-only blocks a server decodes. Everything else
+// (server tool use and results, future types) is replayed byte for byte.
+func opaque(typ string) bool {
+	switch typ {
+	case BlockText, BlockThinking, BlockRedactedThinking, BlockToolUse,
+		BlockImage, BlockDocument, BlockToolResult:
+		return false
+	}
+	return true
+}
+
+// split reads the block in v: opaque types keep a copy of v in Raw, the
+// others get their scalar members. Input is skipped because
+// content_block_start always sends it empty; the cold path fills it in.
+// This runs once per block, so its own decoder is off the per-delta path.
+func (b *ContentBlock) split(v jsontext.Value) error {
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
 	err := object(d, &s, func(name []byte) (err error) {
@@ -229,12 +240,8 @@ func (b *ContentBlock) decodeStart(v jsontext.Value) error {
 	if err != nil {
 		return err
 	}
-	switch b.Type {
-	case BlockText, BlockThinking, BlockRedactedThinking, BlockToolUse:
-	default:
-		if v.Kind() == '{' {
-			b.Raw = bytes.Clone(v)
-		}
+	if opaque(b.Type) && v.Kind() == '{' {
+		*b = ContentBlock{Type: b.Type, Raw: bytes.Clone(v)}
 	}
 	return nil
 }
@@ -290,6 +297,8 @@ type eventDecoder struct {
 }
 
 func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
+	// bb aliases data without copying; every string decoded from it is copied
+	// before decode returns, so nothing outlives the SSE reader's buffer.
 	x.bb = *bytes.NewBuffer(data)
 	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
 	if err := e.decode(&x.dec, &x.scratch); err != nil {
@@ -301,33 +310,22 @@ func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
 	return nil
 }
 
-// blockShape is the part of a block needed to choose how to decode it.
-type blockShape struct {
-	Type string `json:"type"`
-}
-
 // blockFields is ContentBlock without its methods, for reflective decoding.
 type blockFields ContentBlock
 
-// UnmarshalJSONFrom decodes a block, keeping unmodeled types in Raw.
+// UnmarshalJSONFrom decodes a block with the same split as the stream;
+// modeled types are then decoded in full.
 func (b *ContentBlock) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	v, err := d.ReadValue()
 	if err != nil {
 		return err
 	}
-	var shape blockShape
-	if err := json.Unmarshal(v, &shape); err != nil {
+	*b = ContentBlock{}
+	if err := b.split(v); err != nil || b.Raw != nil {
 		return err
 	}
 	*b = ContentBlock{}
-	switch shape.Type {
-	case BlockText, BlockImage, BlockDocument, BlockThinking, BlockRedactedThinking,
-		BlockToolUse, BlockToolResult, BlockServerToolUse:
-		return json.Unmarshal(v, (*blockFields)(b))
-	}
-	b.Type = shape.Type
-	b.Raw = bytes.Clone(v)
-	return nil
+	return json.Unmarshal(v, (*blockFields)(b))
 }
 
 // UnmarshalJSONFrom accepts a string as one text block.

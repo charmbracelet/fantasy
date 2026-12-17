@@ -277,7 +277,7 @@ func (w *writer) block(b *ContentBlock) {
 	w.optStr("data", b.Data)
 	w.optStr("id", b.ID)
 	w.optStr("name", b.Name)
-	if len(b.Input) > 0 || b.Type == BlockToolUse || b.Type == BlockServerToolUse {
+	if len(b.Input) > 0 || b.Type == BlockToolUse {
 		w.raw("input", b.Input, "{}")
 	}
 	w.optStr("tool_use_id", b.ToolUseID)

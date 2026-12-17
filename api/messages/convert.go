@@ -264,17 +264,17 @@ func appendPart(blocks Content, p *fantasy.Part, role fantasy.Role, model string
 		return append(blocks, b), nil
 	case fantasy.PartToolCall:
 		c := p.ToolCall
-		if c == nil || c.Provider {
-			return blocks, nil // provider tool calls cannot be replayed without their results
+		if c == nil {
+			return blocks, nil
 		}
 		input := c.Input
 		if c.Invalid || !isObject(input) {
-			input = jsontext.Value("{}") // a malformed call must still pair with its result
+			input = jsontext.Value("{}") // the API requires an object; {} keeps the call paired with its result
 		}
 		return append(blocks, ContentBlock{Type: BlockToolUse, ID: c.ID, Name: c.Name, Input: input, CacheControl: cc}), nil
 	case fantasy.PartProvider:
 		pv := p.Provider
-		if role != fantasy.RoleAssistant || pv == nil || !producedBy(pv.Producer, model) || !isObject(pv.Data) {
+		if role != fantasy.RoleAssistant || pv == nil || !pv.From(API, model) || !isObject(pv.Data) {
 			return blocks, nil // provider blocks are tied to the API and model that made them
 		}
 		raw := pv.Data
@@ -330,13 +330,6 @@ func reasoningBlock(r *fantasy.Reasoning) (b ContentBlock, ok bool, err error) {
 // the bytes, so they were not produced by Anthropic.
 func rejected(msg string) *fantasy.Error {
 	return &fantasy.Error{Kind: fantasy.ErrReasoningRejected, API: API, Param: "messages", Message: msg}
-}
-
-// producedBy reports whether producer names this API and model, with the
-// same "#tag" rule as fantasy.Reasoning.From.
-func producedBy(producer, model string) bool {
-	r := fantasy.Reasoning{Producer: producer}
-	return r.From(API, model)
 }
 
 // isObject reports whether v is a valid JSON object.

@@ -22,7 +22,6 @@ const (
 	BlockRedactedThinking = "redacted_thinking"
 	BlockToolUse          = "tool_use"
 	BlockToolResult       = "tool_result"
-	BlockServerToolUse    = "server_tool_use"
 )
 
 // Stream event types.
@@ -99,7 +98,7 @@ type ContentBlock struct {
 	// redacted_thinking
 	Data string `json:"data,omitzero"`
 
-	// tool_use, server_tool_use
+	// tool_use
 	ID    string         `json:"id,omitzero"`
 	Name  string         `json:"name,omitzero"`
 	Input jsontext.Value `json:"input,omitzero"`
@@ -114,8 +113,8 @@ type ContentBlock struct {
 	// Extra holds unmodeled members of a modeled block (citations, caller);
 	// its keys must not repeat modeled names.
 	Extra map[string]jsontext.Value `json:",embed"`
-	// Raw is the whole block when Type is not modeled (web_search_tool_result,
-	// computer use, ...).
+	// Raw is the whole block when Type is not modeled (server_tool_use,
+	// web_search_tool_result, computer use, ...); see opaque.
 	Raw jsontext.Value `json:"-"`
 }
 

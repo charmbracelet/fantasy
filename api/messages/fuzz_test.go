@@ -2,6 +2,7 @@ package messages
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"path/filepath"
 	"reflect"
@@ -130,6 +131,7 @@ func FuzzStreamEvent(f *testing.F) {
 	for _, s := range []string{evStart, evStop,
 		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"h\u00e9\n"}}`,
 		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"n","input":{}}}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","id":"s","name":"web_search","input":{}}}`,
 		`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}`,
 		`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
 	} {
@@ -154,6 +156,24 @@ func FuzzStreamEvent(f *testing.F) {
 		cb := got.ContentBlock
 		g.ContentBlock.Type, g.ContentBlock.Text, g.ContentBlock.Thinking, g.ContentBlock.Signature = cb.Type, cb.Text, cb.Thinking, cb.Signature
 		g.ContentBlock.Data, g.ContentBlock.ID, g.ContentBlock.Name = cb.Data, cb.ID, cb.Name
+		if cb.Raw != nil {
+			// Opaque blocks keep only their type and verbatim JSON.
+			var raw struct {
+				ContentBlock jsontext.Value `json:"content_block"`
+			}
+			if json.Unmarshal(data, &raw) != nil || !opaque(cb.Type) || !semanticEqual(t, cb.Raw, raw.ContentBlock) {
+				t.Fatalf("raw %s for %s", cb.Raw, data)
+			}
+			ref.ContentBlock = struct {
+				Type      string `json:"type"`
+				Text      string `json:"text"`
+				Thinking  string `json:"thinking"`
+				Signature string `json:"signature"`
+				Data      string `json:"data"`
+				ID        string `json:"id"`
+				Name      string `json:"name"`
+			}{Type: ref.ContentBlock.Type}
+		}
 		g.Delta, g.Error = got.Delta, got.Error
 		g.Usage = refUsage{got.Usage.InputTokens, got.Usage.CacheCreationInputTokens, got.Usage.CacheReadInputTokens, got.Usage.OutputTokens}
 		if !reflect.DeepEqual(g, ref) {

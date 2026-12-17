@@ -3,7 +3,6 @@ package messages
 import (
 	"cmp"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"net/http"
 	"slices"
 
@@ -59,9 +58,8 @@ func FinishReason(stop string) fantasy.FinishReason {
 	return fantasy.FinishUnknown
 }
 
-// start emits EventStart once. Producer names the requested model, which
-// is what replay compares against; the served model (a dated snapshot of
-// an alias) goes in Info.Model.
+// start emits EventStart once. Producer uses the requested model so replay
+// matches aliases; the served model goes in Info.Model.
 func (s *stream) start(yield func(fantasy.Event, error) bool, id, model string) bool {
 	if s.started {
 		return true
@@ -121,6 +119,8 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		if e.Delta.StopReason != "" {
 			s.stop = e.Delta.StopReason
 		}
+		// Input counters here are cumulative (server tools add passes), so
+		// they replace message_start's rather than being ignored.
 		return s.start(yield, "", "") && s.usageEvent(yield, &e.Usage, true)
 	case EventMessageStop:
 		if !s.start(yield, "", "") {
@@ -178,10 +178,10 @@ func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) boo
 		p.ToolCall = &fantasy.ToolCall{ID: cb.ID, Name: cb.Name}
 	default:
 		if len(cb.Raw) == 0 {
-			return true
+			return true // request-only types (image, tool_result) never arrive here
 		}
-		// Server tool use and results, and future block types, are replayed
-		// verbatim; server_tool_use input still streams as input_json_delta.
+		// Opaque blocks become provider parts, replayed verbatim; any
+		// input_json_delta (server_tool_use) is patched in at the stop.
 		p.Kind = fantasy.PartProvider
 		b.raw, b.typ = cb.Raw, cb.Type
 		p.Provider = &fantasy.Provider{Producer: s.producer, Type: cb.Type}
@@ -318,13 +318,6 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 			d.Delta = Delta{Type: DeltaInputJSON, PartialJSON: string(cb.Input)}
 		}
 		start := ContentBlock{Type: cb.Type, ID: cb.ID, Name: cb.Name, Data: cb.Data, Signature: cb.Signature, Raw: cb.Raw}
-		switch cb.Type {
-		case BlockText, BlockThinking, BlockRedactedThinking, BlockToolUse:
-		default:
-			if start.Raw == nil {
-				start.Raw, _ = json.Marshal(cb) // modeled on the wire, a provider part here
-			}
-		}
 		evs = append(evs,
 			StreamEvent{Type: EventContentBlockStart, Index: i, ContentBlock: start},
 			d,

@@ -14,10 +14,10 @@ const (
 	msb = 0x8080808080808080
 )
 
-// dirty8 sets the high bit of each byte in x that needs escaping or is
+// Dirty8 sets the high bit of each byte in x that needs escaping or is
 // non-ASCII: below 0x20, '"', '\\', or >= 0x80. Only the lowest set bit is
 // exact (borrows may mark later bytes), which is all AppendQuote needs.
-func dirty8(x uint64) uint64 {
+func Dirty8(x uint64) uint64 {
 	q := x ^ (lsb * '"')
 	b := x ^ (lsb * '\\')
 	return ((x-lsb*0x20)&^x | (q-lsb)&^q | (b-lsb)&^b | x) & msb
@@ -38,7 +38,7 @@ func AppendQuote(dst []byte, s string) []byte {
 	start, i := 0, 0
 	for i < len(s) {
 		if i+8 <= len(s) {
-			m := dirty8(load8(s[i:]))
+			m := Dirty8(load8(s[i:]))
 			if m == 0 {
 				i += 8
 				continue

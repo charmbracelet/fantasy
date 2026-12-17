@@ -6,6 +6,8 @@ import (
 	"errors"
 	"math/bits"
 	"unicode/utf8"
+
+	"charm.land/fantasy/v2/internal/jsonw"
 )
 
 // scanner is a small JSON lexer over bytes held in memory, used instead of
@@ -305,7 +307,7 @@ func (s *scanner) rawString() (in []byte, flags int, ok bool) {
 		// Skip 8 plain bytes at a time; stop at the first quote,
 		// backslash, control or non-ASCII byte.
 		if j+8 <= len(b) {
-			m := special8(loadBytes8(b[j:]))
+			m := jsonw.Dirty8(loadBytes8(b[j:]))
 			if m == 0 {
 				j += 8
 				continue
@@ -359,15 +361,6 @@ func escapeLen(b []byte) int {
 		return 6
 	}
 	return 0
-}
-
-// special8 sets the high bit of each byte in x that is '"', '\\', below
-// 0x20 or non-ASCII; only the lowest set bit is exact, which is all
-// rawString needs.
-func special8(x uint64) uint64 {
-	q := x ^ (lsb * '"')
-	b := x ^ (lsb * '\\')
-	return ((x-lsb*0x20)&^x | (q-lsb)&^q | (b-lsb)&^b | x) & msb
 }
 
 func loadBytes8(b []byte) uint64 {

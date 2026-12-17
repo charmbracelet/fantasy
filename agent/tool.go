@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/schema"
 )
 
 // Error messages reach the model as tool results, so they read as prose.
@@ -70,13 +71,11 @@ func (t Tool) With(mw ...Middleware) Tool {
 	return t
 }
 
-// NewTool builds a tool from a typed function. The call input is decoded
-// into In; a string output becomes a text result.
-//
-// TODO(schema): derive schema from In with schema.Generate and drop the
-// parameter once package schema lands.
-func NewTool[In any, Out string | Result](name, desc string, schema jsontext.Value, fn func(ctx context.Context, in In) (Out, error)) Tool {
-	return Tool{Name: name, Description: desc, Schema: schema, Run: func(ctx context.Context, c fantasy.ToolCall) (Result, error) {
+// NewTool builds a tool from a typed function. Its schema is generated
+// from In, the call input is decoded into In, and a string output becomes
+// a text result. It panics if In cannot be described (see schema.For).
+func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context.Context, in In) (Out, error)) Tool {
+	return Tool{Name: name, Description: desc, Schema: schema.For[In](), Run: func(ctx context.Context, c fantasy.ToolCall) (Result, error) {
 		var in In
 		if len(c.Input) > 0 {
 			if err := json.Unmarshal(c.Input, &in); err != nil {

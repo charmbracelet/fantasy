@@ -22,7 +22,7 @@ func TestToolExecution(t *testing.T) {
 	var inFlight, peakPar, serialRunning atomic.Int32
 	var mu sync.Mutex
 	var serialOrder []string
-	read := NewTool("read", "read a file", nil, func(ctx context.Context, in pathIn) (string, error) {
+	read := NewTool("read", "read a file", func(ctx context.Context, in pathIn) (string, error) {
 		n := inFlight.Add(1)
 		defer inFlight.Add(-1)
 		for p := peakPar.Load(); n > p && !peakPar.CompareAndSwap(p, n); p = peakPar.Load() {
@@ -32,7 +32,7 @@ func TestToolExecution(t *testing.T) {
 	})
 	read.Parallel = true
 
-	edit := NewTool("edit", "edit a file", nil, func(ctx context.Context, in pathIn) (Result, error) {
+	edit := NewTool("edit", "edit a file", func(ctx context.Context, in pathIn) (Result, error) {
 		if serialRunning.Add(1) != 1 {
 			t.Error("two serial tools overlapped")
 		}
@@ -389,7 +389,7 @@ func TestDuplicateIDs(t *testing.T) {
 }
 
 func TestBadCalls(t *testing.T) {
-	typed := NewTool("typed", "", nil, func(_ context.Context, in pathIn) (string, error) { return in.Path, nil })
+	typed := NewTool("typed", "", func(_ context.Context, in pathIn) (string, error) { return in.Path, nil })
 	a := &Agent{Model: script(turn{calls: []fantasy.ToolCall{
 		call("1", "missing", `{}`),
 		call("2", "typed", `{"path":`),
@@ -631,4 +631,16 @@ func FuzzCallIDs(f *testing.F) {
 			seen[got] = true
 		}
 	})
+}
+
+func TestNewToolSchema(t *testing.T) {
+	type in struct {
+		Path  string `json:"path" description:"file to read"`
+		Limit int    `json:"limit,omitzero"`
+	}
+	tool := NewTool("read", "read a file", func(context.Context, in) (string, error) { return "", nil })
+	want := `{"type":"object","properties":{"path":{"type":"string","description":"file to read"},"limit":{"type":"integer"}},"required":["path"],"additionalProperties":false}`
+	if string(tool.Schema) != want {
+		t.Fatalf("schema:\n got %s\nwant %s", tool.Schema, want)
+	}
 }

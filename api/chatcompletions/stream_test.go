@@ -477,3 +477,29 @@ func TestClientConvertErrorFirst(t *testing.T) {
 		break
 	}
 }
+
+func TestChunkDecoderEdges(t *testing.T) {
+	var d ChunkDecoder
+	var c Chunk
+	ok := []string{
+		`{"\u0069d" : "a\"b" , "model":"m\u00e9","choices":[{"delta":{"content":"x\\y"}}]}`,
+		" {\n\"id\":\"a\",\"choices\":[ ]}\n ",
+	}
+	for _, in := range ok {
+		if err := d.Decode([]byte(in), &c); err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+	}
+	if c.ID != "a" {
+		t.Errorf("id %q", c.ID)
+	}
+	if err := d.Decode([]byte(ok[0]), &c); err != nil || c.ID != `a"b` || c.Model != "mé" || c.Choices[0].Delta.Content != `x\y` {
+		t.Errorf("got %q %q %+v %v", c.ID, c.Model, c.Choices, err)
+	}
+	bad := []string{`{"id":"a"`, `{"id":"a",}`, `{"choices":[1,]}`, `{"id":"\x"}`, `{"id" "a"}`, `{"a":tru}`, `{} x`, `[]`, strings.Repeat(`{"a":`, 2000) + "1" + strings.Repeat("}", 2000)}
+	for _, in := range bad {
+		if err := d.Decode([]byte(in), &c); err == nil {
+			t.Errorf("%.40s: accepted", in)
+		}
+	}
+}

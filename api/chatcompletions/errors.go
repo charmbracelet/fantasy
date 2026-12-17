@@ -2,7 +2,6 @@ package chatcompletions
 
 import (
 	"bytes"
-	"encoding/json/jsontext"
 	"errors"
 	"strconv"
 	"strings"
@@ -62,22 +61,23 @@ func isOverflow(msg string) bool {
 // {"error":{...}}, {"error":"..."}, a top-level error object, and
 // Gemini's [{"error":{...}}].
 func parseErrorBody(b []byte) (ErrorBody, bool) {
-	b = bytes.TrimSpace(b)
-	if len(b) > 0 && b[0] == '[' {
-		dec := jsontext.NewDecoder(bytes.NewReader(b))
-		if _, err := dec.ReadToken(); err != nil {
-			return ErrorBody{}, false
+	var d ChunkDecoder
+	s := &d.s
+	s.reset(b)
+	if s.peek() == '[' {
+		var c Chunk
+		for ok := s.firstElem(); ok; ok = s.nextElem() {
+			if c.Error == nil {
+				d.chunk(&c)
+			} else {
+				s.skip()
+			}
 		}
-		v, err := dec.ReadValue()
-		if err != nil {
-			return ErrorBody{}, false
+		if c.Error != nil && s.end() == nil {
+			return *c.Error, true
 		}
-		b = v
-	}
-	if len(b) == 0 || b[0] != '{' {
 		return ErrorBody{}, false
 	}
-	var d ChunkDecoder
 	var c Chunk
 	if d.Decode(b, &c) != nil {
 		return ErrorBody{}, false
@@ -86,9 +86,8 @@ func parseErrorBody(b []byte) (ErrorBody, bool) {
 		return *c.Error, true
 	}
 	// Some servers send the error object at the top level.
-	d.buf = *bytes.NewBuffer(b)
-	d.own.Reset(&d.buf, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
-	if e, ok, err := d.errorBody(); err == nil && ok && e.Message != "" {
+	s.reset(b)
+	if e, ok := s.errorBody(); ok && s.end() == nil && e.Message != "" {
 		return e, true
 	}
 	return ErrorBody{}, false

@@ -98,7 +98,7 @@ func TestMalformedInputIsPersistedValidAndNeverRun(t *testing.T) {
 	}
 	for _, ev := range evs {
 		if d, ok := ev.(ToolDone); ok && d.Call.ID == "bad" {
-			if string(d.Call.Input) != `{"a":` || !errors.Is(d.Err, errInvalidInput) {
+			if string(d.Call.Input) != `"{\"a\":"` || !d.Call.Invalid || !errors.Is(d.Err, errInvalidInput) {
 				t.Errorf("bad ToolDone %+v", d)
 			}
 		}

@@ -30,7 +30,7 @@ type ToolInputDelta struct {
 // ResponseDone carries a finished model response, after it is recorded in
 // State and before any Policy or tool runs: the point to persist it or
 // inspect the whole batch. Calls will be dispatched; Rejected were
-// answered without running (truncated response, malformed input). Breaking
+// answered without running because the response was truncated. Breaking
 // out of Run here answers Calls as canceled; nothing runs.
 type ResponseDone struct {
 	Response *fantasy.Response
@@ -44,6 +44,13 @@ type ResponseDone struct {
 // their result is part of the response.
 type ToolCall struct {
 	Call fantasy.ToolCall
+}
+
+// ToolRepaired means Agent.Repair fixed an invalid call before Policy saw
+// it. Repaired, with the same ID, is what runs and what history records.
+type ToolRepaired struct {
+	Original fantasy.ToolCall
+	Repaired fantasy.ToolCall
 }
 
 // ToolWaiting means the tool is inside Confirm, waiting on the app.
@@ -83,6 +90,7 @@ func (ResponseDone) agentEvent()   {}
 func (ReasoningDelta) agentEvent() {}
 func (ToolInputDelta) agentEvent() {}
 func (ToolCall) agentEvent()       {}
+func (ToolRepaired) agentEvent()   {}
 func (ToolWaiting) agentEvent()    {}
 func (ToolRunning) agentEvent()    {}
 func (ToolDone) agentEvent()       {}

@@ -23,6 +23,12 @@ type Agent struct {
 	// the specs of Tools are appended to Request.Tools.
 	Request fantasy.Request
 	Tools   []Tool
+	// Repair, when set, may fix a call with Invalid input or an unknown
+	// tool name, once, before Policy and in the call's goroutine. The fix
+	// keeps the call's ID, must name a tool and carry a JSON object, and
+	// replaces the call in history; otherwise the original error stands.
+	// Calls from a truncated response are never repaired.
+	Repair func(ctx context.Context, call fantasy.ToolCall, err error) (fantasy.ToolCall, bool)
 	// Policy decides each call before it runs, in the call's goroutine.
 	Policy func(ctx context.Context, call fantasy.ToolCall) Decision
 	// Confirm backs agent.Confirm inside tools, in the tool's goroutine.

@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"sync"
@@ -18,6 +17,9 @@ type Batch struct {
 	Results []fantasy.ToolResult
 	// Pending holds calls the Policy deferred or whose tool has no Run.
 	Pending []fantasy.ToolCall
+	// Repaired holds the calls Agent.Repair fixed, as they now read;
+	// State.Apply records them in the assistant message.
+	Repaired []fantasy.ToolCall
 	// Halt is set when a tool or Policy asked to end the run (ErrHalt).
 	Halt bool
 }
@@ -34,12 +36,13 @@ const (
 // batch is the shared state of one RunTools call. Each worker writes only
 // its own slot; the dispatcher reads slots after every worker returned.
 type batch struct {
-	a       *Agent
-	calls   []fantasy.ToolCall // as dispatched, after Policy rewrites
-	results []fantasy.ToolResult
-	slots   []uint8
-	halt    atomic.Bool
-	confirm confirmFunc // the caller's confirmer, if any
+	a        *Agent
+	calls    []fantasy.ToolCall // as dispatched, after repair and Policy rewrites
+	repaired []*fantasy.ToolCall
+	results  []fantasy.ToolResult
+	slots    []uint8
+	halt     atomic.Bool
+	confirm  confirmFunc // the caller's confirmer, if any
 
 	events chan Event
 	quit   chan struct{} // closed when the consumer stops reading
@@ -62,6 +65,7 @@ func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield fu
 		}
 	}
 	b.results = make([]fantasy.ToolResult, len(b.calls))
+	b.repaired = make([]*fantasy.ToolCall, len(b.calls))
 	b.slots = make([]uint8, len(b.calls))
 	for _, c := range b.calls {
 		if !yield(ToolCall{Call: c}) {
@@ -83,20 +87,19 @@ func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield fu
 	)
 	for i := range b.calls {
 		c := &b.calls[i]
-		if len(c.Input) == 0 {
-			c.Input = jsontext.Value("{}")
-		}
+		normalizeInput(c)
 		t := a.tool(c.Name)
-		switch {
-		case t == nil:
-			immediate = append(immediate, b.settle(i, Result{}, fmt.Errorf("unknown tool %q", c.Name)))
-			continue
-		case !c.Input.IsValid():
-			immediate = append(immediate, b.settle(i, Result{}, errInvalidInput))
-			continue
+		if err := callError(t, *c); err != nil {
+			if a.Repair == nil {
+				immediate = append(immediate, b.settle(i, Result{}, err))
+				continue
+			}
+			// The tool is known only after repair, so the call takes a
+			// serial slot: it can never overlap a serial tool.
+			t = nil
 		}
 		var wait, mine chan struct{}
-		if !t.Parallel {
+		if t == nil || !t.Parallel {
 			wait, mine = prev, make(chan struct{})
 			prev = mine
 		}
@@ -156,15 +159,25 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 		// only after this one has settled, even on panic.
 		defer func() { gate(ctx, wait); close(mine) }()
 	}
+	stage := "tool " + b.calls[i].Name
 	defer func() {
 		if p := recover(); p != nil && b.slots[i] == slotOpen {
-			b.finish(i, Result{}, fmt.Errorf("tool %s panicked: %v", b.calls[i].Name, p))
+			b.finish(i, Result{}, fmt.Errorf("%s panicked: %v", stage, p))
 		}
 	}()
 	c := &b.calls[i]
 	if err := ctx.Err(); err != nil {
 		b.finish(i, Result{}, err)
 		return
+	}
+	if t == nil {
+		stage = "repair of " + c.Name
+		var err error
+		if t, err = b.repair(ctx, i); err != nil {
+			b.finish(i, Result{}, err)
+			return
+		}
+		stage = "tool " + c.Name
 	}
 	if p := b.a.Policy; p != nil {
 		d := p(ctx, *c)
@@ -266,6 +279,9 @@ func (b *batch) send(e Event) {
 func (b *batch) collect(canceled bool) Batch {
 	out := Batch{Results: make([]fantasy.ToolResult, 0, len(b.calls)), Halt: b.halt.Load()}
 	for i, c := range b.calls {
+		if r := b.repaired[i]; r != nil {
+			out.Repaired = append(out.Repaired, *r)
+		}
 		switch {
 		case b.slots[i] == slotDone:
 			out.Results = append(out.Results, b.results[i])

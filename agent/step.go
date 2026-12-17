@@ -13,8 +13,8 @@ import (
 
 // Step makes one model call for s, forwarding deltas to yield (which may
 // be nil). It commits only when the stream finishes: then it appends the
-// assistant message, answers the calls it will not run (Rejected), and
-// leaves the rest in s.Pending for RunTools. On a stream error, or when
+// assistant message, answers the calls of a truncated response (Rejected),
+// and leaves the rest in s.Pending for RunTools. On a stream error, or when
 // yield returns false (ErrStopped), only s.Usage changes. Step fails with
 // ErrPending, changing nothing, while earlier calls are unanswered.
 func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (ResponseDone, error) {
@@ -28,10 +28,9 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 		return ResponseDone{}, fmt.Errorf("agent: State.Resolved is set but nothing is pending")
 	}
 	var (
-		acc     fantasy.Accumulator
-		ids     callIDs
-		open    []openCall
-		invalid []rawInput
+		acc  fantasy.Accumulator
+		ids  callIDs
+		open []openCall
 	)
 	for ev, err := range a.Model.Stream(ctx, a.request(s.Messages)) {
 		if err != nil {
@@ -70,14 +69,7 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 					tc.ID = ids.assign(s.Messages, tc.ID)
 				}
 				ids.noteProviderCall(tc, orig)
-				// Persist only valid JSON; remember what was malformed so it
-				// is never run with the placeholder.
-				if len(tc.Input) == 0 {
-					tc.Input = jsontext.Value("{}")
-				} else if !tc.Input.IsValid() {
-					invalid = append(invalid, rawInput{id: tc.ID, input: tc.Input})
-					tc.Input = jsontext.Value("{}")
-				}
+				normalizeInput(&tc)
 				p.ToolCall = &tc
 			case p.Kind == fantasy.PartToolResult && p.ToolResult != nil:
 				ids.renameProviderResult(&p)
@@ -93,13 +85,14 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 	if !acc.Finished() {
 		return ResponseDone{Response: resp}, fantasy.ErrNoFinish
 	}
-	return s.commit(resp, len(open) == 0, invalid), nil
+	return s.commit(resp, len(open) == 0), nil
 }
 
-// commit records a finished response and decides which calls run. This is
-// #360's truncation guard: run on a tool-calls finish, or on stop when
-// every call is complete; anything else may be cut off.
-func (s *State) commit(resp *fantasy.Response, closed bool, invalid []rawInput) ResponseDone {
+// commit records a finished response and decides whether its calls run.
+// This is #360's truncation guard: run on a tool-calls finish, or on stop
+// when every call is complete; anything else may be cut off. Invalid calls
+// of a runnable response go to RunTools, which answers or repairs them.
+func (s *State) commit(resp *fantasy.Response, closed bool) ResponseDone {
 	s.Messages = append(s.Messages, resp.Message)
 	rd := ResponseDone{Response: resp}
 	var calls []fantasy.ToolCall
@@ -111,30 +104,33 @@ func (s *State) commit(resp *fantasy.Response, closed bool, invalid []rawInput) 
 	if len(calls) == 0 {
 		return rd
 	}
-	run := closed && (resp.Finish == fantasy.FinishToolCalls || resp.Finish == fantasy.FinishStop && len(invalid) == 0)
-	var rejected []fantasy.ToolResult
-	for _, c := range calls {
-		var err error
-		i := slices.IndexFunc(invalid, func(r rawInput) bool { return r.id == c.ID })
-		switch {
-		case !run:
-			err = fmt.Errorf("%w (finish reason %s)", ErrTruncated, resp.Finish)
-		case i >= 0:
-			err = errInvalidInput
-		default:
-			continue
-		}
-		if i >= 0 {
-			c.Input = invalid[i].input // events show what the model sent
-		}
-		r := toolResult(c, Result{}, err)
-		rejected = append(rejected, r)
-		rd.Rejected = append(rd.Rejected, ToolDone{Call: c, Result: r, Err: err})
-	}
 	s.Pending = calls
-	_ = s.answer(rejected) // every rejected call is in Pending
-	rd.Calls = slices.Clone(s.Pending)
+	invalid := slices.ContainsFunc(calls, func(c fantasy.ToolCall) bool { return c.Invalid })
+	if closed && (resp.Finish == fantasy.FinishToolCalls || resp.Finish == fantasy.FinishStop && !invalid) {
+		rd.Calls = slices.Clone(calls)
+		return rd
+	}
+	err := fmt.Errorf("%w (finish reason %s)", ErrTruncated, resp.Finish)
+	results := make([]fantasy.ToolResult, len(calls))
+	for i, c := range calls {
+		results[i] = toolResult(c, Result{}, err)
+		rd.Rejected = append(rd.Rejected, ToolDone{Call: c, Result: results[i], Err: err})
+	}
+	_ = s.answer(results) // every call is pending
 	return rd
+}
+
+// normalizeInput makes Input valid JSON, as adapters already do: empty
+// means {}, and unparseable text is kept as a JSON string marked Invalid,
+// so it persists and is never run as an object.
+func normalizeInput(tc *fantasy.ToolCall) {
+	switch {
+	case len(tc.Input) == 0:
+		tc.Input = jsontext.Value("{}")
+	case !tc.Input.IsValid():
+		tc.Input, _ = jsontext.AppendQuote(nil, tc.Input)
+		tc.Invalid = true
+	}
 }
 
 func (s *State) addUsage(acc *fantasy.Accumulator) *fantasy.Response {
@@ -160,11 +156,6 @@ func (a *Agent) request(msgs []fantasy.Message) *fantasy.Request {
 type openCall struct {
 	index    int
 	id, name string
-}
-
-type rawInput struct {
-	id    string
-	input jsontext.Value
 }
 
 // callIDs keeps tool call IDs unique across the whole transcript,

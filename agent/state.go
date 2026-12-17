@@ -39,10 +39,13 @@ func (s *State) Resolve(id string, r Result, err error) error {
 
 // Apply records a RunTools batch run over all of s.Pending (as Run does):
 // its results answer their calls, and its Pending becomes s.Pending,
-// carrying any input Policy rewrote. Answering the last call writes the
-// tool message.
+// carrying any input Policy rewrote, and repaired calls replace theirs in
+// the assistant message. Answering the last call writes the tool message.
 func (s *State) Apply(b Batch) error {
 	if err := s.checkPending(b.Results, b.Pending); err != nil {
+		return err
+	}
+	if err := s.recordRepairs(b.Repaired); err != nil {
 		return err
 	}
 	return s.settle(b.Results, slices.Clone(b.Pending))

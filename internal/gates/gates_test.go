@@ -137,6 +137,9 @@ func hasGoMod(dir string) bool {
 var budgets = map[string]int64{
 	"core":            300 << 10,
 	"chatcompletions": 300 << 10,
+	"messages":        900 << 10,
+	// messages + eventstream + Bedrock adapter; measured 840 KiB, +10%.
+	"bedrock": 924 << 10,
 }
 
 func TestBinarySize(t *testing.T) {

@@ -3,11 +3,13 @@ package bedrock
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,4 +328,68 @@ func BenchmarkDecoder(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*n), "ns/event")
+}
+
+// BenchmarkStream is the whole client path over a 5000-delta eventstream:
+// transport, decoder and the messages event machine.
+func BenchmarkStream(b *testing.B) {
+	const n = 5000
+	var body []byte
+	body = append(body, chunkFrame(`{"type":"message_start","message":{"model":"claude-haiku-4-5-20251001","id":"msg_bdrk_01","type":"message","role":"assistant","content":[],"usage":{"input_tokens":16,"output_tokens":5}}}`)...)
+	body = append(body, chunkFrame(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)...)
+	for range n {
+		body = append(body, chunkFrame(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello there, a few words of text"}}`)...)
+	}
+	body = append(body, chunkFrame(`{"type":"content_block_stop","index":0}`)...)
+	body = append(body, chunkFrame(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5000}}`)...)
+	body = append(body, chunkFrame(`{"type":"message_stop"}`)...)
+	c := New("us-east-1", APIKey("k"))
+	c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		io.Copy(io.Discard, r.Body)
+		r.Body.Close()
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+	})}
+	req := &fantasy.Request{Model: "us.anthropic.claude-haiku-4-5-20251001-v1:0", MaxTokens: 10, Messages: []fantasy.Message{fantasy.User("hi")}}
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	for b.Loop() {
+		deltas := 0
+		for ev, err := range c.Stream(context.Background(), req) {
+			if err != nil {
+				b.Fatal(err)
+			}
+			if ev.Kind == fantasy.EventTextDelta {
+				deltas++
+			}
+		}
+		if deltas != n {
+			b.Fatal(deltas)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*n), "ns/delta")
+}
+
+// FuzzChunk checks the fast chunk path against the general JSON path.
+func FuzzChunk(f *testing.F) {
+	f.Add([]byte(`{"bytes":"eyJ0eXBlIjoicGluZyJ9","p":"abcdefgh"}`))
+	f.Add([]byte(`{"bytes":"e30="}`))
+	f.Add([]byte(`{"bytes":"e30=","p":"a\"b"}`))
+	f.Add([]byte(`{"bytes":"\/\/\/+","p":"x"}`))
+	f.Add([]byte(`{"bytes":"e30=","p":"x","q":1}`))
+	f.Fuzz(func(t *testing.T, payload []byte) {
+		src, ok := fastChunk(payload)
+		if !ok {
+			return
+		}
+		var fast, slow Decoder
+		ferr := fast.decode64(src)
+		// Force the general path by hiding the fast-path prefix shape.
+		serr := slow.chunk(append([]byte(" "), payload...))
+		if (ferr == nil) != (serr == nil) {
+			t.Fatalf("fast err %v, slow err %v for %q", ferr, serr, payload)
+		}
+		if ferr == nil && !bytes.Equal(fast.data, slow.data) {
+			t.Fatalf("fast %q, slow %q", fast.data, slow.data)
+		}
+	})
 }

@@ -282,6 +282,26 @@ func TestAdapterHooks(t *testing.T) {
 	}
 }
 
+func TestAdapterErrorAndJSON(t *testing.T) {
+	f := &fake{status: 429, ctype: "application/json", body: `{"message":"slow down"}`}
+	c := client(f)
+	c.Adapter.Events = func(io.Reader) sse.Source { t.Fatal("Events on a JSON body"); return nil }
+	c.Adapter.Error = func(se *transport.StatusError) *fantasy.Error {
+		return &fantasy.Error{Kind: fantasy.ErrQuota, API: "host", Status: se.Status, Body: se.Body}
+	}
+	_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "m"})
+	if fe, ok := errors.AsType[*fantasy.Error](err); !ok || fe.API != "host" || fe.Kind != fantasy.ErrQuota || string(fe.Body) != f.body {
+		t.Fatalf("Adapter.Error not used: %v", err)
+	}
+	// A 2xx JSON body is a Response even when Events is set.
+	f.status = 200
+	f.body = `{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+	r, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "m"})
+	if err != nil || r.Text() != "ok" {
+		t.Fatal(r, err)
+	}
+}
+
 // lines is a Source with one JSON payload per line, standing in for
 // eventstream framing.
 type lines struct {

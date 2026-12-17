@@ -1,0 +1,74 @@
+package awsauth
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/adapters/bedrock"
+	"charm.land/fantasy/v2/transport"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestEndToEndGzip signs through bedrock.New with gzip on, then re-signs
+// the request as received, the way the service verifies it.
+func TestEndToEndGzip(t *testing.T) {
+	raw, err := os.ReadFile("../testdata/TestBedrockBasicAuth_simple_streaming_0.eventstream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	creds := aws.Credentials{AccessKeyID: "AKID", SecretAccessKey: "SECRET", SessionToken: "SESSION"}
+	a := NewSigV4(credentials.StaticCredentialsProvider{Value: creds}, "us-west-2")
+	a.now = func() time.Time { return now }
+	c := bedrock.New(a.Region, a)
+	c.Compress = &transport.Gzip{}
+	c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		wire, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Content-Encoding") != "gzip" {
+			t.Errorf("not compressed")
+		}
+		// Rebuild the request from what arrived and sign it again.
+		check, _ := http.NewRequest(r.Method, r.URL.String(), bytes.NewReader(wire))
+		for k, v := range r.Header {
+			if k != "Authorization" && k != "Traceparent" {
+				check.Header[k] = v
+			}
+		}
+		check.ContentLength = int64(len(wire))
+		sum := sha256.Sum256(wire)
+		if err := v4.NewSigner().SignHTTP(t.Context(), creds, check, hex.EncodeToString(sum[:]), "bedrock", "us-west-2", now); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := r.Header.Get("Authorization"), check.Header.Get("Authorization"); got != want || !strings.Contains(got, "content-encoding") {
+			t.Errorf("signature mismatch:\n got %s\nwant %s", got, want)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
+	})}
+	resp, err := fantasy.Generate(t.Context(), c, &fantasy.Request{
+		Model:    "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+		System:   []fantasy.Part{fantasy.TextPart(strings.Repeat("You are a helpful assistant. ", 100))},
+		Messages: []fantasy.Message{fantasy.User("Say hi in Portuguese")},
+		Headers:  map[string][]string{"Traceparent": {"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Text() == "" {
+		t.Fatal("no text")
+	}
+}

@@ -3,6 +3,7 @@ package messages
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"iter"
 	"mime"
@@ -30,9 +31,11 @@ type Adapter struct {
 	// body is encoded, and returns the path to POST to; an empty path means
 	// DefaultPath.
 	Prepare func(ctx context.Context, req *Request, header http.Header) (path string, err error)
-	// Events reads a 2xx response body; nil means SSE, or a single JSON
-	// Response when the Content-Type is application/json.
+	// Events reads a 2xx streaming body; nil means SSE. A 2xx body with
+	// Content-Type application/json is always one Response.
 	Events func(body io.Reader) sse.Source
+	// Error classifies a non-2xx response; nil means Anthropic's error body.
+	Error func(*transport.StatusError) *fantasy.Error
 }
 
 // Client is a fantasy.Model for the Messages API.
@@ -60,8 +63,6 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		s := &stream{model: req.Model, header: resp.Header, resp: resp}
 		defer resp.Body.Close()
 		switch {
-		case c.Adapter.Events != nil:
-			s.run(c.Adapter.Events(resp.Body), yield)
 		case isJSON(resp.Header):
 			var r Response
 			if err := json.UnmarshalRead(resp.Body, &r); err != nil {
@@ -69,6 +70,8 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 				return
 			}
 			s.replay(&r, yield)
+		case c.Adapter.Events != nil:
+			s.run(c.Adapter.Events(resp.Body), yield)
 		default:
 			s.run(sse.NewReader(resp.Body), yield)
 		}
@@ -109,6 +112,9 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	}
 	resp, err := c.Post(ctx, API, path, body, h, release)
 	if err != nil {
+		if se, ok := errors.AsType[*transport.StatusError](err); ok && c.Adapter.Error != nil {
+			return nil, c.Adapter.Error(se)
+		}
 		return nil, statusError(err)
 	}
 	return resp, nil

@@ -232,6 +232,9 @@ func (d *Decoder) Next() bool {
 // chunk base64-decodes the "bytes" member of {"bytes":"...","p":"..."}
 // into d.data; "p" is padding Bedrock adds against length side channels.
 func (d *Decoder) chunk(payload []byte) error {
+	if src, ok := fastChunk(payload); ok {
+		return d.decode64(src)
+	}
 	d.rd.Reset(payload)
 	d.dec.Reset(&d.rd)
 	if tok, err := d.dec.ReadToken(); err != nil {
@@ -265,15 +268,9 @@ func (d *Decoder) chunk(payload []byte) error {
 			}
 			src = d.quote
 		}
-		n := base64.StdEncoding.DecodedLen(len(src))
-		if cap(d.data) < n {
-			d.data = make([]byte, n)
-		}
-		n, err = base64.StdEncoding.Decode(d.data[:n], src)
-		if err != nil {
+		if err := d.decode64(src); err != nil {
 			return err
 		}
-		d.data = d.data[:n]
 		found = true
 	}
 	if _, err := d.dec.ReadToken(); err != nil {
@@ -284,6 +281,46 @@ func (d *Decoder) chunk(payload []byte) error {
 	}
 	return nil
 }
+
+func (d *Decoder) decode64(src []byte) error {
+	n := base64.StdEncoding.DecodedLen(len(src))
+	if cap(d.data) < n {
+		d.data = make([]byte, n)
+	}
+	n, err := base64.StdEncoding.Decode(d.data[:n], src)
+	d.data = d.data[:n]
+	return err
+}
+
+// fastChunk matches the exact shape Bedrock sends,
+// {"bytes":"<base64>","p":"<alphanumeric padding>"}, without a JSON
+// decoder; anything else takes the general path.
+func fastChunk(b []byte) ([]byte, bool) {
+	const pre, pad = `{"bytes":"`, `,"p":"`
+	if !bytes.HasPrefix(b, []byte(pre)) {
+		return nil, false
+	}
+	b = b[len(pre):]
+	i := 0
+	for i < len(b) && (alnum(b[i]) || b[i] == '+' || b[i] == '/' || b[i] == '=') {
+		i++
+	}
+	src, rest := b[:i], b[i:]
+	if string(rest) == `"}` {
+		return src, true
+	}
+	if len(rest) < 1+len(pad)+2 || rest[0] != '"' || !bytes.HasPrefix(rest[1:], []byte(pad)) || !bytes.HasSuffix(rest, []byte(`"}`)) {
+		return nil, false
+	}
+	for _, c := range rest[1+len(pad) : len(rest)-2] {
+		if !alnum(c) {
+			return nil, false
+		}
+	}
+	return src, true
+}
+
+func alnum(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' }
 
 func frameError(err error) error {
 	if err == nil || errors.Is(err, io.EOF) {

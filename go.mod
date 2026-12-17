@@ -1,6 +1,6 @@
 module charm.land/fantasy
 
-go 1.27.4
+go 1.27.0
 
 require (
 	charm.land/x/vcr v0.1.1

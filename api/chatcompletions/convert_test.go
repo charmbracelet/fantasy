@@ -1,8 +1,12 @@
 package chatcompletions
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,6 +168,8 @@ func TestWireRoundTrip(t *testing.T) {
 	}
 }
 
+var lenient = []jsontext.Options{jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)}
+
 // chunkView strips methods so json.Unmarshal decodes reflectively, giving
 // an independent reference for the hand-written decoder.
 type chunkView Chunk
@@ -191,10 +197,29 @@ func FuzzChunkDecoder(f *testing.F) {
 		if (herr == nil) != (herr2 == nil) {
 			t.Fatalf("decode not repeatable: %v vs %v", herr, herr2)
 		}
+		// Syntax: for a top-level object, the scanner accepts exactly what
+		// jsontext does (the decoder never rejects valid JSON for its types).
+		if bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{")) && !errors.Is(herr, errDepth) {
+			if valid := jsontext.Value(data).IsValid(lenient...); valid != (herr == nil) {
+				t.Fatalf("scanner err=%v, jsontext valid=%v for %q", herr, valid, data)
+			}
+		}
 		var ref chunkView
-		rerr := json.Unmarshal(data, &ref, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+		rerr := json.Unmarshal(data, &ref, lenient...)
 		if herr != nil || rerr != nil {
-			return // the hand decoder is more lenient on types; only compare successes
+			return // types differ (e.g. a string index); compare values only when both decode
+		}
+		// Unknown members keep their names, repaired like jsontext's.
+		var dx ChunkDecoder
+		dx.KeepExtra = true
+		var cx Chunk
+		if err := dx.Decode(data, &cx); err != nil {
+			t.Fatal(err)
+		}
+		for k := range ref.Extra {
+			if _, ok := cx.Extra[k]; !ok {
+				t.Fatalf("extra %q: hand has %v", k, slices.Collect(maps.Keys(cx.Extra)))
+			}
 		}
 		r := Chunk(ref)
 		if c.ID != r.ID || c.Model != r.Model || len(c.Choices) != len(r.Choices) {

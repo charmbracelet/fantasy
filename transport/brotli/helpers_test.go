@@ -124,7 +124,7 @@ func echoServer(t testing.TB, log *wireLog, outer func(r *http.Request, raw []by
 		b, _ := io.ReadAll(r.Body)
 		sum := sha256.Sum256(b)
 		w.Write(sum[:])
-	}), storeFunc(log.currentStore), Options{})
+	}), storeFunc(log.currentStore), Options{Scope: testScope})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		if outer != nil {
@@ -142,6 +142,8 @@ func echoServer(t testing.TB, log *wireLog, outer func(r *http.Request, raw []by
 	t.Cleanup(srv.Close)
 	return srv
 }
+
+func testScope(*http.Request) string { return "acct" }
 
 // storeFunc lets a test swap the server's store, simulating a restart.
 type storeFunc func() DictStore

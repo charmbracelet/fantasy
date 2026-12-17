@@ -216,7 +216,7 @@ func TestDecodeRejects(t *testing.T) {
 	store := NewMemoryStore(1<<30, 0)
 	dict := bytes.Repeat([]byte(`{"role":"tool","content":"package main"},`), 4096)
 	hash := sha256.Sum256(dict)
-	store.Put(DictKey{Hash: hash}, dict)
+	store.Put(DictKey{Scope: "acct", Hash: hash}, dict)
 	other := sha256.Sum256([]byte("other"))
 	good := append(bytes.Clone(dict), `{"role":"user"}`...)
 	// A client holding other bytes under the same hash decodes to garbage,
@@ -241,7 +241,7 @@ func TestDecodeRejects(t *testing.T) {
 	var seen []byte
 	h := DecodeRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen, _ = io.ReadAll(r.Body)
-	}), store, Options{MaxBody: 64 << 20})
+	}), store, Options{MaxBody: 64 << 20, Scope: testScope})
 	for _, tc := range []struct {
 		name   string
 		enc    string
@@ -284,7 +284,7 @@ func TestStoreOnlyOnSuccess(t *testing.T) {
 		if status != 0 {
 			w.WriteHeader(status)
 		}
-	}), store, Options{})
+	}), store, Options{Scope: testScope})
 	body := bytes.Repeat([]byte("x"), 40<<10)
 	hdr := http.Header{HeaderStore: {"?1"}}
 	if rec := rawPost(t, h, "", body, hdr); rec.Header().Get(HeaderStored) != "" {
@@ -299,14 +299,14 @@ func TestStoreOnlyOnSuccess(t *testing.T) {
 	if got := rec.Header().Get(HeaderStored); got != sfBytes(sum[:])+";ttl=60" {
 		t.Fatalf("ack %q", got)
 	}
-	if _, ok := store.Get(DictKey{Hash: sum}); !ok {
+	if _, ok := store.Get(DictKey{Scope: "acct", Hash: sum}); !ok {
 		t.Fatal("not stored")
 	}
 }
 
 func TestMemoryStore(t *testing.T) {
 	now := time.Unix(0, 0)
-	s := NewMemoryStore(100, time.Minute)
+	s := NewMemoryStore(100+2*entryOverhead, time.Minute)
 	s.now = func() time.Time { return now }
 	k := func(i byte, scope string) DictKey { return DictKey{Scope: scope, Hash: [32]byte{i}} }
 	s.Put(k(1, ""), make([]byte, 40))
@@ -319,7 +319,7 @@ func TestMemoryStore(t *testing.T) {
 	if _, ok := s.Get(k(2, "")); ok {
 		t.Fatal("LRU entry not evicted by bytes")
 	}
-	s.Put(k(4, ""), make([]byte, 200))
+	s.Put(k(4, ""), make([]byte, 200+2*entryOverhead))
 	if _, ok := s.Get(k(4, "")); ok {
 		t.Fatal("oversized entry stored")
 	}
@@ -332,8 +332,17 @@ func TestMemoryStore(t *testing.T) {
 	if _, ok := s.Get(k(1, "")); !ok {
 		t.Fatal("TTL should slide on use")
 	}
-	if n, b := s.Held(); n != 1 || b != 40 {
+	if n, b := s.Held(); n != 1 || b != 40+entryOverhead {
 		t.Fatalf("held %d entries %d bytes", n, b)
+	}
+	// Idle: nothing calls Get or Put, so only Sweep bounds retention.
+	now = now.Add(2 * time.Minute)
+	if n, _ := s.Held(); n != 1 {
+		t.Fatal("expired without a sweep")
+	}
+	s.Sweep(now)
+	if n, b := s.Held(); n != 0 || b != 0 {
+		t.Fatalf("Sweep left %d entries %d bytes", n, b)
 	}
 }
 
@@ -430,8 +439,8 @@ func FuzzDecodeRequests(f *testing.F) {
 	dict := []byte(strings.Repeat(`{"role":"tool","content":"x"}`, 100))
 	hash := sha256.Sum256(dict)
 	store := NewMemoryStore(1<<20, 0)
-	store.Put(DictKey{Hash: hash}, dict)
-	opts := Options{MaxBody: 1 << 20}
+	store.Put(DictKey{Scope: "acct", Hash: hash}, dict)
+	opts := Options{MaxBody: 1 << 20, Scope: testScope}
 	h := DecodeRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if int64(len(b)) > opts.MaxBody {

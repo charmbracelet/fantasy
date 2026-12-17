@@ -10,6 +10,10 @@ import (
 // defaultTTL is how long a server keeps a dictionary after its last use.
 const defaultTTL = 10 * time.Minute
 
+// entryOverhead is charged per stored dictionary for the map entry, list
+// element and item, so many tiny entries cannot dodge the byte bound.
+const entryOverhead = 256
+
 // DictKey names a stored dictionary: the SHA-256 of its bytes, within a
 // scope (e.g. the authenticated account) so tenants never share one.
 type DictKey struct {
@@ -25,8 +29,11 @@ type DictStore interface {
 }
 
 // MemoryStore is an in-process LRU DictStore bounded by bytes and by a
-// sliding TTL, safe for concurrent use. Privacy: it holds whole request
-// bodies (conversations) in memory for up to TTL after their last use.
+// sliding TTL, safe for concurrent use. It runs no goroutines: expired
+// entries go on Get, Put and Sweep, so a server calls Sweep periodically
+// (e.g. from a time.Ticker) for the TTL to bound retention while idle.
+// Privacy: it holds whole request bodies (conversations) in memory until
+// they expire or are evicted.
 type MemoryStore struct {
 	maxBytes int64
 	ttl      time.Duration
@@ -72,7 +79,7 @@ func (s *MemoryStore) Get(key DictKey) ([]byte, bool) {
 }
 
 func (s *MemoryStore) Put(key DictKey, dict []byte) {
-	if int64(len(dict)) > s.maxBytes {
+	if cost(dict) > s.maxBytes {
 		return
 	}
 	s.mu.Lock()
@@ -84,14 +91,14 @@ func (s *MemoryStore) Put(key DictKey, dict []byte) {
 		return
 	}
 	s.items[key] = s.lru.PushFront(&storeItem{key: key, dict: dict, expires: now.Add(s.ttl)})
-	s.bytes += int64(len(dict))
+	s.bytes += cost(dict)
 	s.expire(now)
 	for s.bytes > s.maxBytes {
 		s.drop(s.lru.Back())
 	}
 }
 
-// Held reports the dictionaries and bytes currently stored.
+// Held reports the dictionaries and bytes (with overhead) currently stored.
 func (s *MemoryStore) Held() (entries int, bytes int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -109,5 +116,15 @@ func (s *MemoryStore) expire(now time.Time) {
 func (s *MemoryStore) drop(el *list.Element) {
 	it := s.lru.Remove(el).(*storeItem)
 	delete(s.items, it.key)
-	s.bytes -= int64(len(it.dict))
+	s.bytes -= cost(it.dict)
+}
+
+// cost charges what the store actually retains: the whole backing array.
+func cost(dict []byte) int64 { return int64(cap(dict)) + entryOverhead }
+
+// Sweep drops every entry expired at now.
+func (s *MemoryStore) Sweep(now time.Time) {
+	s.mu.Lock()
+	s.expire(now)
+	s.mu.Unlock()
 }

@@ -64,7 +64,7 @@ func TestPostCompress(t *testing.T) {
 	}{
 		{"compressed", big, nil, []string{"gzip"}, 200},
 		{"small stays plain", []byte(`{"a":1}`), nil, []string{""}, 200},
-		{"400 falls back", big, http.Header{"X-Refuse": {"400"}}, []string{"gzip", ""}, 200},
+		{"400 is not replayed", big, http.Header{"X-Refuse": {"400"}}, []string{"gzip"}, 400},
 		{"415 falls back", big, http.Header{"X-Refuse": {"415"}}, []string{"gzip", ""}, 200},
 		{"429 is not a fallback", big, http.Header{"X-Refuse": {"429"}}, []string{"gzip"}, 429},
 		{"500 is not a fallback", big, http.Header{"X-Refuse": {"500"}}, []string{"gzip"}, 500},
@@ -111,7 +111,7 @@ func (o *observer) Observe(_ *http.Request, body []byte, resp *http.Response) bo
 	if len(body) == 0 {
 		panic("observer must see the plain body")
 	}
-	if BodyRejected(resp.StatusCode) {
+	if resp.StatusCode/100 != 2 {
 		o.retries.Add(1)
 	}
 	return o.retry
@@ -119,25 +119,36 @@ func (o *observer) Observe(_ *http.Request, body []byte, resp *http.Response) bo
 
 func TestPostObserver(t *testing.T) {
 	big := bytes.Repeat([]byte("abcdefgh"), 512)
-	for _, retry := range []bool{false, true} {
+	for _, tc := range []struct {
+		refuse string
+		retry  bool
+		want   string // Content-Encoding per attempt
+		status int
+	}{
+		{"400", false, "gzip", 400},
+		{"400", true, "gzip,gzip,", 200}, // e.g. dictionary miss: recompress, then plain
+		{"415", false, "gzip,", 200},
+		{"415", true, "gzip,gzip,", 200},
+		{"500", true, "gzip", 500}, // retry is honored only on 400/415
+	} {
 		var got []string
 		srv := compressServer(t, &got)
-		o := &observer{retry: retry}
+		o := &observer{retry: tc.retry}
 		c := &Client{BaseURL: srv.URL, Auth: sigAuth(), Compress: o}
-		resp, err := c.Post(t.Context(), "test", "/", big, http.Header{"X-Refuse": {"400"}}, nil)
-		if err != nil {
-			t.Fatal(err)
+		resp, err := c.Post(t.Context(), "test", "/", big, http.Header{"X-Refuse": {tc.refuse}}, nil)
+		if tc.status == 200 {
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		} else if se, ok := err.(*StatusError); !ok || se.Status != tc.status {
+			t.Fatalf("%+v: got %v", tc, err)
 		}
-		resp.Body.Close()
-		want := "gzip,"
-		if retry {
-			want = "gzip,gzip,"
+		if strings.Join(got, ",") != tc.want {
+			t.Fatalf("%+v: encodings %q", tc, got)
 		}
-		if strings.Join(got, ",") != want {
-			t.Fatalf("retry=%v: encodings %q", retry, got)
-		}
-		if int(o.calls.Load()) != strings.Count(want, "gzip") {
-			t.Fatalf("Compress called %d times", o.calls.Load())
+		if int(o.calls.Load()) != strings.Count(tc.want, "gzip") {
+			t.Fatalf("%+v: Compress called %d times", tc, o.calls.Load())
 		}
 	}
 }

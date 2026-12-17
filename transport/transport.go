@@ -66,16 +66,26 @@ type Client struct {
 // after the last attempt. This relies on the RoundTripper contract that
 // request bodies are always closed.
 //
-// A compressed body answered with 400 or 415 is sent once more
-// uncompressed: those statuses are decided before the server does any
-// work, so the resend cannot double-charge, while a 429 or 5xx might
-// follow a served request and is returned as is.
+// A compressed body answered with 415 (RFC 7694: unsupported content
+// coding, decided before any work) is sent once more uncompressed;
+// servers must answer 415, not 400, to an encoding they cannot read. A
+// generic 400 is never replayed: it may be about the request itself. The
+// only other resend is one an Observer asks for on a 400 or 415, such as
+// a dictionary miss.
 func (c *Client) Post(ctx context.Context, api, path string, body []byte, header http.Header, release func()) (*http.Response, error) {
 	// Post holds one reference until it stops attempting; every reader
 	// over body holds another until the HTTP client closes it.
 	ref := &bodyRef{release: release}
 	ref.n.Store(1)
 	defer ref.drop()
+	// pending is a body not yet handed to the HTTP client, which would
+	// otherwise close it; this also runs if Compress or Auth panics.
+	var pending io.Closer
+	defer func() {
+		if pending != nil {
+			pending.Close()
+		}
+	}()
 	hc := c.HTTP
 	if hc == nil {
 		hc = http.DefaultClient
@@ -106,12 +116,13 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 			}
 		}
 		setBody(req, sent, owner)
+		pending = req.Body
 		if c.Auth != nil {
 			if err := c.Auth.Authorize(ctx, req, sent); err != nil {
-				req.Body.Close()
 				return nil, &fantasy.Error{Kind: fantasy.ErrAuth, API: api, Cause: err}
 			}
 		}
+		pending = nil
 		resp, err = hc.Do(req)
 		if err != nil {
 			return nil, NetError(api, err)
@@ -120,7 +131,8 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 		if obs != nil {
 			retry = obs.Observe(req, body, resp)
 		}
-		if !encoded || !BodyRejected(resp.StatusCode) {
+		retry = retry && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnsupportedMediaType)
+		if !encoded || (resp.StatusCode != http.StatusUnsupportedMediaType && !retry) {
 			break
 		}
 		// Drain so the connection is reused for the resend.

@@ -100,6 +100,25 @@ func TestPostRelease(t *testing.T) {
 	}
 }
 
+func TestPostReleaseOnAuthPanic(t *testing.T) {
+	for _, compress := range []Compressor{nil, new(Gzip)} {
+		buf := bytes.Repeat([]byte("x"), 4096)
+		rc := newReleaseCounter(buf)
+		c := &Client{BaseURL: "http://127.0.0.1:1", Compress: compress, Auth: AuthFunc(func(context.Context, *http.Request, []byte) error {
+			panic("signer bug")
+		})}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("panic swallowed")
+				}
+			}()
+			c.Post(t.Context(), "test", "/", buf, nil, rc.release)
+		}()
+		rc.wait(t)
+	}
+}
+
 // lateReader answers before reading the body, then uploads it later, as
 // net/http may when a server responds early. release must wait for it.
 type lateReader struct {
@@ -143,7 +162,7 @@ func TestPostReleaseAfterLateUpload(t *testing.T) {
 		status   []int
 	}{
 		{"plain", nil, []int{200}},
-		{"after 400 fallback", new(Gzip), []int{400, 200}},
+		{"after 415 fallback", new(Gzip), []int{415, 200}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			buf := bytes.Clone(big)

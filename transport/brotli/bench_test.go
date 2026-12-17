@@ -32,7 +32,7 @@ func newStepper(t testing.TB, comp transport.Compressor) *stepper {
 	s := &stepper{t: t, comp: comp, store: NewMemoryStore(1<<30, 0)}
 	s.srv = DecodeRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
-	}), s.store, Options{})
+	}), s.store, Options{Scope: testScope})
 	return s
 }
 
@@ -179,8 +179,8 @@ func BenchmarkDecode(b *testing.B) {
 		prev, body := benchBody(b, size)
 		store := NewMemoryStore(1<<30, 0)
 		ph := sha256.Sum256(prev)
-		store.Put(DictKey{Hash: ph}, prev)
-		h := DecodeRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }), store, Options{})
+		store.Put(DictKey{Scope: "acct", Hash: ph}, prev)
+		h := DecodeRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }), store, Options{Scope: testScope})
 		var gzBuf bytes.Buffer
 		zw := gzip.NewWriter(&gzBuf)
 		zw.Write(body)

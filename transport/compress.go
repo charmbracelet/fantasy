@@ -28,16 +28,12 @@ type Compressor interface {
 // from the server, such as dictionary compressors.
 type Observer interface {
 	// Observe sees every response (status and headers only; it must not
-	// read the body) together with the plain body of that request. When a
-	// compressed body was rejected (see BodyRejected), returning true asks
-	// for one more Compress before Post falls back to the plain body.
+	// read the body) together with the plain body of that request.
+	// Returning true on a 400 or 415 to a compressed body asks for one
+	// more Compress before Post falls back to the plain body; return it
+	// only for a signal that the server rejected the encoding before doing
+	// any work (e.g. a dictionary miss), never for a generic 400.
 	Observe(req *http.Request, body []byte, resp *http.Response) (retry bool)
-}
-
-// BodyRejected reports whether status is a server's answer to a body it
-// could not read; only these trigger the uncompressed resend.
-func BodyRejected(status int) bool {
-	return status == http.StatusBadRequest || status == http.StatusUnsupportedMediaType
 }
 
 // Gzip compresses bodies of at least MinCompressSize with gzip level 6.

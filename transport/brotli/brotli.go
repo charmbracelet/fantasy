@@ -21,6 +21,15 @@
 //
 // Servers that do not speak the protocol never send the acknowledgment,
 // so a client never sends them dcb.
+//
+// Threat model: compressing attacker-influenced data next to secrets
+// leaks the secrets through sizes (CRIME/BREACH). Servers keep
+// dictionaries per authenticated scope (Options.Scope), so one account
+// can never reference another's body. A DictCompressor lends any body it
+// remembers to any later request with a shared prefix, so use one per
+// trust domain (one user or account, as in Crush), never one shared
+// across users whose conversations an attacker could partly write and
+// whose request sizes they could observe.
 package brotli
 
 import (

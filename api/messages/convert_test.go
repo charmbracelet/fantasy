@@ -234,3 +234,89 @@ func TestInvalidUTF8ToolOutput(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestProviderReplay(t *testing.T) {
+	block := jsontext.Value(`{"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","url":"u","encrypted_content":"e"}]}`)
+	part := func(producer string, cache bool) fantasy.Part {
+		p := fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "web_search_tool_result", Data: block}}
+		if cache {
+			p.Cache = &fantasy.CacheHint{}
+		}
+		return p
+	}
+	cases := []struct {
+		name, model string
+		part        fantasy.Part
+		want        string // replayed block, or "" when dropped
+	}{
+		{"same model", "claude-x", part("messages:claude-x", false), string(block)},
+		{"tagged", "claude-x", part("messages:claude-x#acct2", false), string(block)},
+		{"other model", "claude-y", part("messages:claude-x", false), ""},
+		{"other api", "claude-x", part("responses:claude-x", false), ""},
+		{"cache hint", "claude-x", part("messages:claude-x", true),
+			`{"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","url":"u","encrypted_content":"e"}],"cache_control":{"type":"ephemeral"}}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := encodeReq(t, &fantasy.Request{Model: c.model, Messages: []fantasy.Message{
+				fantasy.User("q"),
+				{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{c.part, fantasy.TextPart("a")}},
+			}})
+			content := m["messages"].([]any)[1].(map[string]any)["content"].([]any)
+			if c.want == "" {
+				if len(content) != 1 {
+					t.Fatalf("provider block not dropped: %s", mustJSON(content))
+				}
+				return
+			}
+			got, _ := json.Marshal(content[0])
+			if len(content) != 2 || !semanticEqual(t, got, []byte(c.want)) {
+				t.Fatalf("got %s\nwant %s", mustJSON(content), c.want)
+			}
+		})
+	}
+}
+
+func TestToolCacheAndServerTools(t *testing.T) {
+	m := encodeReq(t, &fantasy.Request{
+		Tools: []fantasy.ToolSpec{
+			{Name: "a", Schema: jsontext.Value(`{"type":"object"}`)},
+			{Name: "b", Schema: jsontext.Value(`{"type":"object"}`), Cache: &fantasy.CacheHint{TTL: time.Hour}},
+		},
+		Options: []fantasy.Option{&Options{Tools: []Tool{{Type: "web_search_20250305", Name: "web_search", Extra: map[string]jsontext.Value{"max_uses": jsontext.Value("3")}}}}},
+	})
+	got, _ := json.Marshal(m["tools"])
+	want := `[{"name":"a","input_schema":{"type":"object"}},{"name":"b","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"web_search_20250305","name":"web_search","max_uses":3}]`
+	if !semanticEqual(t, got, []byte(want)) {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestInvalidToolCallReplay(t *testing.T) {
+	for _, c := range []fantasy.ToolCall{
+		{ID: "1", Name: "x", Input: jsontext.Value(`"{\"q\":"`), Invalid: true},
+		{ID: "1", Name: "x", Input: jsontext.Value(`[1]`)}, // not an object
+		{ID: "1", Name: "x"},
+	} {
+		m := encodeReq(t, &fantasy.Request{Messages: []fantasy.Message{{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.ToolCallPart(c)}}}})
+		got, _ := json.Marshal(m["messages"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["input"])
+		if string(got) != `{}` {
+			t.Errorf("%s: input %s", c.Input, got)
+		}
+	}
+}
+
+func TestSetMember(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"a":1,"input":{},"b":2}`, `{"a":1,"input":{"q":1},"b":2}`},
+		{`{"a":1}`, `{"a":1,"input":{"q":1}}`},
+	} {
+		got, err := setMember(jsontext.Value(c.in), "input", jsontext.Value(`{"q":1}`))
+		if err != nil || string(got) != c.want {
+			t.Errorf("%s: %s %v", c.in, got, err)
+		}
+	}
+	if _, err := setMember(jsontext.Value(`[1]`), "x", jsontext.Value(`1`)); err == nil {
+		t.Error("array accepted")
+	}
+}

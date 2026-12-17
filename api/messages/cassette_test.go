@@ -84,11 +84,11 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 	var blocks []wireBlock
 	if !in.IsStream() {
 		var r struct {
-			ID         string      `json:"id"`
-			Model      string      `json:"model"`
+			ID         string           `json:"id"`
+			Model      string           `json:"model"`
 			Content    []jsontext.Value `json:"content"`
-			StopReason string      `json:"stop_reason"`
-			Usage      wireUsage   `json:"usage"`
+			StopReason string           `json:"stop_reason"`
+			Usage      wireUsage        `json:"usage"`
 		}
 		if err := json.Unmarshal(in.ResponseBody(), &r); err != nil {
 			t.Fatal(err)

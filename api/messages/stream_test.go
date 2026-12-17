@@ -378,3 +378,20 @@ func TestStreamEventDecode(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 }
+
+func TestInvalidToolInput(t *testing.T) {
+	// max_tokens cut the arguments short: Input keeps them as a JSON string.
+	f := &fake{body: sseBody(evStart,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{}}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"p\":"}}`,
+		`{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":42}}`,
+		evStop)}
+	r, err := fantasy.Generate(t.Context(), client(f), &fantasy.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := r.Message.Parts[0].ToolCall
+	if !c.Invalid || string(c.Input) != `"{\"p\":"` || !c.Input.IsValid() {
+		t.Fatalf("%+v %s", c, c.Input)
+	}
+}

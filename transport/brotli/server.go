@@ -32,8 +32,17 @@ type Options struct {
 	MaxBody int64
 	// MaxRatio caps decoded bytes per wire byte once RatioFloor bytes are
 	// decoded; 0 means 100 (conversation JSON runs 3:1 to 10:1, bombs
-	// thousands). For dcb the dictionary's length is allowed on top.
+	// thousands). For dcb, DictRatio times the dictionary's length is
+	// allowed on top.
 	MaxRatio int64
+	// DictRatio is how many dictionary lengths a dcb body may decode to
+	// beyond MaxRatio's allowance; 0 means 4. Content copied from the
+	// dictionary costs almost no wire bytes: an agent re-reading files it
+	// has already seen sends a body of up to twice the dictionary for a
+	// few hundred bytes, which is the dictionary working, not a bomb. The
+	// dictionary is the caller's own earlier body, so the amplification it
+	// buys is bounded by what they already sent, and MaxBody caps it all.
+	DictRatio int64
 	// RatioFloor is decoded bytes before MaxRatio applies; 0 means 64 KiB.
 	RatioFloor int64
 	// Scope names the trust domain (the authenticated account) a request's
@@ -59,6 +68,9 @@ func DecodeRequests(next http.Handler, store DictStore, opts Options) http.Handl
 	}
 	if opts.MaxBody <= 0 {
 		opts.MaxBody = 64 << 20
+	}
+	if opts.DictRatio <= 0 {
+		opts.DictRatio = 4
 	}
 	if opts.MaxRatio <= 0 {
 		opts.MaxRatio = 100
@@ -210,7 +222,7 @@ func (d *decoder) decode(r *http.Request, enc, scope string, dicts bool) ([]byte
 		if err != nil {
 			return nil, ErrNotDecodable
 		}
-		rd, dictLen = br, int64(len(dict))
+		rd, dictLen = br, int64(len(dict))*d.opts.DictRatio
 	}
 	// Grow only with decoded output: Content-Length and dictionary size
 	// are the client's claims, not evidence.

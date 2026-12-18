@@ -180,13 +180,7 @@ func BenchmarkDecode(b *testing.B) {
 		store := NewMemoryStore(1<<30, 0)
 		ph := sha256.Sum256(prev)
 		store.Put(DictKey{Scope: "acct", Hash: ph}, prev)
-		// The corpus walks this repository, whose cassettes are repetitive
-		// streaming JSON: depending on which file lands in the last step, a
-		// dcb step can expand past the default 100:1 bomb guard (on top of
-		// the dictionary) and get a 413. The guard has its own tests in
-		// dict_test.go; here it would only make the benchmark depend on
-		// repository churn, so it is lifted.
-		h := DecodeRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }), store, Options{Scope: testScope, MaxRatio: 1 << 20})
+		h := DecodeRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }), store, Options{Scope: testScope})
 		var gzBuf bytes.Buffer
 		zw := gzip.NewWriter(&gzBuf)
 		zw.Write(body)

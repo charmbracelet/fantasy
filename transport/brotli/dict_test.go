@@ -261,6 +261,7 @@ func TestDecodeRejects(t *testing.T) {
 		{"gzip bomb", "gzip", gz(zeros), nil, 413, false},
 		{"br bomb", "br", br(zeros), nil, 413, false},
 		{"dcb bomb", "dcb", dcbBody(t, dict, bytes.Repeat(dict, 12), hash), nil, 413, false},
+		{"dcb within DictRatio", "dcb", dcbBody(t, dict, bytes.Repeat(dict, 4), hash), nil, 200, false},
 		{"gzip garbage", "gzip", []byte("not gzip at all"), nil, 400, false},
 		{"zstd passes through", "zstd", []byte("opaque"), nil, 200, false},
 	} {

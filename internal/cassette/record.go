@@ -52,14 +52,14 @@ func (r *Recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	var in Interaction
 	in.Request.Method = req.Method
 	in.Request.URL = req.URL.String()
-	in.Request.Headers = scrub(req.Header)
+	in.Request.Headers = Scrub(req.Header)
 	if utf8.Valid(body) {
 		in.Request.Body = string(body)
 	} else {
 		in.Request.Body64 = body
 	}
 	in.Response.Code = resp.StatusCode
-	in.Response.Headers = scrub(resp.Header)
+	in.Response.Headers = Scrub(resp.Header)
 	if utf8.Valid(rb) {
 		in.Response.Body = string(rb)
 	} else {
@@ -85,7 +85,8 @@ func (r *Recorder) Save(path string) error {
 	return os.WriteFile(path, b, 0o644)
 }
 
-func scrub(h http.Header) map[string][]string {
+// Scrub returns h without credential headers, as recordings store it.
+func Scrub(h http.Header) map[string][]string {
 	out := make(map[string][]string, len(h))
 	for k, v := range h {
 		if secret(k) {

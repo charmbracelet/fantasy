@@ -253,33 +253,40 @@ func TestReplayForeignCallsGetSkipSignature(t *testing.T) {
 		return fantasy.Message{Role: fantasy.RoleTool, Parts: []fantasy.Part{fantasy.ToolResultPart(fantasy.ToolResult{CallID: id, Name: "f"})}}
 	}
 	foreign := fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: []byte("anthropic"), Producer: "messages:claude"}}
-	req := fantasy.Request{Model: "gemini-3", Messages: []fantasy.Message{
+	msgs := []fantasy.Message{
 		fantasy.User("old turn"),
 		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{call("o1")}}, result("o1"),
 		fantasy.User("new turn"),
 		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{foreign, call("a"), call("b")}}, result("a"),
 		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{call("c")}}, result("c"),
-	}}
-	w, err := NewRequest(&req)
-	if err != nil {
-		t.Fatal(err)
 	}
-	var sigs []string
-	for _, c := range w.Contents {
-		for _, p := range c.Parts {
-			if p.FunctionCall != nil {
-				pj, _ := p.json()
-				var w struct {
-					Sig string `json:"thoughtSignature"`
+	signed := "o1= a=" + SkipSignature + " b= c=" + SkipSignature
+	for model, want := range map[string]string{
+		"gemini-3":                 signed,
+		"gemini-flash-lite-latest": signed, // -latest aliases are Gemini 3
+		"gemini-2.5-flash":         "o1= a= b= c=",
+		"gemma-3-27b-it":           "o1= a= b= c=",
+	} {
+		w, err := NewRequest(&fantasy.Request{Model: model, Messages: msgs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sigs []string
+		for _, c := range w.Contents {
+			for _, p := range c.Parts {
+				if p.FunctionCall != nil {
+					pj, _ := p.json()
+					var w struct {
+						Sig string `json:"thoughtSignature"`
+					}
+					json.Unmarshal(pj, &w)
+					sigs = append(sigs, p.FunctionCall.ID+"="+w.Sig)
 				}
-				json.Unmarshal(pj, &w)
-				sigs = append(sigs, p.FunctionCall.ID+"="+w.Sig)
 			}
 		}
-	}
-	want := "o1= a=" + SkipSignature + " b= c=" + SkipSignature
-	if got := strings.Join(sigs, " "); got != want {
-		t.Fatalf("got %s\nwant %s", got, want)
+		if got := strings.Join(sigs, " "); got != want {
+			t.Errorf("%s: got %s\nwant %s", model, got, want)
+		}
 	}
 }
 
@@ -324,6 +331,9 @@ func TestStreamErrors(t *testing.T) {
 			fe := err.(*fantasy.Error)
 			if fe.Message == "" {
 				t.Errorf("no message: %+v", fe)
+			}
+			if tc.name == "mid-stream" && (fe.Status != 0 || fe.Code != "INTERNAL") {
+				t.Errorf("in-stream status %d code %q", fe.Status, fe.Code)
 			}
 			if tc.name == "rate" && fe.RetryAfter.Seconds() != 37 {
 				t.Errorf("retry after %v", fe.RetryAfter)
@@ -372,7 +382,7 @@ func TestRequestShape(t *testing.T) {
 	}
 	want := `{"contents":[{"role":"user","parts":[{"text":"<a>&"},{"inlineData":{"mimeType":"image/png","data":"AQI="}},{"fileData":{"mimeType":"application/pdf","fileUri":"gs://b/f.pdf"}}]}],` +
 		`"systemInstruction":{"parts":[{"text":"sys"}]},` +
-		`"tools":[{"functionDeclarations":[{"name":"t","description":"d","parametersJsonSchema":{"type":"object","properties":{"n":{"anyOf":[{"$ref":"#/$defs/N"},{"type":"null"}]}},"required":[],"$defs":{"N":{"type":"object"}}}}]},{"googleSearch":{}}],` +
+		`"tools":[{"functionDeclarations":[{"name":"t","description":"d","parametersJsonSchema":{"type":"object","properties":{"n":{"anyOf":[{"$ref":"#/$defs/N"},{"type":"null"}]}},"required":["n"],"$defs":{"N":{"type":"object"}}}}]},{"googleSearch":{}}],` +
 		`"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["t"]}},` +
 		`"generationConfig":{"maxOutputTokens":100,"temperature":0.5,"topK":3,"stopSequences":["x"],"responseMimeType":"application/json","responseJsonSchema":{"type":"object"},"thinkingConfig":{"includeThoughts":true,"thinkingBudget":2048}},` +
 		`"cachedContent":"cachedContents/c","safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_NONE"}]}`
@@ -403,6 +413,26 @@ func TestThinkingConfig(t *testing.T) {
 		{"gemini-3-flash", &fantasy.ReasoningConfig{Effort: fantasy.EffortLow}, &Options{HideThoughts: true}, `{"thinkingLevel":"LOW"}`},
 		{"gemini-3-flash", nil, &Options{ThinkingLevel: "MEDIUM"}, `{"thinkingLevel":"MEDIUM"}`},
 		{"gemini-3-flash", nil, &Options{ThinkingBudget: budget(5)}, `{"thinkingBudget":5}`},
+		// The capability table: budgets clamp to the family's range,
+		// levels move to the nearest supported one.
+		{"gemini-2.5-flash", &fantasy.ReasoningConfig{Effort: fantasy.EffortMax}, nil, `{"includeThoughts":true,"thinkingBudget":24576}`},
+		{"gemini-2.5-flash", &fantasy.ReasoningConfig{Budget: 100000}, nil, `{"includeThoughts":true,"thinkingBudget":24576}`},
+		{"gemini-2.5-pro", &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}, nil, `{"thinkingBudget":128}`},
+		{"gemini-2.5-pro", &fantasy.ReasoningConfig{Effort: fantasy.EffortMax}, nil, `{"includeThoughts":true,"thinkingBudget":32768}`},
+		{"gemini-2.5-pro", &fantasy.ReasoningConfig{Budget: 50}, nil, `{"includeThoughts":true,"thinkingBudget":128}`},
+		{"gemini-2.5-flash-lite", &fantasy.ReasoningConfig{Effort: fantasy.EffortMinimal}, nil, `{"includeThoughts":true,"thinkingBudget":512}`},
+		{"gemini-2.5-flash-lite", &fantasy.ReasoningConfig{Budget: 100}, nil, `{"includeThoughts":true,"thinkingBudget":512}`},
+		{"gemini-2.5-flash-lite", &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}, nil, `{"thinkingBudget":0}`},
+		{"gemini-3.1-pro-preview", &fantasy.ReasoningConfig{Effort: fantasy.EffortMinimal}, nil, `{"includeThoughts":true,"thinkingLevel":"LOW"}`},
+		{"gemini-3.1-pro-preview", &fantasy.ReasoningConfig{Effort: fantasy.EffortMedium}, nil, `{"includeThoughts":true,"thinkingLevel":"HIGH"}`},
+		{"gemini-3.1-pro-preview", &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}, nil, `{"thinkingLevel":"LOW"}`},
+		{"gemini-3.5-flash-lite", &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}, nil, `{"thinkingLevel":"MINIMAL"}`},
+		{"gemini-3.5-flash", &fantasy.ReasoningConfig{Effort: fantasy.EffortMedium}, nil, `{"includeThoughts":true,"thinkingLevel":"MEDIUM"}`},
+		{"gemini-3-flash", &fantasy.ReasoningConfig{Budget: 50000}, nil, `{"includeThoughts":true,"thinkingBudget":50000}`},
+		{"gemini-flash-lite-latest", &fantasy.ReasoningConfig{Effort: fantasy.EffortLow}, nil, `{"includeThoughts":true,"thinkingLevel":"LOW"}`},
+		{"gemma-3-27b-it", &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}, nil, ``},
+		{"gemini-2.0-flash", &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}, nil, ``},
+		{"gemini-2.0-flash", &fantasy.ReasoningConfig{Budget: 999}, nil, `{"includeThoughts":true,"thinkingBudget":999}`},
 	} {
 		req := fantasy.Request{Model: tc.model, Reasoning: tc.rc}
 		if tc.opts != nil {
@@ -429,13 +459,31 @@ func TestThinkingConfig(t *testing.T) {
 }
 
 func TestSanitize(t *testing.T) {
-	for in, want := range map[string]string{
-		`{"type":"object"}`: `{"type":"object"}`,
-		`{"properties":{"a":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]},"b":{"type":"null"}},"required":["a","b"],"$defs":{"A":{"properties":{"x":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]}},"required":["x"]}}}`: `{"properties":{"a":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]},"b":{"type":"null"}},"required":["b"],"$defs":{"A":{"properties":{"x":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]}},"required":[]}}}`,
-		`{"$ref":"#/x","type":"null"`: `{"$ref":"#/x","type":"null"`, // invalid goes out as given
+	const self = `{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]}`
+	const str = `{"anyOf":[{"type":"string"},{"type":"null"}]}`
+	for _, tc := range []struct{ name, in, want string }{
+		{"no refs", `{"type":"object"}`, `{"type":"object"}`},
+		{
+			// Only A.x loops; the root's a points into the cycle without
+			// closing it, and the nullable strings are not references.
+			"self loop",
+			`{"properties":{"a":` + self + `,"s":` + str + `},"required":["a","s"],"$defs":{"A":{"properties":{"x":` + self + `,"s":` + str + `},"required":["x","s"]}}}`,
+			`{"properties":{"a":` + self + `,"s":` + str + `},"required":["a","s"],"$defs":{"A":{"properties":{"x":` + self + `,"s":` + str + `},"required":["s"]}}}`,
+		},
+		{
+			"mutual",
+			`{"$defs":{"A":{"properties":{"b":{"anyOf":[{"$ref":"#/$defs/B"},{"type":"null"}]}},"required":["b"]},"B":{"properties":{"a":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/A"}]},"c":{"anyOf":[{"$ref":"#/$defs/C"},{"type":"null"}]}},"required":["a","c"]},"C":{"type":"object"}}}`,
+			`{"$defs":{"A":{"properties":{"b":{"anyOf":[{"$ref":"#/$defs/B"},{"type":"null"}]}},"required":[]},"B":{"properties":{"a":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/A"}]},"c":{"anyOf":[{"$ref":"#/$defs/C"},{"type":"null"}]}},"required":["c"]},"C":{"type":"object"}}}`,
+		},
+		{
+			"root",
+			`{"properties":{"up":{"anyOf":[{"$ref":"#"},{"type":"null"}]},"s":` + str + `},"required":["up","s"]}`,
+			`{"properties":{"up":{"anyOf":[{"$ref":"#"},{"type":"null"}]},"s":` + str + `},"required":["s"]}`,
+		},
+		{"invalid", `{"$ref":"#/x","type":"null"`, `{"$ref":"#/x","type":"null"`}, // goes out as given
 	} {
-		if got := string(sanitize(jsontext.Value(in))); got != want {
-			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		if got := string(sanitize(jsontext.Value(tc.in))); got != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.name, got, tc.want)
 		}
 	}
 }
@@ -577,5 +625,46 @@ func TestMadeUpCallIDs(t *testing.T) {
 		if strings.Join(ids, ",") != "call_1,call_2,given" {
 			t.Fatalf("ids %v", ids)
 		}
+	}
+}
+
+// TestRoundTripSignatureEdges streams unusual signature placements and
+// checks the replayed model turn equals what was received.
+func TestRoundTripSignatureEdges(t *testing.T) {
+	sig := b64(sigA)
+	for name, parts := range map[string]string{
+		"signed empty text before code":      `[{"text":"","thoughtSignature":"` + sig + `"},{"executableCode":{"language":"PYTHON","code":"1"}}]`,
+		"signature on a later parallel call": `[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"b","name":"f","args":{}},"thoughtSignature":"` + sig + `"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &server{body: sseBody(`{"candidates":[{"content":{"role":"model","parts":` + parts + `},"finishReason":"STOP"}]}`)}
+			r, err := generate(t, client(t, s), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The model turn is current (no user message after it).
+			w, err := NewRequest(&fantasy.Request{Model: "gemini-3-flash", Messages: []fantasy.Message{fantasy.User("q"), r.Message}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var e enc
+			e.List(len(w.Contents[1].Parts), func(i int) { e.part(&w.Contents[1].Parts[i]) })
+			var got, want any
+			json.Unmarshal(e.B, &got)
+			json.Unmarshal([]byte(parts), &want)
+			if canon(t, got) != canon(t, want) {
+				t.Fatalf("\n got %s\nwant %s", e.B, parts)
+			}
+		})
+	}
+	// A pending signature before a provider part is not lost.
+	w, _ := NewRequest(&fantasy.Request{Model: "gemini-3-flash", Messages: []fantasy.Message{{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+		{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sigA, Producer: "generatecontent:gemini-3-flash"}},
+		{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: "generatecontent:gemini-3-flash", Type: "executableCode", Data: jsontext.Value(`{"executableCode":{"code":"1"}}`)}},
+	}}}})
+	body, release, _ := Encode(w)
+	defer release()
+	if want := `{"contents":[{"role":"model","parts":[{"text":"","thoughtSignature":"` + sig + `"},{"executableCode":{"code":"1"}}]}]}`; string(body) != want {
+		t.Errorf("\n got %s\nwant %s", body, want)
 	}
 }

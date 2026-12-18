@@ -3,7 +3,7 @@ package generatecontent
 import (
 	"encoding/json/jsontext"
 	"maps"
-	"strings"
+	"slices"
 
 	"charm.land/fantasy/v2"
 )
@@ -27,49 +27,6 @@ type Options struct {
 
 func (*Options) API() string { return API }
 
-// legacyThinking reports whether model takes a token budget rather than a
-// thinking level (Gemini 2.5 and earlier, Gemma).
-func legacyThinking(model string) bool {
-	m := model[strings.LastIndexByte(model, '/')+1:]
-	return strings.HasPrefix(m, "gemini-1") || strings.HasPrefix(m, "gemini-2") || strings.HasPrefix(m, "gemma")
-}
-
-// effortBudget maps an Effort to a Gemini 2.5 thinking budget; -1 asks for
-// dynamic thinking.
-func effortBudget(e fantasy.Effort) int {
-	switch e {
-	case fantasy.EffortNone:
-		return 0
-	case fantasy.EffortMinimal:
-		return 512
-	case fantasy.EffortLow:
-		return 2048
-	case fantasy.EffortMedium:
-		return 8192
-	case fantasy.EffortHigh:
-		return 16384
-	case fantasy.EffortMax:
-		return 32768
-	}
-	return -1
-}
-
-// effortLevel maps an Effort to a Gemini 3 thinking level; Gemini 3
-// cannot turn thinking off, so None is MINIMAL.
-func effortLevel(e fantasy.Effort) string {
-	switch e {
-	case fantasy.EffortNone, fantasy.EffortMinimal:
-		return "MINIMAL"
-	case fantasy.EffortLow:
-		return "LOW"
-	case fantasy.EffortMedium:
-		return "MEDIUM"
-	case fantasy.EffortHigh, fantasy.EffortMax:
-		return "HIGH"
-	}
-	return "" // the model default
-}
-
 // NewRequest converts r to a wire request.
 func NewRequest(r *fantasy.Request) (*Request, error) {
 	opts, _ := fantasy.OptionFor[*Options](r)
@@ -89,7 +46,7 @@ func NewRequest(r *fantasy.Request) (*Request, error) {
 			w.SystemInstruction.Parts = append(w.SystemInstruction.Parts, Part{Text: p.Text})
 		}
 	}
-	c := converter{signs: !legacyThinking(r.Model)}
+	c := converter{signs: generation(r.Model) >= 3}
 	if err := c.messages(w, r.Messages); err != nil {
 		return nil, err
 	}
@@ -146,38 +103,6 @@ func toolConfig(w *Request, c fantasy.ToolChoice) error {
 		return invalid("toolConfig", "unknown tool choice mode")
 	}
 	w.ToolConfig = &ToolConfig{FunctionCallingConfig: &f}
-	return nil
-}
-
-// thinking sets thinkingConfig. Without Request.Reasoning the model's
-// default applies; with it, thought summaries are requested and the
-// budget or level comes from Budget, Effort or the options.
-func thinking(g *GenerationConfig, r *fantasy.Request, opts *Options) error {
-	if opts.ThinkingLevel != "" && opts.ThinkingBudget != nil {
-		return invalid("thinkingConfig", "thinking level and budget are mutually exclusive")
-	}
-	rc := r.Reasoning
-	if rc == nil && opts.ThinkingLevel == "" && opts.ThinkingBudget == nil {
-		return nil
-	}
-	t := &ThinkingConfig{ThinkingLevel: opts.ThinkingLevel, ThinkingBudget: opts.ThinkingBudget}
-	legacy := legacyThinking(r.Model)
-	switch {
-	case t.ThinkingLevel != "" || t.ThinkingBudget != nil:
-	case !legacy && rc.Effort != fantasy.EffortDefault:
-		t.ThinkingLevel = effortLevel(rc.Effort) // the recommended control from Gemini 3 on
-	case rc.Budget > 0:
-		b := rc.Budget
-		t.ThinkingBudget = &b
-	case legacy:
-		b := effortBudget(rc.Effort)
-		t.ThinkingBudget = &b
-	default:
-		t.ThinkingLevel = effortLevel(rc.Effort)
-	}
-	off := t.ThinkingBudget != nil && *t.ThinkingBudget == 0 || rc != nil && rc.Effort == fantasy.EffortNone
-	t.IncludeThoughts = rc != nil && !off && !opts.HideThoughts
-	g.ThinkingConfig = t
 	return nil
 }
 
@@ -238,12 +163,16 @@ func currentTurn(msgs []fantasy.Message) int {
 
 // model converts an assistant message. A signature-only reasoning part
 // is put back on the part after it, or on an empty text part when nothing
-// follows; thoughts return as thought parts. The first function call of a
-// current-turn step without a Gemini signature gets SkipSignature, since
-// Gemini 3 rejects the step otherwise.
+// follows; thoughts return as thought parts. When a current-turn step
+// holds no Gemini signature at all, its first function call gets
+// SkipSignature, since Gemini 3 rejects the step otherwise.
 func (c *converter) model(out []Part, in []fantasy.Part, current bool) ([]Part, error) {
 	var sig []byte
-	signed := false // the step's first function call is handled
+	// signed means the step's calls need no placeholder: the first call is
+	// handled, or the model signed one of them itself.
+	signed := slices.ContainsFunc(in, func(p fantasy.Part) bool {
+		return p.Kind == fantasy.PartReasoning && p.Reasoning != nil && len(p.Reasoning.Signature) > 0 && p.Reasoning.From(API, "")
+	})
 	attach := func(p Part) {
 		if sig != nil {
 			p.ThoughtSignature, sig = sig, nil
@@ -301,7 +230,10 @@ func (c *converter) model(out []Part, in []fantasy.Part, current bool) ([]Part, 
 			if pv == nil || !pv.From(API, "") || pv.Data.Kind() != '{' || !pv.Data.IsValid() {
 				continue
 			}
-			attach(Part{Raw: pv.Data})
+			if sig != nil {
+				attach(Part{}) // Raw is written verbatim, so the signature gets its own part
+			}
+			out = append(out, Part{Raw: pv.Data})
 		case fantasy.PartToolResult:
 			return nil, invalid("contents", "assistant messages cannot hold tool results")
 		default:

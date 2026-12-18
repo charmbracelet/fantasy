@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"io"
+	"strings"
 
 	"charm.land/fantasy/v2/internal/jsonw"
 )
@@ -13,9 +14,10 @@ import (
 // rejects a $ref cycle through required properties ("ref loops are only
 // supported if they include optional or nullable property values"), even
 // when the property also allows null, which is how package schema
-// writes a required self-pointer. sanitize makes such properties
-// optional: a nil pointer is omitted instead of sent as null, and the Go
-// decoder treats both the same.
+// writes a required self-pointer. sanitize makes exactly those properties
+// optional (nullable references whose target leads back to the schema
+// holding them): a nil pointer is omitted instead of sent as null, and the
+// Go decoder treats both the same.
 func sanitize(s jsontext.Value) jsontext.Value {
 	if !bytes.Contains(s, []byte(`"$ref"`)) || !bytes.Contains(s, []byte(`"null"`)) {
 		return s // the common case costs two scans
@@ -102,26 +104,118 @@ func (n *node) get(key string) *node {
 	return nil
 }
 
-// nullable reports whether n is an anyOf with a {"type":"null"} branch.
-func (n *node) nullable() bool {
-	any := n.get("anyOf")
-	if n.kind != '{' || any == nil || any.kind != '[' {
-		return false
+// nullRef returns the $ref targets of n when n is an anyOf with a
+// {"type":"null"} branch: a nullable reference, as package schema writes
+// a pointer back into its own cycle.
+func (n *node) nullRef() []string {
+	branches := n.get("anyOf")
+	if n.kind != '{' || branches == nil || branches.kind != '[' {
+		return nil
 	}
-	for _, b := range any.elems {
-		if t := b.get("type"); b.kind == '{' && t != nil && string(t.raw) == `"null"` {
+	null := false
+	var refs []string
+	for _, b := range branches.elems {
+		if b.kind != '{' {
+			continue
+		}
+		if t := b.get("type"); t != nil && string(t.raw) == `"null"` {
+			null = true
+		}
+		if r := b.get("$ref"); r != nil {
+			refs = append(refs, refTarget(r))
+		}
+	}
+	if !null {
+		return nil
+	}
+	return refs
+}
+
+// refTarget names the schema a $ref points into: "#" for the root, the
+// definition's name for "#/$defs/Name/...", or "" for anything else.
+func refTarget(r *node) string {
+	if r.kind != '"' {
+		return ""
+	}
+	b, _ := jsontext.AppendUnquote(nil, r.raw)
+	ref := string(b)
+	if ref == "#" {
+		return "#"
+	}
+	for _, p := range [...]string{"#/$defs/", "#/definitions/"} {
+		if rest, ok := strings.CutPrefix(ref, p); ok {
+			name, _, _ := strings.Cut(rest, "/")
+			name = strings.ReplaceAll(strings.ReplaceAll(name, "~1", "/"), "~0", "~")
+			if name != "" && name != "#" {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// refGraph maps each schema that can be referenced (the root "#" and the
+// root's definitions) to the schemas its subtree references.
+type refGraph map[string][]string
+
+func (g refGraph) collect(n *node, owner string, root bool) {
+	for i, c := range n.elems {
+		if root && n.kind == '{' && (n.keys[i] == "$defs" || n.keys[i] == "definitions") && c.kind == '{' {
+			for j, def := range c.elems {
+				g.collect(def, c.keys[j], false)
+			}
+			continue
+		}
+		if n.kind == '{' && n.keys[i] == "$ref" {
+			if t := refTarget(c); t != "" {
+				g[owner] = append(g[owner], t)
+			}
+		}
+		g.collect(c, owner, false)
+	}
+}
+
+// loops reports whether a reference to target can lead back to owner: the
+// ref is part of a cycle.
+func (g refGraph) loops(target, owner string) bool {
+	seen := map[string]bool{}
+	stack := []string{target}
+	for len(stack) > 0 {
+		t := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if t == owner {
 			return true
 		}
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		stack = append(stack, g[t]...)
 	}
 	return false
 }
 
-// relax drops required names whose property is nullable, everywhere in
-// n, and reports whether anything changed.
+// relax drops required names whose property is a nullable reference in a
+// cycle, everywhere in the schema, and reports whether anything changed.
+// Other nullable properties stay required.
 func (n *node) relax() bool {
+	g := refGraph{}
+	g.collect(n, "#", true)
+	return n.relaxIn(g, "#", true)
+}
+
+func (n *node) relaxIn(g refGraph, owner string, root bool) bool {
 	changed := false
-	for _, c := range n.elems {
-		if c.relax() {
+	for i, c := range n.elems {
+		if root && n.kind == '{' && (n.keys[i] == "$defs" || n.keys[i] == "definitions") && c.kind == '{' {
+			for j, def := range c.elems {
+				if def.relaxIn(g, c.keys[j], false) {
+					changed = true
+				}
+			}
+			continue
+		}
+		if c.relaxIn(g, owner, false) {
 			changed = true
 		}
 	}
@@ -134,19 +228,26 @@ func (n *node) relax() bool {
 	}
 	kept := req.elems[:0]
 	for _, r := range req.elems {
-		var name string
 		if r.kind == '"' {
 			b, _ := jsontext.AppendUnquote(nil, r.raw)
-			name = string(b)
-		}
-		if p := props.get(name); p != nil && p.nullable() {
-			changed = true
-			continue
+			if p := props.get(string(b)); p != nil && g.cyclic(p.nullRef(), owner) {
+				changed = true
+				continue
+			}
 		}
 		kept = append(kept, r)
 	}
 	req.elems = kept
 	return changed
+}
+
+func (g refGraph) cyclic(targets []string, owner string) bool {
+	for _, t := range targets {
+		if t != "" && g.loops(t, owner) {
+			return true
+		}
+	}
+	return false
 }
 
 func (n *node) write(e *jsonw.Enc) {

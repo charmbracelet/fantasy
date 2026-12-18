@@ -25,9 +25,11 @@ func statusError(err error) error {
 	return fe
 }
 
-// statusFromBody is an error object received inside a 2xx stream.
+// statusFromBody is an error object received inside a 2xx stream. Its
+// code may be a gRPC code (3, 16), not an HTTP status, so Status stays 0 and the
+// canonical name goes in Code.
 func statusFromBody(st *Status, h http.Header) *fantasy.Error {
-	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Status: st.Code, Code: st.Status, Message: st.Message, Header: h}
+	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Code: st.Status, Message: st.Message, Header: h}
 	if fe.Message == "" {
 		fe.Message = "stream error"
 	}

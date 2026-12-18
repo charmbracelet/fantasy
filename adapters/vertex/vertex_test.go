@@ -1,0 +1,241 @@
+package vertex_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/adapters/vertex"
+	"charm.land/fantasy/v2/api/generatecontent"
+	"charm.land/fantasy/v2/api/messages"
+)
+
+// fake answers every request with one response and keeps the last request.
+type fake struct {
+	status int
+	ctype  string
+	body   string
+	req    *http.Request
+	sent   []byte
+	n      int
+}
+
+func (f *fake) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.n++
+	f.req = r
+	f.sent, _ = io.ReadAll(r.Body)
+	r.Body.Close()
+	ct := f.ctype
+	if ct == "" {
+		ct = "text/event-stream"
+	}
+	return &http.Response{StatusCode: f.status, Header: http.Header{"Content-Type": {ct}},
+		Body: io.NopCloser(strings.NewReader(f.body)), Request: r}, nil
+}
+
+const geminiOK = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],\"modelVersion\":\"g\"}\r\n\r\n"
+
+const claudeOK = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"c\",\"usage\":{\"input_tokens\":1}}}\n\n" +
+	"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+	"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n" +
+	"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+	"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n" +
+	"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+func TestBaseURL(t *testing.T) {
+	for loc, want := range map[string]string{
+		"us-east5":     "https://us-east5-aiplatform.googleapis.com",
+		"europe-west4": "https://europe-west4-aiplatform.googleapis.com",
+		"global":       "https://aiplatform.googleapis.com",
+		"":             "https://aiplatform.googleapis.com",
+		"us":           "https://aiplatform.us.rep.googleapis.com",
+		"eu":           "https://aiplatform.eu.rep.googleapis.com",
+	} {
+		if got := vertex.BaseURL(loc); got != want {
+			t.Errorf("BaseURL(%q) = %s, want %s", loc, got, want)
+		}
+	}
+}
+
+// history has a tool call and its result, both with ids.
+func history() []fantasy.Message {
+	return []fantasy.Message{
+		fantasy.User("weather?"),
+		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{ID: "call_1", Name: "weather", Input: jsontext.Value(`{"city":"Paris"}`)})}},
+		{Role: fantasy.RoleTool, Parts: []fantasy.Part{fantasy.ToolResultPart(fantasy.ToolResult{CallID: "call_1", Name: "weather", Parts: []fantasy.Part{fantasy.TextPart("40 C")}})}},
+	}
+}
+
+func TestGeminiRequest(t *testing.T) {
+	for _, tc := range []struct{ location, model, url string }{
+		{"us-east5", "gemini-2.5-flash", "https://us-east5-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-east5/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse"},
+		{"global", "gemini-2.5-pro", "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"},
+		{"us", "publishers/google/models/gemini-3-pro", "https://aiplatform.us.rep.googleapis.com/v1beta1/projects/p/locations/us/publishers/google/models/gemini-3-pro:streamGenerateContent?alt=sse"},
+		{"us-central1", "projects/q/locations/us-central1/endpoints/123", "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/q/locations/us-central1/endpoints/123:streamGenerateContent?alt=sse"},
+	} {
+		f := &fake{status: 200, body: geminiOK}
+		c := vertex.NewGemini("p", tc.location, static("tok"))
+		c.HTTP = &http.Client{Transport: f}
+		req := fantasy.Request{Model: tc.model, Messages: history(), Extra: map[string]jsontext.Value{"labels": jsontext.Value(`{"team":"x"}`)}}
+		r, err := fantasy.Generate(t.Context(), c, &req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Text() != "ok" {
+			t.Errorf("text %q", r.Text())
+		}
+		if f.req.URL.String() != tc.url {
+			t.Errorf("url %s\nwant %s", f.req.URL, tc.url)
+		}
+		if h := f.req.Header; h.Get("Authorization") != "Bearer tok" || h.Get("X-Goog-Api-Key") != "" {
+			t.Errorf("headers %v", h)
+		}
+		var body struct {
+			Contents []struct {
+				Parts []map[string]jsontext.Value `json:"parts"`
+			} `json:"contents"`
+			Labels map[string]string `json:"labels"`
+		}
+		if err := json.Unmarshal(f.sent, &body); err != nil {
+			t.Fatalf("%v: %s", err, f.sent)
+		}
+		if len(body.Contents) != 3 || body.Labels["team"] != "x" ||
+			string(body.Contents[1].Parts[0]["functionCall"]) != `{"name":"weather","args":{"city":"Paris"}}` ||
+			string(body.Contents[2].Parts[0]["functionResponse"]) != `{"name":"weather","response":{"output":"40 C"}}` {
+			t.Errorf("body %s", f.sent)
+		}
+	}
+}
+
+func TestAnthropicRequest(t *testing.T) {
+	f := &fake{status: 200, body: claudeOK}
+	c := vertex.NewAnthropic("p", "us-east5", static("tok"))
+	c.HTTP = &http.Client{Transport: f}
+	extra := map[string]jsontext.Value{"metadata": jsontext.Value(`{"user_id":"u"}`)}
+	req := fantasy.Request{Model: "claude-sonnet-4-5@20250929", MaxTokens: 10, Messages: history(), Extra: extra,
+		Options: []fantasy.Option{&messages.Options{Betas: []string{"context-1m-2025-08-07"}}}}
+	r, err := fantasy.Generate(t.Context(), c, &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Text() != "ok" {
+		t.Errorf("text %q", r.Text())
+	}
+	const url = "https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-5@20250929:streamRawPredict"
+	if f.req.URL.String() != url {
+		t.Errorf("url %s", f.req.URL)
+	}
+	h := f.req.Header
+	if h.Get("Authorization") != "Bearer tok" || h.Get("X-Api-Key") != "" || h.Get("Anthropic-Beta") != "context-1m-2025-08-07" {
+		t.Errorf("headers %v", h)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(f.sent, &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["model"]; ok || body["anthropic_version"] != vertex.AnthropicVersion || body["stream"] != true || body["metadata"] == nil {
+		t.Errorf("body %s", f.sent)
+	}
+	if len(extra) != 1 {
+		t.Errorf("caller's Extra changed: %v", extra)
+	}
+
+	// A caller's anthropic_version wins.
+	req.Extra = map[string]jsontext.Value{"anthropic_version": jsontext.Value(`"vertex-2099-01-01"`)}
+	if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(f.sent, []byte(`"anthropic_version":"vertex-2099-01-01"`)) || bytes.Count(f.sent, []byte("anthropic_version")) != 1 {
+		t.Errorf("body %s", f.sent)
+	}
+}
+
+func TestPrepareErrors(t *testing.T) {
+	boom := errors.New("no credentials")
+	for _, tc := range []struct {
+		name, project, model string
+		auth                 vertex.TokenFunc
+		kind                 fantasy.ErrorKind
+		param                string
+	}{
+		{"no model", "p", "", nil, fantasy.ErrInvalidRequest, "model"},
+		{"query in model", "p", "gemini?alt=json", nil, fantasy.ErrInvalidRequest, "model"},
+		{"dot dot", "p", "../../x", nil, fantasy.ErrInvalidRequest, "model"},
+		{"no project", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"token error", "p", "gemini-2.5-flash", func(context.Context) (string, error) { return "", boom }, fantasy.ErrAuth, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{status: 200, body: geminiOK}
+			g := vertex.NewGemini(tc.project, "us-east5", vertex.TokenAuth(tc.auth))
+			g.HTTP = &http.Client{Transport: f}
+			a := vertex.NewAnthropic(tc.project, "us-east5", vertex.TokenAuth(tc.auth))
+			a.HTTP = &http.Client{Transport: f}
+			for _, m := range []fantasy.Model{g, a} {
+				_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: tc.model, MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}})
+				fe, ok := errors.AsType[*fantasy.Error](err)
+				if !ok || fe.Kind != tc.kind || fe.Param != tc.param {
+					t.Errorf("%T: %#v", m, err)
+				}
+				if tc.kind == fantasy.ErrAuth && !errors.Is(err, boom) {
+					t.Errorf("cause lost: %v", err)
+				}
+			}
+			if f.n != 0 {
+				t.Errorf("sent %d requests", f.n)
+			}
+		})
+	}
+}
+
+// TestErrors checks Vertex error bodies go through the APIs' own
+// classifiers: google.rpc.Status for both, Anthropic's for Claude.
+func TestErrors(t *testing.T) {
+	const quota = `{"error":{"code":429,"message":"Quota exceeded for aiplatform.googleapis.com/generate_content_requests_per_minute_per_project_per_base_model.","status":"RESOURCE_EXHAUSTED"}}`
+	const denied = `{"error":{"code":403,"message":"Permission 'aiplatform.endpoints.predict' denied on resource.","status":"PERMISSION_DENIED"}}`
+	const missing = `{"error":{"code":404,"message":"Publisher Model ` + "`x`" + ` was not found.","status":"NOT_FOUND"}}`
+	const overloaded = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+	const long = `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}`
+	for _, tc := range []struct {
+		name   string
+		claude bool
+		status int
+		body   string
+		api    string
+		kind   fantasy.ErrorKind
+	}{
+		{"gemini quota", false, 429, quota, generatecontent.API, fantasy.ErrRateLimit},
+		{"gemini denied", false, 403, denied, generatecontent.API, fantasy.ErrAuth},
+		{"gemini not found", false, 404, missing, generatecontent.API, fantasy.ErrNotFound},
+		{"claude quota", true, 429, quota, messages.API, fantasy.ErrRateLimit},
+		{"claude denied", true, 403, denied, messages.API, fantasy.ErrAuth},
+		{"claude not found", true, 404, missing, messages.API, fantasy.ErrNotFound},
+		{"claude overloaded", true, 529, overloaded, messages.API, fantasy.ErrOverloaded},
+		{"claude too long", true, 400, long, messages.API, fantasy.ErrContextOverflow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{status: tc.status, ctype: "application/json", body: tc.body}
+			var m fantasy.Model
+			if tc.claude {
+				c := vertex.NewAnthropic("p", "us-east5", static("tok"))
+				c.HTTP = &http.Client{Transport: f}
+				m = c
+			} else {
+				c := vertex.NewGemini("p", "us-east5", static("tok"))
+				c.HTTP = &http.Client{Transport: f}
+				m = c
+			}
+			_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: "x", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}})
+			fe, ok := errors.AsType[*fantasy.Error](err)
+			if !ok || fe.Kind != tc.kind || fe.API != tc.api || fe.Status != tc.status || fe.Message == "" {
+				t.Errorf("%#v", err)
+			}
+		})
+	}
+}

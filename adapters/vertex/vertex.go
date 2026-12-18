@@ -1,0 +1,173 @@
+// Package vertex runs models on Google Vertex AI over two wire APIs:
+//
+//   - NewGemini: generateContent, for Gemini ("gemini-2.5-flash").
+//   - NewAnthropic: Anthropic Messages over rawPredict, for Claude
+//     ("claude-sonnet-4-5@20250929").
+//
+// Both take any transport.Authorizer. Vertex wants an OAuth 2.0 access
+// token; this package has no Google dependencies, so TokenAuth adapts any
+// token source, and the separate googleauth module wraps Application
+// Default Credentials:
+//
+//	auth, err := googleauth.Default(context.Background())
+//	model := vertex.NewGemini(cmp.Or(project, auth.ProjectID), "global", auth)
+//
+// or, with any golang.org/x/oauth2 TokenSource:
+//
+//	auth := vertex.TokenAuth(func(context.Context) (string, error) {
+//		t, err := ts.Token()
+//		if err != nil {
+//			return "", err
+//		}
+//		return t.AccessToken, nil
+//	})
+package vertex
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"maps"
+	"net/http"
+	"strings"
+
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/generatecontent"
+	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/transport"
+)
+
+const (
+	// API names this package in errors it raises itself.
+	API = "vertex"
+	// Scope is the OAuth scope Vertex AI tokens need.
+	Scope = "https://www.googleapis.com/auth/cloud-platform"
+	// GeminiVersion is the generateContent API version, as the genai SDK
+	// uses on Vertex; v1 lags it on fields like responseJsonSchema.
+	GeminiVersion = "v1beta1"
+	// AnthropicVersion goes in the body as anthropic_version.
+	AnthropicVersion = "vertex-2023-10-16"
+)
+
+// TokenFunc returns a current OAuth 2.0 access token. It is called once
+// per request, so it should cache (oauth2.ReuseTokenSource does).
+type TokenFunc func(ctx context.Context) (string, error)
+
+// TokenAuth authorizes with "Authorization: Bearer <token>".
+func TokenAuth(token TokenFunc) transport.Authorizer {
+	return transport.AuthFunc(func(ctx context.Context, req *http.Request, _ []byte) error {
+		t, err := token(ctx)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+t)
+		return nil
+	})
+}
+
+// BaseURL is the Vertex AI host for location: global and the us/eu
+// multi-regions have their own hosts, the rest are regional.
+func BaseURL(location string) string {
+	switch location {
+	case "", "global":
+		return "https://aiplatform.googleapis.com"
+	case "us", "eu":
+		return "https://aiplatform." + location + ".rep.googleapis.com"
+	}
+	return "https://" + location + "-aiplatform.googleapis.com"
+}
+
+// NewGemini returns a generateContent client for project and location.
+func NewGemini(project, location string, auth transport.Authorizer) *generatecontent.Client {
+	return &generatecontent.Client{
+		Client:  transport.Client{BaseURL: BaseURL(location), Auth: auth},
+		Adapter: GeminiAdapter(project, location),
+	}
+}
+
+// NewAnthropic returns a Messages client for project and location.
+func NewAnthropic(project, location string, auth transport.Authorizer) *messages.Client {
+	return &messages.Client{
+		Client:  transport.Client{BaseURL: BaseURL(location), Auth: auth},
+		Adapter: AnthropicAdapter(project, location),
+	}
+}
+
+// GeminiAdapter returns the Vertex hooks for generateContent, for clients
+// built by hand (a private endpoint, a custom http.Client). Errors share
+// the Gemini API's google.rpc.Status body, so the default classifier
+// applies.
+func GeminiAdapter(project, location string) generatecontent.Adapter {
+	return generatecontent.Adapter{Prepare: func(_ context.Context, w *generatecontent.Request, _ http.Header) (string, error) {
+		name, err := resource(project, location, "google", w.Model)
+		if err != nil {
+			return "", err
+		}
+		// Vertex answers 400 to function call and response ids (v1 strips
+		// them too); calls pair with responses by order and name.
+		for i := range w.Contents {
+			for j := range w.Contents[i].Parts {
+				p := &w.Contents[i].Parts[j]
+				if p.FunctionCall != nil {
+					p.FunctionCall.ID = ""
+				}
+				if p.FunctionResponse != nil {
+					p.FunctionResponse.ID = ""
+				}
+			}
+		}
+		return "/" + GeminiVersion + "/" + name + ":streamGenerateContent?alt=sse", nil
+	}}
+}
+
+// AnthropicAdapter returns the Vertex hooks for Messages. Like Anthropic's
+// Vertex SDK middleware, it moves the model into the path and adds
+// anthropic_version to the body; anthropic-beta stays a header, which
+// Vertex reads.
+func AnthropicAdapter(project, location string) messages.Adapter {
+	return messages.Adapter{Prepare: func(_ context.Context, w *messages.Request, _ http.Header) (string, error) {
+		name, err := resource(project, location, "anthropic", w.Model)
+		if err != nil {
+			return "", err
+		}
+		method := ":rawPredict"
+		if w.Stream {
+			method = ":streamRawPredict"
+		}
+		w.Model = ""
+		if _, ok := w.Extra["anthropic_version"]; !ok {
+			w.Extra = maps.Clone(w.Extra) // the caller's map comes from fantasy.Request.Extra
+			if w.Extra == nil {
+				w.Extra = make(map[string]jsontext.Value, 1)
+			}
+			w.Extra["anthropic_version"] = jsontext.Value(`"` + AnthropicVersion + `"`)
+		}
+		return "/v1/" + name + method, nil
+	}}
+}
+
+// resource is the model's resource name, resolved as the genai SDK does:
+// "projects/..." as given, "publishers/..." under the project, and a bare
+// id under publisher.
+func resource(project, location, publisher, model string) (string, error) {
+	switch {
+	case model == "":
+		return "", invalid("model", "a model is required")
+	case strings.ContainsAny(model, "?#%") || strings.Contains(model, ".."):
+		return "", invalid("model", "invalid model "+model)
+	case strings.HasPrefix(model, "projects/"):
+		return model, nil
+	case project == "":
+		return "", invalid("project", "a Google Cloud project is required")
+	}
+	if location == "" {
+		location = "global"
+	}
+	if !strings.HasPrefix(model, "publishers/") {
+		model = "publishers/" + publisher + "/models/" + model
+	}
+	return "projects/" + project + "/locations/" + location + "/" + model, nil
+}
+
+func invalid(param, msg string) error {
+	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
+}

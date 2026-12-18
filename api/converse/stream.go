@@ -76,6 +76,12 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 	if !s.start(yield) {
 		return false
 	}
+	if s.stopped && e.Type != EventMetadata {
+		// Only usage may follow messageStop; anything else would reopen a
+		// finished message.
+		s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "event " + e.Type + " after messageStop"}
+		return false
+	}
 	if s.held > 0 && e.Type != EventMessageStop && !s.release(false, yield) {
 		return false
 	}

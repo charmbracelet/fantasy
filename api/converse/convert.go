@@ -224,20 +224,19 @@ func toolConfig(w *Request, r *fantasy.Request, c *converter) error {
 	switch {
 	case !c.toolBlocks && (len(r.Tools) == 0 || none):
 		return nil
-	case len(r.Tools) == 0:
-		if len(c.toolNames) == 0 {
-			return nil // results without names; nothing to declare
-		}
-		tc := &ToolConfig{}
+	case len(r.Tools) == 0 && len(c.toolNames) == 0:
+		return nil // results without names; nothing to declare
+	}
+	tc := &ToolConfig{}
+	if len(r.Tools) == 0 {
+		// Converse rejects tool blocks without a toolConfig, so declare the
+		// tools the history names.
 		for _, n := range c.toolNames {
 			tc.Tools = append(tc.Tools, Tool{ToolSpec: &ToolSpec{Name: n, InputSchema: ToolInputSchema{JSON: jsontext.Value(defaultToolSchema)}}})
 		}
-		w.ToolConfig = tc
-		return nil
 	}
 	// With ToolNone the request's own tools are kept rather than stubs, so
 	// a cachePoint over them still matches the cached prefix.
-	tc := &ToolConfig{}
 	for i := range r.Tools {
 		t := &r.Tools[i]
 		tc.Tools = append(tc.Tools, Tool{ToolSpec: &ToolSpec{Name: t.Name, Description: t.Description, InputSchema: ToolInputSchema{JSON: t.Schema}}})

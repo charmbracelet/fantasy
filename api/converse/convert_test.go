@@ -145,7 +145,7 @@ func TestConvertHistoryToolStubs(t *testing.T) {
 		want   string // the toolConfig member, or "" for none
 	}{
 		{"no tools", history, nil, fantasy.ToolAuto, stubs},
-		{"no tools, required choice dropped", history, nil, fantasy.ToolRequired, stubs},
+		{"no tools, required choice kept", history, nil, fantasy.ToolRequired, strings.TrimSuffix(stubs, "}") + `,"toolChoice":{"any":{}}}`},
 		{"none without tools", history, nil, fantasy.ToolNone, stubs},
 		{"none keeps the request's tools", history, []fantasy.ToolSpec{{Name: "read", Description: "Read."}}, fantasy.ToolNone, full},
 		{"results only", history[2:], nil, fantasy.ToolAuto, stubs},

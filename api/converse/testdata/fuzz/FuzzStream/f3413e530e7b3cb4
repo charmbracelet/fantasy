@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("messageStop\x00{}\x00contentBlockDelta\x00{\"delta\":{\"text\":\"0\"}}")

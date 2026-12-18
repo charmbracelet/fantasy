@@ -21,6 +21,8 @@ var ErrIdleTimeout = errors.New("fantasy: stream idle timeout")
 // When a budget runs out it cancels the call's context and returns an
 // Error with Kind ErrTransient (a stalled connection usually is) and
 // Cause ErrIdleTimeout, so WithRetry retries it if no output was yielded.
+// Put it inside WithRetry so each attempt gets its own timer; Wrap swaps
+// the two when they are listed the other way.
 //
 // It relies on the model honoring ctx, as the api clients do.
 // EventKeepalive counts as activity, so a model that reports the API's

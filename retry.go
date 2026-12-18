@@ -2,7 +2,6 @@ package fantasy
 
 import (
 	"context"
-	"errors"
 	"iter"
 	"math/rand/v2"
 	"time"
@@ -68,7 +67,8 @@ type Retry struct {
 // already reached the caller, so redoing the step is the app's call.
 //
 // Put WithIdleTimeout inside WithRetry, so each attempt gets its own
-// timer and an idle attempt can be retried.
+// timer and an idle attempt can be retried. Wrap does this even when the
+// two are listed in the other order.
 func WithRetry(p RetryPolicy) Middleware {
 	if p.Attempts <= 0 {
 		p.Attempts = 4
@@ -193,7 +193,7 @@ func (m *retryModel) decide(ctx context.Context, r Retry) (*Request, time.Durati
 	if r.Attempt >= m.p.Attempts || ctx.Err() != nil {
 		return nil, 0
 	}
-	if e, ok := errors.AsType[*Error](r.Err); ok {
+	if e, ok := kindError(r.Err); ok {
 		r.Delay = max(e.RetryAfter, 0)
 		if e.Retryable() {
 			if r.Delay == 0 {

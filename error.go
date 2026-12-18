@@ -106,9 +106,12 @@ func (e *Error) Retryable() bool {
 	return false
 }
 
-// KindOf returns the kind of err, or ErrUnknown.
+// KindOf returns the kind of err, or ErrUnknown. When a middleware wraps
+// an API error in another *Error whose Kind is ErrUnknown, the kind of the
+// first *Error in the chain that has one is reported, so the wrapper does
+// not hide a rate limit or a canceled call.
 func KindOf(err error) ErrorKind {
-	if e, ok := errors.AsType[*Error](err); ok {
+	if e, ok := kindError(err); ok {
 		return e.Kind
 	}
 	if k, ok := errors.AsType[ErrorKind](err); ok {
@@ -118,4 +121,22 @@ func KindOf(err error) ErrorKind {
 		return ErrCanceled
 	}
 	return ErrUnknown
+}
+
+// kindError returns the first *Error in err's chain whose Kind is not
+// ErrUnknown. When every *Error is unknown it returns the outermost one,
+// and it reports false when there is none at all.
+func kindError(err error) (*Error, bool) {
+	e, ok := errors.AsType[*Error](err)
+	if !ok {
+		return nil, false
+	}
+	for e.Kind == ErrUnknown && e.Cause != nil {
+		c, ok := errors.AsType[*Error](e.Cause)
+		if !ok {
+			break
+		}
+		e = c
+	}
+	return e, true
 }

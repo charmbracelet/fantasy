@@ -22,6 +22,9 @@ import (
 //   - EventKeepalive may come anywhere before the end and carries nothing.
 //   - A tool call cut off by the token limit ends Invalid, its partial
 //     input kept as a JSON string.
+//   - The stream must stop as soon as yield returns false. A model that
+//     keeps yielding after that breaks range-over-func and the caller's
+//     break: the caller has stopped reading, and may be gone.
 //
 // Model never grows: new capabilities arrive as optional interfaces,
 // found by a type assertion on the model or on what its Unwrap() Model
@@ -44,9 +47,23 @@ func (f ModelFunc) Stream(ctx context.Context, req *Request) iter.Seq2[Event, er
 type Middleware func(Model) Model
 
 // Wrap applies mw to m; the first middleware is the outermost.
+//
+// When that would leave an idle-timeout wrapper directly outside a retry
+// wrapper (WithIdleTimeout listed before WithRetry, say), Wrap swaps the
+// two, so retry wraps idle: otherwise an idle attempt could never be
+// retried, since WithRetry would see the timeout as the attempt's own
+// result after the timer had already ended it. Middleware between the two
+// hides the pair from this correction, so list WithRetry first.
 func Wrap(m Model, mw ...Middleware) Model {
 	for _, w := range slices.Backward(mw) {
 		m = w(m)
+		// WithIdleTimeout applied outside a retry wrapper that is already
+		// in place: put the retry outside, where it can retry the timeout.
+		if im, ok := m.(*idleModel); ok {
+			if rm, ok := im.next.(*retryModel); ok {
+				m = &retryModel{next: &idleModel{next: rm.next, first: im.first, between: im.between}, p: rm.p}
+			}
+		}
 	}
 	return m
 }

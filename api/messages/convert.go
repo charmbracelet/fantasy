@@ -93,7 +93,7 @@ func cacheControl(h *fantasy.CacheHint) *CacheControl {
 // options returns the request's own *Options, else defaults, else zero
 // Options.
 func options(r *fantasy.Request, defaults *Options) *Options {
-	if o, ok := fantasy.OptionFor[*Options](r); ok && o != nil {
+	if o, ok := fantasy.OptionFor[*Options](r); ok {
 		return o
 	}
 	if defaults != nil {

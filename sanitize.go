@@ -20,7 +20,9 @@ package fantasy
 // and chatcompletions bind it to the exact model.
 //
 // msgs is never modified. The result shares memory with it, and is msgs
-// itself when nothing needed to change.
+// itself when nothing needed to change: treat the result as read-only as
+// well, since editing it in place can edit msgs. Clone the owning Request,
+// or copy the parts, before editing.
 func Sanitize(msgs []Message, api, model string) []Message {
 	var out []Message
 	for i, m := range msgs {

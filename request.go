@@ -2,30 +2,44 @@ package fantasy
 
 import (
 	"encoding/json/jsontext"
-	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 )
 
 // Request is one call to a model. It is plain data; middleware may copy
 // and edit it.
 type Request struct {
-	Model      string
-	System     []Part
-	Messages   []Message
-	Tools      []ToolSpec
+	// Model names the model to call. Every api package sends it as the API
+	// requires; a custom Model may ignore it.
+	Model string
+	// System holds instructions sent apart from Messages.
+	System   []Part
+	Messages []Message
+	Tools    []ToolSpec
+	// ToolChoice says whether the model may use Tools.
 	ToolChoice ToolChoice
-	MaxTokens  int
+	// MaxTokens caps the reply's tokens; 0 means the API's default. The
+	// Messages API has none and requires the field, so it sends 4096 when
+	// this is 0, or the reasoning budget plus 4096 when reasoning asks
+	// for a budget of 4096 or more. A negative value is invalid.
+	MaxTokens int
 
 	Temperature *float64
 	TopP        *float64
 	TopK        *int
-	Stop        []string
+	// Stop holds sequences that end the reply. No empty string is valid.
+	Stop []string
 
 	Reasoning *ReasoningConfig
-	Output    *OutputSchema
+	// Output, when set, asks for a JSON reply matching Schema; Schema is
+	// required.
+	Output *OutputSchema
 
 	// Options holds typed, API-specific settings, e.g. *messages.Options.
+	// A request holds at most one option per Go type: use SetOption to add
+	// or replace one, and OptionFor to read it. An Option value, often a
+	// pointer, is shared by clones: treat it as read-only or replace it.
 	Options []Option
 	// Header is sent with the HTTP request.
 	Header http.Header
@@ -39,27 +53,50 @@ type Request struct {
 }
 
 // Clone returns a copy of r that middleware can edit without touching
-// r: the slices, maps and pointed-to settings r holds are copied one
-// level deep. What they point to is shared: the Parts of each Message,
-// tool schemas and Extra maps, Extra values and Options. Replace those
-// rather than editing them in place.
+// r. Everything r holds is copied, however deep: the slices and the values
+// they point to (Parts, tool schemas, Extra values, Header), so editing a
+// Part, a schema byte or an Extra value of the copy leaves r alone.
+//
+// Two things are shared and must be treated as read-only, or replaced
+// rather than edited in place: each Option value (which may be a pointer)
+// and EncodeCache (safe for concurrent use; it never changes the bytes
+// sent). Clone of nil is nil.
 func (r *Request) Clone() *Request {
 	if r == nil {
 		return nil
 	}
 	c := *r
-	c.System = slices.Clone(r.System)
-	c.Messages = slices.Clone(r.Messages)
-	c.Tools = slices.Clone(r.Tools)
+	c.System = cloneParts(r.System)
+	if r.Messages != nil {
+		c.Messages = make([]Message, len(r.Messages))
+		for i := range r.Messages {
+			c.Messages[i] = r.Messages[i]
+			c.Messages[i].Parts = cloneParts(r.Messages[i].Parts)
+		}
+	}
+	if r.Tools != nil {
+		c.Tools = make([]ToolSpec, len(r.Tools))
+		for i := range r.Tools {
+			c.Tools[i] = r.Tools[i]
+			t := &c.Tools[i]
+			t.Schema = slices.Clone(t.Schema)
+			t.Extra = cloneValues(t.Extra)
+			t.Cache = clonePtr(t.Cache)
+		}
+	}
 	c.Stop = slices.Clone(r.Stop)
 	c.Options = slices.Clone(r.Options)
 	c.Header = r.Header.Clone()
-	c.Extra = maps.Clone(r.Extra)
+	c.Extra = cloneValues(r.Extra)
 	c.Temperature = clonePtr(r.Temperature)
 	c.TopP = clonePtr(r.TopP)
 	c.TopK = clonePtr(r.TopK)
 	c.Reasoning = clonePtr(r.Reasoning)
-	c.Output = clonePtr(r.Output)
+	if r.Output != nil {
+		o := *r.Output
+		o.Schema = slices.Clone(o.Schema)
+		c.Output = &o
+	}
 	return &c
 }
 
@@ -69,6 +106,86 @@ func clonePtr[T any](p *T) *T {
 	}
 	v := *p
 	return &v
+}
+
+// cloneValues copies a map of JSON values, their bytes included.
+func cloneValues(m map[string]jsontext.Value) map[string]jsontext.Value {
+	if m == nil {
+		return nil
+	}
+	c := make(map[string]jsontext.Value, len(m))
+	for k, v := range m {
+		c[k] = slices.Clone(v)
+	}
+	return c
+}
+
+// cloneParts copies parts and everything they point to, however nested.
+func cloneParts(parts []Part) []Part {
+	if parts == nil {
+		return nil
+	}
+	c := make([]Part, len(parts))
+	for i, p := range parts {
+		c[i] = clonePart(p)
+	}
+	return c
+}
+
+func clonePart(p Part) Part {
+	if p.Reasoning != nil {
+		r := *p.Reasoning
+		r.Signature = slices.Clone(r.Signature)
+		r.Encrypted = slices.Clone(r.Encrypted)
+		p.Reasoning = &r
+	}
+	if p.File != nil {
+		f := *p.File
+		f.Data = slices.Clone(f.Data)
+		p.File = &f
+	}
+	if p.ToolCall != nil {
+		c := *p.ToolCall
+		c.Input = slices.Clone(c.Input)
+		p.ToolCall = &c
+	}
+	if p.ToolResult != nil {
+		r := *p.ToolResult
+		r.Parts = cloneParts(r.Parts)
+		p.ToolResult = &r
+	}
+	if p.Provider != nil {
+		v := *p.Provider
+		v.Data = slices.Clone(v.Data)
+		p.Provider = &v
+	}
+	p.Cache = clonePtr(p.Cache)
+	return p
+}
+
+// Validate reports request fields no API can use: a negative MaxTokens,
+// an Output without a Schema, or a Stop sequence that is the empty string.
+// It returns the first problem it finds, as an ErrInvalidRequest Error.
+//
+// It does not require a Model, Messages or Tools: middleware may fill them
+// in after the check, and a custom Model may ignore them. Call it on a
+// request just before it reaches an API client, when none of that applies.
+func (r *Request) Validate() error {
+	if r == nil {
+		return nil
+	}
+	if r.MaxTokens < 0 {
+		return &Error{Kind: ErrInvalidRequest, Param: "max_tokens", Message: "MaxTokens is negative"}
+	}
+	if r.Output != nil && len(r.Output.Schema) == 0 {
+		return &Error{Kind: ErrInvalidRequest, Param: "output.schema", Message: "Output has no Schema"}
+	}
+	for _, s := range r.Stop {
+		if s == "" {
+			return &Error{Kind: ErrInvalidRequest, Param: "stop", Message: "Stop holds an empty string"}
+		}
+	}
+	return nil
 }
 
 // ToolSpec describes a tool to the model. Schema is a complete JSON
@@ -144,13 +261,53 @@ type Option interface {
 	API() string
 }
 
-// OptionFor returns the first option of type T in r.
+// SetOption adds o to r.Options, replacing any option of the same Go type:
+// a request holds at most one option per type, and a second one appended
+// by hand would silently never be read. A nil Option is ignored; a typed
+// nil pointer replaces the option but is skipped by OptionFor.
+func (r *Request) SetOption(o Option) {
+	if o == nil {
+		return
+	}
+	t := reflect.TypeOf(o)
+	first := -1
+	for i, e := range r.Options {
+		if reflect.TypeOf(e) == t {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		r.Options = append(r.Options, o)
+		return
+	}
+	r.Options[first] = o
+	// Drop later duplicates an append may have left behind.
+	out := r.Options[:first+1]
+	for _, e := range r.Options[first+1:] {
+		if reflect.TypeOf(e) != t {
+			out = append(out, e)
+		}
+	}
+	r.Options = out
+}
+
+// OptionFor returns the first option of type T in r that is not a typed
+// nil pointer, and whether there is one. A request holds at most one
+// option per type; SetOption keeps that so.
 func OptionFor[T Option](r *Request) (T, bool) {
 	for _, o := range r.Options {
-		if t, ok := o.(T); ok {
+		if t, ok := o.(T); ok && !isNil(o) {
 			return t, true
 		}
 	}
 	var zero T
 	return zero, false
+}
+
+// isNil reports whether o is a typed nil pointer, which an option stored
+// as a nil *Options would be.
+func isNil(o Option) bool {
+	v := reflect.ValueOf(o)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }

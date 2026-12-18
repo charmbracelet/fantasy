@@ -276,7 +276,7 @@ func TestResponseDone(t *testing.T) {
 		kinds := func(evs []Event) (out []string) {
 			for _, ev := range evs {
 				switch ev.(type) {
-				case ResponseDone, ToolCall, ToolDone, StepDone:
+				case ResponseDone, ToolStart, ToolDone, StepDone:
 					out = append(out, fmt.Sprintf("%T", ev)[len("agent."):])
 				}
 			}
@@ -286,21 +286,21 @@ func TestResponseDone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprint(kinds(evs)); got != "[ResponseDone ToolCall ToolCall ToolDone StepDone]" {
+		if got := fmt.Sprint(kinds(evs)); got != "[ResponseDone ToolStart ToolStart ToolDone StepDone]" {
 			t.Errorf("first run %s", got)
 		}
 		if err := s.Resolve("2", Text("yes"), nil); err != nil {
 			t.Fatal(err)
 		}
 		evs, _ = runAll(t, a, t.Context(), s)
-		if got := fmt.Sprint(kinds(evs)); got != "[ResponseDone ToolCall ToolDone StepDone]" {
+		if got := fmt.Sprint(kinds(evs)); got != "[ResponseDone ToolStart ToolDone StepDone]" {
 			t.Errorf("truncated run %s", got)
 		}
 		// Pending-only resume: no model call, no ResponseDone.
 		s.Messages = append(s.Messages, fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.ToolCallPart(call("9", "ask", `{}`))}})
 		s.Pending = []fantasy.ToolCall{call("9", "ask", `{}`)}
 		evs, _ = runAll(t, a, t.Context(), s)
-		if got := fmt.Sprint(kinds(evs)); got != "[ToolCall StepDone]" {
+		if got := fmt.Sprint(kinds(evs)); got != "[ToolStart StepDone]" {
 			t.Errorf("resume %s", got)
 		}
 	})
@@ -421,7 +421,7 @@ func TestStepCommitBoundary(t *testing.T) {
 		evs = append(evs[:1:1], append([]fantasy.Event{{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{OutputTokens: 3}}}, evs[1:]...)...)
 		a := &Agent{Model: script(turn{raw: evs})}
 		s := &State{Messages: []fantasy.Message{fantasy.User("hi")}}
-		_, err := a.Step(t.Context(), s, func(Event) bool { return false })
+		_, err := a.Step(t.Context(), s, func(ev Event) bool { _, delta := ev.(TextDelta); return !delta })
 		if !errors.Is(err, ErrStopped) || len(s.Messages) != 1 || s.Usage.OutputTokens != 3 {
 			t.Errorf("err %v state %+v", err, s)
 		}
@@ -431,7 +431,9 @@ func TestStepCommitBoundary(t *testing.T) {
 		s := &State{}
 		yields := 0
 		rd, err := a.Step(t.Context(), s, func(ev Event) bool {
-			if _, ok := ev.(ToolInputDelta); !ok {
+			switch ev.(type) {
+			case ResponseStart, ToolInputStart, ToolInputDelta:
+			default:
 				yields++
 			}
 			return true
@@ -514,9 +516,12 @@ func TestBreakUnblocksManyProducers(t *testing.T) {
 	a := &Agent{Model: script(turn{calls: calls}), Tools: []Tool{chatty}, MaxParallel: 100,
 		Confirm: func(context.Context, fantasy.ToolCall, any) error { return nil }}
 	s := &State{}
-	n := 0
-	for range a.Run(t.Context(), s) {
-		if n++; n == 120 {
+	n := 0 // events from ResponseDone on, so the break lands among tool events
+	for ev := range a.Run(t.Context(), s) {
+		if _, rd := ev.(ResponseDone); rd || n > 0 {
+			n++
+		}
+		if n == 120 {
 			break
 		}
 	}

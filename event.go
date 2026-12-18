@@ -21,13 +21,21 @@ const (
 	// EventUsage reports token counts; zero fields were not reported, so
 	// combine events with Usage.Merge.
 	EventUsage
-	// EventFinish ends the response; Finish is set, and Info may carry
-	// trailers.
+	// EventFinish ends the response; Finish is set, and Info, when set,
+	// carries FinishRaw and any trailers.
 	EventFinish
+	// EventKeepalive says the connection is alive though nothing was
+	// produced (an SSE comment line, an Anthropic ping). It carries no
+	// data and may come anywhere before the stream ends, even before
+	// EventStart. Collect, Accumulator and agent ignore it; WithIdleTimeout
+	// counts it as activity.
+	EventKeepalive
 )
 
 // Event is one item of a model stream. It is a plain struct so that
-// streaming a delta does not allocate.
+// streaming a delta does not allocate. It may gain fields, so comparing
+// Events (or Usage) with == is not promised to keep compiling; switch on
+// Kind instead.
 type Event struct {
 	Kind   EventKind
 	Index  int
@@ -64,13 +72,20 @@ func (f FinishReason) String() string {
 	return finishNames[FinishUnknown]
 }
 
-func (f FinishReason) MarshalText() ([]byte, error) { return []byte(f.String()), nil }
-
-func (f *FinishReason) UnmarshalText(b []byte) error {
-	return unmarshalName(finishNames[:], b, (*uint8)(f), "finish reason")
+// MarshalText writes the reason's name; a value without one is an error.
+func (f FinishReason) MarshalText() ([]byte, error) {
+	return marshalName(finishNames[:], uint8(f), "finish reason")
 }
 
-// ResponseInfo describes the HTTP response behind a stream.
+// UnmarshalText reads a reason name. A name this version does not know
+// decodes to FinishUnknown rather than failing.
+func (f *FinishReason) UnmarshalText(b []byte) error {
+	*f = FinishReason(unmarshalName(finishNames[:], b))
+	return nil
+}
+
+// ResponseInfo describes the HTTP response behind a stream. Like
+// Response it is a report, not a record: persist Messages, not this.
 type ResponseInfo struct {
 	ID string
 	// Model is the model that actually served the request, when the API
@@ -78,4 +93,7 @@ type ResponseInfo struct {
 	Model   string
 	Header  http.Header
 	Trailer http.Header
+	// FinishRaw is the API's own stop reason (stop_reason, finish_reason,
+	// stopReason...) as sent, on EventFinish; Finish is its mapping.
+	FinishRaw string
 }

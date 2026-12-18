@@ -41,6 +41,9 @@ func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
 //  7. EventFinish is last and appears once, after every part has ended.
 //  8. An error ends the stream: nothing follows it, and no EventFinish
 //     precedes it. Errors are *fantasy.Error.
+//  9. EventKeepalive carries nothing but its Kind. It may come anywhere
+//     before the end, even before EventStart or a first-item error, and
+//     the rules above ignore it.
 //
 // A consumer that stops early is not a violation.
 func CheckStream(t testing.TB, api, model string, stream iter.Seq2[fantasy.Event, error]) iter.Seq2[fantasy.Event, error] {
@@ -80,7 +83,7 @@ type contract struct {
 	events  []fantasy.Event
 	open    map[int]*openPart
 	next    int // next dense part index
-	n       int // items seen
+	n       int // items seen, keepalives excluded
 	err     error
 	finish  bool
 	stopped bool
@@ -92,10 +95,16 @@ func (c *contract) fail(format string, args ...any) {
 }
 
 func (c *contract) add(ev fantasy.Event, err error) {
-	c.n++
 	if c.err != nil || c.finish {
-		c.fail("item %d after the stream ended (%v, %v)", c.n, ev.Kind, err)
+		c.fail("item %d after the stream ended (%v, %v)", c.n+1, ev.Kind, err)
 	}
+	if err == nil && ev.Kind == fantasy.EventKeepalive {
+		if ev != (fantasy.Event{Kind: fantasy.EventKeepalive}) {
+			c.fail("EventKeepalive carrying data: %+v", ev)
+		}
+		return
+	}
+	c.n++
 	if err != nil {
 		c.err = err
 		if _, ok := errors.AsType[*fantasy.Error](err); !ok {

@@ -2,6 +2,8 @@ package sse
 
 import (
 	"bytes"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -69,5 +71,17 @@ func BenchmarkReader(b *testing.B) {
 		r := NewReader(bytes.NewReader(in))
 		for r.Next() {
 		}
+	}
+}
+
+// Source is frozen: a method added to it breaks every adapter's decoder,
+// so new capabilities go in optional interfaces instead (see its doc).
+func TestSourceFrozen(t *testing.T) {
+	var got []string
+	for m := range reflect.TypeFor[Source]().Methods() {
+		got = append(got, m.Name)
+	}
+	if want := []string{"Data", "Err", "Event", "Next"}; !slices.Equal(got, want) {
+		t.Errorf("Source methods %v, want %v: add an optional interface instead", got, want)
 	}
 }

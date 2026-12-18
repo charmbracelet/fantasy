@@ -439,7 +439,7 @@ func TestClientRequest(t *testing.T) {
 			return "/v1/custom/chat", nil
 		}},
 	}
-	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi <b>&</b>")}, Headers: http.Header{"X-Custom": {"1"}},
+	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi <b>&</b>")}, Header: http.Header{"X-Custom": {"1"}},
 		Extra: map[string]jsontext.Value{"seed": jsontext.Value("7")}}
 	resp, err := fantasy.Generate(t.Context(), c, req)
 	if err != nil {
@@ -507,5 +507,18 @@ func TestChunkDecoderEdges(t *testing.T) {
 		if err := d.Decode([]byte(in), &c); err == nil {
 			t.Errorf("%.40s: accepted", in)
 		}
+	}
+}
+
+// TestFinishRaw checks that the API's own finish_reason reaches
+// ResponseInfo even when the mapped reason differs from it.
+func TestFinishRaw(t *testing.T) {
+	resp, _, err := collect(sseBody(`{"choices":[{"delta":{"tool_calls":[{"id":"g1","type":"function","function":{"name":"w","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{},"finish_reason":"stop"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Finish != fantasy.FinishToolCalls || resp.Info.FinishRaw != "stop" {
+		t.Errorf("finish %v raw %q", resp.Finish, resp.Info.FinishRaw)
 	}
 }

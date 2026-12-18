@@ -114,7 +114,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	}
 	c.flushMedia()
 	for _, t := range r.Tools {
-		w.Tools = append(w.Tools, Tool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Schema, Strict: opts.StrictTools})
+		w.Tools = append(w.Tools, Tool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Schema, Strict: opts.StrictTools, Extra: maps.Clone(t.Extra)})
 	}
 	w.Tools = append(w.Tools, opts.Tools...)
 	if err := toolChoice(w, r.ToolChoice); err != nil {
@@ -182,8 +182,8 @@ func effort(e fantasy.Effort) string {
 		return "medium"
 	case fantasy.EffortHigh:
 		return "high"
-	case fantasy.EffortMax:
-		return "xhigh"
+	case fantasy.EffortXHigh, fantasy.EffortMax:
+		return "xhigh" // the top of OpenAI's scale
 	}
 	return ""
 }

@@ -152,6 +152,9 @@ func TestStreamContractOrder(t *testing.T) {
 	if u := evs[5].Usage; *u != (fantasy.Usage{OutputTokens: 3}) {
 		t.Fatalf("delta usage %+v", u)
 	}
+	if fin := evs[6]; fin.Info == nil || fin.Info.FinishRaw != "end_turn" {
+		t.Fatalf("finish info %+v", fin.Info)
+	}
 }
 
 func TestFinishReasons(t *testing.T) {

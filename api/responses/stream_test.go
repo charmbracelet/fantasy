@@ -61,7 +61,7 @@ func TestStreamText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Text() != "Hello" || r.Finish != fantasy.FinishStop || r.Info.ID != "resp_1" || r.Info.Model != "m-2025" {
+	if r.Text() != "Hello" || r.Finish != fantasy.FinishStop || r.Info.FinishRaw != "completed" || r.Info.ID != "resp_1" || r.Info.Model != "m-2025" {
 		t.Fatalf("%+v", r)
 	}
 	if want := (fantasy.Usage{InputTokens: 10, CacheReadTokens: 4, OutputTokens: 7, ReasoningTokens: 3}); r.Usage != want {
@@ -111,7 +111,7 @@ func TestStreamTruncatedCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	tc := r.Message.Parts[0].ToolCall
-	if r.Finish != fantasy.FinishLength || !tc.Invalid || string(tc.Input) != `"{\"text\":\"1,2"` {
+	if r.Finish != fantasy.FinishLength || r.Info.FinishRaw != "max_output_tokens" || !tc.Invalid || string(tc.Input) != `"{\"text\":\"1,2"` {
 		t.Errorf("finish %v call %+v input %s", r.Finish, tc, tc.Input)
 	}
 }

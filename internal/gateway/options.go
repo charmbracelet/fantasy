@@ -22,7 +22,8 @@ var efforts = [...]string{
 	fantasy.EffortLow:     "low",
 	fantasy.EffortMedium:  "medium",
 	fantasy.EffortHigh:    "high",
-	fantasy.EffortMax:     "xhigh",
+	fantasy.EffortXHigh:   "xhigh",
+	fantasy.EffortMax:     "xhigh", // the top of the gateways' scale
 }
 
 // ReasoningOf maps a fantasy reasoning request: a budget becomes

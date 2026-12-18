@@ -22,9 +22,12 @@ var ErrIdleTimeout = errors.New("fantasy: stream idle timeout")
 // Error with Kind ErrTransient (a stalled connection usually is) and
 // Cause ErrIdleTimeout, so WithRetry retries it if no output was yielded.
 //
-// It relies on the model honoring ctx, as the api clients do. Keepalives
-// that never become events (SSE comments, Anthropic pings) do not count,
-// so the budgets must cover the longest silence the model keeps.
+// It relies on the model honoring ctx, as the api clients do.
+// EventKeepalive counts as activity, so a model that reports the API's
+// pings and SSE comments as keepalives stays alive through them. The
+// first event of any kind, keepalives included, ends the first budget;
+// between governs from then on. Keepalives a model drops do not count,
+// and then the budgets must cover the longest silence the model keeps.
 func WithIdleTimeout(first, between time.Duration) Middleware {
 	return func(m Model) Model {
 		if first <= 0 && between <= 0 {

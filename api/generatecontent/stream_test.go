@@ -346,7 +346,7 @@ func TestJSONReplies(t *testing.T) {
 	one := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2,"totalTokenCount":3},"modelVersion":"m1","responseId":"id"}`
 	for _, body := range []string{one, "[" + one + "]", `[{"candidates":[{"content":{"parts":[{"text":"h"}]}}],"modelVersion":"m1","responseId":"id"},{"candidates":[{"content":{"parts":[{"text":"i"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2,"totalTokenCount":3}}]`} {
 		r, err := generate(t, client(t, &server{ctype: "application/json", body: body}), nil)
-		if err != nil || r.Text() != "hi" || r.Finish != fantasy.FinishLength || r.Usage.OutputTokens != 2 || r.Info.Model != "m1" {
+		if err != nil || r.Text() != "hi" || r.Finish != fantasy.FinishLength || r.Info.FinishRaw != "MAX_TOKENS" || r.Usage.OutputTokens != 2 || r.Info.Model != "m1" {
 			t.Errorf("%s: %+v %v", body, r, err)
 		}
 	}
@@ -369,7 +369,7 @@ func TestRequestShape(t *testing.T) {
 		Output:      &fantasy.OutputSchema{Schema: jsontext.Value(`{"type":"object"}`)},
 		Options:     []fantasy.Option{&Options{CachedContent: "cachedContents/c", Tools: []Tool{{Extra: map[string]jsontext.Value{"googleSearch": jsontext.Value(`{}`)}}}}},
 		Extra:       map[string]jsontext.Value{"safetySettings": jsontext.Value(`[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_NONE"}]`)},
-		Headers:     http.Header{"X-Trace": {"1"}},
+		Header:      http.Header{"X-Trace": {"1"}},
 	}
 	if _, err := generate(t, client(t, s), &req); err != nil {
 		t.Fatal(err)
@@ -419,6 +419,9 @@ func TestThinkingConfig(t *testing.T) {
 		{"gemini-2.5-flash", &fantasy.ReasoningConfig{Budget: 100000}, nil, `{"includeThoughts":true,"thinkingBudget":24576}`},
 		{"gemini-2.5-pro", &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}, nil, `{"thinkingBudget":128}`},
 		{"gemini-2.5-pro", &fantasy.ReasoningConfig{Effort: fantasy.EffortMax}, nil, `{"includeThoughts":true,"thinkingBudget":32768}`},
+		{"gemini-2.5-pro", &fantasy.ReasoningConfig{Effort: fantasy.EffortXHigh}, nil, `{"includeThoughts":true,"thinkingBudget":24576}`},
+		{"gemini-2.5-flash", &fantasy.ReasoningConfig{Effort: fantasy.EffortXHigh}, nil, `{"includeThoughts":true,"thinkingBudget":24576}`},
+		{"gemini-3-flash", &fantasy.ReasoningConfig{Effort: fantasy.EffortXHigh}, nil, `{"includeThoughts":true,"thinkingLevel":"HIGH"}`},
 		{"gemini-2.5-pro", &fantasy.ReasoningConfig{Budget: 50}, nil, `{"includeThoughts":true,"thinkingBudget":128}`},
 		{"gemini-2.5-flash-lite", &fantasy.ReasoningConfig{Effort: fantasy.EffortMinimal}, nil, `{"includeThoughts":true,"thinkingBudget":512}`},
 		{"gemini-2.5-flash-lite", &fantasy.ReasoningConfig{Budget: 100}, nil, `{"includeThoughts":true,"thinkingBudget":512}`},

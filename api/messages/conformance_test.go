@@ -92,7 +92,7 @@ func TestWebSearch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("agent run: %v", err)
 			}
-			if _, ok := ev.(agent.ToolCall); ok {
+			if _, ok := ev.(agent.ToolStart); ok {
 				t.Errorf("the agent saw a server-side call: %+v", ev)
 			}
 			if _, ok := ev.(agent.StepDone); ok {

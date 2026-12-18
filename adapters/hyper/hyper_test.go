@@ -77,6 +77,7 @@ func TestPrepareReasoning(t *testing.T) {
 		{fantasy.EffortLow, nil, "low", true},
 		{fantasy.EffortMedium, nil, "high", true},
 		{fantasy.EffortHigh, nil, "high", true},
+		{fantasy.EffortXHigh, nil, "max", true},
 		{fantasy.EffortMax, nil, "max", true},
 		{fantasy.EffortLow, map[string]jsontext.Value{"thinking": jsontext.Value("false")}, "low", false},
 	}

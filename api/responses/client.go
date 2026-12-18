@@ -98,11 +98,11 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	}
 	w.Stream = true
 	// Prepare sees the full header set so an adapter can move or drop any.
-	h := make(http.Header, 1+len(c.Header)+len(req.Headers))
+	h := make(http.Header, 1+len(c.Header)+len(req.Header))
 	for k, v := range c.Header {
 		h[http.CanonicalHeaderKey(k)] = v
 	}
-	for k, v := range req.Headers {
+	for k, v := range req.Header {
 		h[http.CanonicalHeaderKey(k)] = v
 	}
 	h.Set("Accept", "text/event-stream")

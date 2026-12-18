@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -345,5 +346,29 @@ func TestEncodeEmpty(t *testing.T) {
 	}
 	if got := encode(t, &Request{Messages: []Message{{Role: "user", Content: []ContentBlock{{}}}}}); !bytes.Contains([]byte(got), []byte(`{"text":""}`)) {
 		t.Fatal(got)
+	}
+}
+
+// TestEffortScale pins every fantasy.Effort to its wire level, so a new
+// level cannot fall through to the default unnoticed.
+func TestEffortScale(t *testing.T) {
+	want := map[fantasy.Effort]string{
+		fantasy.EffortDefault: "8192 medium",
+		fantasy.EffortNone:    "8192 medium",
+		fantasy.EffortMinimal: "1024 low",
+		fantasy.EffortLow:     "2048 low",
+		fantasy.EffortMedium:  "8192 medium",
+		fantasy.EffortHigh:    "16384 high",
+		fantasy.EffortXHigh:   "24576 high",
+		fantasy.EffortMax:     "32768 high",
+	}
+	for e := fantasy.EffortDefault; e <= fantasy.EffortMax; e++ {
+		w, ok := want[e]
+		if !ok {
+			t.Fatalf("effort %d has no expectation", e)
+		}
+		if got := strconv.Itoa(effortBudget(e)) + " " + effortLevel(e); got != w {
+			t.Errorf("effort %d: %v, want %v", e, got, w)
+		}
 	}
 }

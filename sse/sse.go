@@ -132,6 +132,10 @@ func (w *Writer) write(b []byte) error {
 
 // Source is a stream of events. *Reader is one; adapters supply others,
 // such as a decoder for AWS eventstream framing.
+//
+// Source never grows: anything more a source can do comes as an optional
+// interface, found by a type assertion (and through an Unwrap() Source
+// method on wrappers), so existing implementations keep compiling.
 type Source interface {
 	Next() bool
 	Event() []byte

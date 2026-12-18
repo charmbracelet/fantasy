@@ -11,10 +11,21 @@ import (
 //
 // The stream follows these rules; fantasytest.CheckStream lists the full
 // contract and checks it:
-//   - An error before any output is the first item, with a zero Event.
-//   - Every EventPartStart is matched by an EventPartEnd carrying the
-//     complete part, before EventFinish.
-//   - EventFinish is the last event.
+//   - EventStart comes first, once, with Info set.
+//   - Parts have dense indexes: the first part is 0 and each new
+//     EventPartStart takes the next one.
+//   - Every EventPartStart is matched by exactly one EventPartEnd carrying
+//     the complete part; deltas for a part come only between the two.
+//   - EventFinish comes last, once, after every part has ended.
+//   - An error ends the stream: no EventFinish follows it. An error before
+//     any output is the first item, with a zero Event.
+//   - EventKeepalive may come anywhere before the end and carries nothing.
+//   - A tool call cut off by the token limit ends Invalid, its partial
+//     input kept as a JSON string.
+//
+// Model never grows: new capabilities arrive as optional interfaces,
+// found by a type assertion on the model or on what its Unwrap() Model
+// chain returns, as Describe does.
 type Model interface {
 	Stream(ctx context.Context, req *Request) iter.Seq2[Event, error]
 }
@@ -40,7 +51,9 @@ func Wrap(m Model, mw ...Middleware) Model {
 	return m
 }
 
-// Response is a collected stream.
+// Response is a collected stream. It reports one call; it is not a
+// storage format and may gain fields. Persist Response.Message (or an
+// agent.State), which round-trips through JSON.
 type Response struct {
 	Message Message
 	Finish  FinishReason
@@ -59,13 +72,22 @@ var ErrNoFinish = errors.New("fantasy: stream ended before finish")
 type Accumulator struct {
 	resp     Response
 	index    []int // index[i] is the stream Index of resp.Message.Parts[i]
+	started  bool
 	finished bool
 }
 
-// Add folds ev into the response.
+// Add folds ev into the response. A second EventStart means the model
+// below restarted the response (a retry after output), so everything
+// collected so far is dropped, usage included, and the response starts
+// over. EventKeepalive and unknown kinds are ignored.
 func (a *Accumulator) Add(ev Event) {
 	switch ev.Kind {
 	case EventStart:
+		if a.started {
+			// Parts are not reused: an earlier Response may share them.
+			*a = Accumulator{index: a.index[:0]}
+		}
+		a.started = true
 		if ev.Info != nil {
 			a.resp.Info = *ev.Info
 		}
@@ -88,8 +110,11 @@ func (a *Accumulator) Add(ev Event) {
 		}
 	case EventFinish:
 		a.resp.Finish = ev.Finish
-		if ev.Info != nil && ev.Info.Trailer != nil {
-			a.resp.Info.Trailer = ev.Info.Trailer
+		if ev.Info != nil {
+			if ev.Info.Trailer != nil {
+				a.resp.Info.Trailer = ev.Info.Trailer
+			}
+			a.resp.Info.FinishRaw = ev.Info.FinishRaw
 		}
 		a.finished = true
 	}

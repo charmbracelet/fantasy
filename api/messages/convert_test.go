@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,12 @@ func TestThinkingConfig(t *testing.T) {
 		{"budget raises default max", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Budget: 8000}}, `{"budget_tokens":8000,"type":"enabled"} 12096 null`, 0},
 		{"budget over max", fantasy.Request{MaxTokens: 2000, Reasoning: &fantasy.ReasoningConfig{Budget: 4000}}, ``, fantasy.ErrInvalidRequest},
 		{"effort high", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}}, `{"budget_tokens":16384,"type":"enabled"} 20480 null`, 0},
+		{"effort xhigh", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortXHigh}}, `{"budget_tokens":24576,"type":"enabled"} 28672 null`, 0},
+		{"effort max", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortMax}}, `{"budget_tokens":32768,"type":"enabled"} 36864 null`, 0},
+		{"adaptive xhigh", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortXHigh}, Options: []fantasy.Option{&Options{AdaptiveThinking: true}}},
+			`{"type":"adaptive"} 4096 {"effort":"xhigh"}`, 0},
+		{"adaptive high", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}, Options: []fantasy.Option{&Options{AdaptiveThinking: true}}},
+			`{"type":"adaptive"} 4096 {"effort":"high"}`, 0},
 		{"effort fits max", fantasy.Request{MaxTokens: 5000, Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}}, `{"budget_tokens":4999,"type":"enabled"} 5000 null`, 0},
 		{"effort none", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}}, `{"type":"disabled"} 4096 null`, 0},
 		{"adaptive", fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortMax}, Options: []fantasy.Option{&Options{AdaptiveThinking: true, ThinkingDisplay: "summarized"}}},
@@ -392,5 +399,29 @@ func TestEncodeMatchesMarshal(t *testing.T) {
 	}
 	if _, _, err := Encode(&Request{Extra: map[string]jsontext.Value{"x": jsontext.Value(`{`)}}); err == nil {
 		t.Fatal("invalid raw accepted")
+	}
+}
+
+// TestEffortScale pins every fantasy.Effort to its wire level, so a new
+// level cannot fall through to the default unnoticed.
+func TestEffortScale(t *testing.T) {
+	want := map[fantasy.Effort]string{
+		fantasy.EffortDefault: "8192 ",
+		fantasy.EffortNone:    "8192 ",
+		fantasy.EffortMinimal: "1024 low",
+		fantasy.EffortLow:     "2048 low",
+		fantasy.EffortMedium:  "8192 medium",
+		fantasy.EffortHigh:    "16384 high",
+		fantasy.EffortXHigh:   "24576 xhigh",
+		fantasy.EffortMax:     "32768 max",
+	}
+	for e := fantasy.EffortDefault; e <= fantasy.EffortMax; e++ {
+		w, ok := want[e]
+		if !ok {
+			t.Fatalf("effort %d has no expectation", e)
+		}
+		if got := strconv.Itoa(effortBudget(e)) + " " + effortLevel(e); got != w {
+			t.Errorf("effort %d: %v, want %v", e, got, w)
+		}
 	}
 }

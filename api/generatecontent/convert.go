@@ -54,7 +54,7 @@ func NewRequest(r *fantasy.Request) (*Request, error) {
 	if len(r.Tools) > 0 {
 		decls := make([]FunctionDeclaration, len(r.Tools))
 		for i, t := range r.Tools {
-			decls[i] = FunctionDeclaration{Name: t.Name, Description: t.Description, ParametersJSONSchema: sanitize(t.Schema)}
+			decls[i] = FunctionDeclaration{Name: t.Name, Description: t.Description, ParametersJSONSchema: sanitize(t.Schema), Extra: maps.Clone(t.Extra)}
 			if len(t.Schema) == 0 {
 				decls[i].ParametersJSONSchema = jsontext.Value(`{"type":"object"}`)
 			}

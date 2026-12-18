@@ -34,6 +34,9 @@ type part struct {
 }
 
 type stream struct {
+	// fin is the Info of EventFinish, a field so finishing does not
+	// allocate.
+	fin      fantasy.ResponseInfo
 	producer string
 	header   http.Header
 	yield    func(fantasy.Event, error) bool
@@ -424,10 +427,15 @@ func (s *stream) finishStream() {
 		return
 	}
 	ev := fantasy.Event{Kind: fantasy.EventFinish, Finish: finish}
+	var trailer http.Header
 	if s.trailer != nil {
 		if t := s.trailer(); len(t) > 0 {
-			ev.Info = &fantasy.ResponseInfo{Trailer: t}
+			trailer = t
 		}
+	}
+	if s.finish != "" || trailer != nil {
+		s.fin = fantasy.ResponseInfo{FinishRaw: s.finish, Trailer: trailer}
+		ev.Info = &s.fin
 	}
 	s.emit(ev)
 }

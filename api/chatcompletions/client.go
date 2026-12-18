@@ -86,8 +86,8 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		wire.Stream = true
 		wire.StreamOptions = &StreamOptions{IncludeUsage: true}
-		header := make(http.Header, len(req.Headers)+1)
-		for k, v := range req.Headers {
+		header := make(http.Header, len(req.Header)+1)
+		for k, v := range req.Header {
 			header[k] = v
 		}
 		header.Set("Accept", "text/event-stream")

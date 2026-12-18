@@ -1,8 +1,13 @@
 package fantasy
 
 // Usage counts tokens. InputTokens includes cached tokens, so
-// InputTokens - CacheReadTokens - CacheWriteTokens were processed fresh.
-// OutputTokens includes ReasoningTokens. Zero means not reported.
+// InputTokens - CacheReadTokens - CacheWriteTokens were processed fresh
+// (FreshInputTokens). This differs from Anthropic's wire usage and from
+// fantasy v1, whose input count excluded cache tokens. OutputTokens
+// includes ReasoningTokens. Zero means not reported.
+//
+// Usage may grow fields; do not rely on comparing it with == (use
+// IsZero), and the same holds for Event.
 type Usage struct {
 	InputTokens      int64 `json:"input_tokens,omitzero"`
 	CacheReadTokens  int64 `json:"cache_read_tokens,omitzero"`
@@ -12,6 +17,16 @@ type Usage struct {
 	// CostUSD is what the API says the call cost (OpenRouter, Vercel);
 	// fantasy never prices usage itself.
 	CostUSD float64 `json:"cost_usd,omitzero"`
+}
+
+// IsZero reports whether no field is set.
+func (u Usage) IsZero() bool { return u == Usage{} }
+
+// FreshInputTokens returns the input tokens not read from or written to a
+// cache. It is never negative, even when an API reports cache counts
+// larger than its input count.
+func (u Usage) FreshInputTokens() int64 {
+	return max(u.InputTokens-u.CacheReadTokens-u.CacheWriteTokens, 0)
 }
 
 // Add returns the sum of u and v, for totals across steps.

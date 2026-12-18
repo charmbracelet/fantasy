@@ -194,7 +194,7 @@ func TestBreakCancelsAndAnswersEveryCall(t *testing.T) {
 		<-ctx.Done()
 		return Result{}, ctx.Err()
 	}}
-	for _, at := range []string{"ToolCall", "ToolRunning"} {
+	for _, at := range []string{"ToolStart", "ToolRunning"} {
 		t.Run(at, func(t *testing.T) {
 			a := &Agent{
 				Model: script(turn{usage: fantasy.Usage{OutputTokens: 7}, calls: []fantasy.ToolCall{
@@ -326,7 +326,7 @@ func TestTruncationGuard(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch ev := ev.(type) {
-				case ToolCall:
+				case ToolStart:
 					calls++
 				case ToolDone:
 					done++
@@ -339,7 +339,7 @@ func TestTruncationGuard(t *testing.T) {
 				t.Fatalf("ran = %v, want %v", ran.Load(), tc.ran)
 			}
 			if calls != done || calls == 0 {
-				t.Errorf("%d ToolCall events, %d ToolDone", calls, done)
+				t.Errorf("%d ToolStart events, %d ToolDone", calls, done)
 			}
 			wantModelCalls := 1
 			if tc.ran {
@@ -512,8 +512,8 @@ func TestPolicyRunsPerCall(t *testing.T) {
 
 func TestConfirmOutsideAgent(t *testing.T) {
 	ctx := t.Context()
-	if err := Confirm(ctx, "anything"); err != nil {
-		t.Errorf("no confirmer should allow, got %v", err)
+	if err := Confirm(ctx, "anything"); !errors.Is(err, ErrDenied) {
+		t.Errorf("no confirmer should deny, got %v", err)
 	}
 	ctx = WithConfirmer(ctx, func(_ context.Context, req any) error {
 		if req == "rm -rf" {

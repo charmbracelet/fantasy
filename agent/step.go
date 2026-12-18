@@ -11,12 +11,19 @@ import (
 	"charm.land/fantasy/v2"
 )
 
-// Step makes one model call for s, forwarding deltas to yield (which may
-// be nil). It commits only when the stream finishes: then it appends the
-// assistant message, answers the calls of a truncated response (Rejected),
-// and leaves the rest in s.Pending for RunTools. On a stream error, or when
-// yield returns false (ErrStopped), only s.Usage changes. Step fails with
-// ErrPending, changing nothing, while earlier calls are unanswered.
+// Step makes one model call for s, forwarding ResponseStart, the deltas
+// and ToolInputStart to yield (which may be nil). It commits only when
+// the stream finishes: then it appends the assistant message, answers the
+// calls of a truncated response (Rejected), and leaves the rest in
+// s.Pending for RunTools. Step fails with ErrPending, changing nothing,
+// while earlier calls are unanswered.
+//
+// An error, even after output, discards the response: nothing is
+// committed, and only s.Usage changes, counting the failed attempt. The
+// same holds when yield returns false (ErrStopped). Retrying after output
+// therefore happens above Step, by calling it again; a model that restarts
+// its response itself (a second EventStart) makes Step start over too,
+// with a new ResponseStart, keeping only the last attempt's output.
 func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (ResponseDone, error) {
 	if yield == nil {
 		yield = func(Event) bool { return true }
@@ -28,9 +35,10 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 		return ResponseDone{}, fmt.Errorf("agent: State.Resolved is set but nothing is pending")
 	}
 	var (
-		acc  fantasy.Accumulator
-		ids  callIDs
-		open []openCall
+		acc     fantasy.Accumulator
+		ids     callIDs
+		open    []openCall
+		started bool
 	)
 	for ev, err := range a.Model.Stream(ctx, a.request(s.Messages)) {
 		if err != nil {
@@ -38,10 +46,21 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 		}
 		ok := true
 		switch ev.Kind {
+		case fantasy.EventStart:
+			if started {
+				// The model restarted its response; the Accumulator drops
+				// the old one, so bank its usage and forget its calls.
+				s.addUsage(&acc)
+				ids, open = callIDs{}, open[:0]
+			}
+			started = true
+			ok = yield(ResponseStart{Info: ev.Info})
 		case fantasy.EventPartStart:
 			if ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall && ev.Part.ToolCall != nil {
 				tc := ev.Part.ToolCall
-				open = append(open, openCall{index: ev.Index, id: ids.assign(s.Messages, tc.ID), name: tc.Name})
+				o := openCall{index: ev.Index, id: ids.assign(s.Messages, tc.ID), name: tc.Name}
+				open = append(open, o)
+				ok = yield(ToolInputStart{Index: o.index, CallID: o.id, Name: o.name})
 			}
 		case fantasy.EventTextDelta:
 			ok = yield(TextDelta{Index: ev.Index, Text: ev.Delta})
@@ -134,6 +153,13 @@ func (s *State) addUsage(acc *fantasy.Accumulator) *fantasy.Response {
 	s.Usage = s.Usage.Add(resp.Usage)
 	return resp
 }
+
+// NextRequest returns the request the next Step on s would send: the
+// base Request with s's messages, the tools' specs appended and the
+// ToolChoice rule applied. Cache warmers and token counters use it to
+// send exactly the prefix the agent will. It shares slices and maps with
+// a.Request and s; Clone it before editing those.
+func (a *Agent) NextRequest(s *State) *fantasy.Request { return a.request(s.Messages) }
 
 func (a *Agent) request(msgs []fantasy.Message) *fantasy.Request {
 	req := a.Request

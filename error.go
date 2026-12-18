@@ -9,7 +9,10 @@ import (
 )
 
 // ErrorKind classifies a failure so callers can decide what to do
-// without matching strings.
+// without matching strings. It is an error itself, so a kind works as a
+// sentinel: errors.Is(err, fantasy.ErrRateLimit) reports whether err
+// wraps an *Error of that kind. KindOf also maps bare context errors to
+// ErrCanceled, which errors.Is with ErrCanceled does not.
 type ErrorKind uint8
 
 const (
@@ -49,6 +52,9 @@ func (k ErrorKind) String() string {
 	return errorKindNames[ErrUnknown]
 }
 
+// Error returns the kind's name, as String does.
+func (k ErrorKind) Error() string { return k.String() }
+
 // Error is a failure from a model API.
 type Error struct {
 	Kind       ErrorKind
@@ -84,6 +90,13 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Cause }
 
+// Is reports whether target is the ErrorKind of e, so errors.Is(err,
+// fantasy.ErrRateLimit) works on wrapped errors.
+func (e *Error) Is(target error) bool {
+	k, ok := target.(ErrorKind)
+	return ok && e.Kind == k
+}
+
 // Retryable reports whether the same request may succeed later.
 func (e *Error) Retryable() bool {
 	switch e.Kind {
@@ -97,6 +110,9 @@ func (e *Error) Retryable() bool {
 func KindOf(err error) ErrorKind {
 	if e, ok := errors.AsType[*Error](err); ok {
 		return e.Kind
+	}
+	if k, ok := errors.AsType[ErrorKind](err); ok {
+		return k
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return ErrCanceled

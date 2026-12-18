@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-// Role is who wrote a message.
+// Role is who wrote a message. The zero Role means unknown: it is what a
+// role name this version does not know decodes to. Drop such messages
+// before replaying history; what an encoder does with them (treat them
+// as user input, or fail) is not promised.
 type Role uint8
 
 const (
@@ -25,10 +28,17 @@ func (r Role) String() string {
 	return fmt.Sprintf("Role(%d)", r)
 }
 
-func (r Role) MarshalText() ([]byte, error) { return []byte(r.String()), nil }
+// MarshalText writes the role's name. The zero Role, which is what an
+// unknown name decodes to, is written as ""; any other value without a
+// name is an error.
+func (r Role) MarshalText() ([]byte, error) { return marshalName(roleNames[:], uint8(r), "role") }
 
+// UnmarshalText reads a role name. A name this version does not know
+// decodes to the zero Role rather than failing, so history written by a
+// newer fantasy still loads.
 func (r *Role) UnmarshalText(b []byte) error {
-	return unmarshalName(roleNames[:], b, (*uint8)(r), "role")
+	*r = Role(unmarshalName(roleNames[:], b))
+	return nil
 }
 
 // Message is one turn of a conversation. It is plain data: it round-trips
@@ -70,7 +80,8 @@ func Assistant(text string) Message {
 	return Message{Role: RoleAssistant, Parts: []Part{TextPart(text)}}
 }
 
-// PartKind says which field of a Part is set.
+// PartKind says which field of a Part is set. The zero PartKind means
+// unknown, what a kind name this version does not know decodes to.
 type PartKind uint8
 
 const (
@@ -98,10 +109,20 @@ func (k PartKind) String() string {
 	return fmt.Sprintf("PartKind(%d)", k)
 }
 
-func (k PartKind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
+// MarshalText writes the kind's name. The zero PartKind, which is what
+// an unknown name decodes to, is written as ""; any other value without a
+// name is an error.
+func (k PartKind) MarshalText() ([]byte, error) {
+	return marshalName(partKindNames[:], uint8(k), "part kind")
+}
 
+// UnmarshalText reads a kind name. A name this version does not know
+// decodes to the zero PartKind rather than failing, so history written by
+// a newer fantasy still loads. Drop parts of kind zero before replaying
+// them: encoders may skip them or fail.
 func (k *PartKind) UnmarshalText(b []byte) error {
-	return unmarshalName(partKindNames[:], b, (*uint8)(k), "part kind")
+	*k = PartKind(unmarshalName(partKindNames[:], b))
+	return nil
 }
 
 // Part is one piece of a message: input, output and history all use it.
@@ -134,8 +155,9 @@ func ToolCallPart(c ToolCall) Part { return Part{Kind: PartToolCall, ToolCall: &
 // ToolResultPart returns a tool result part.
 func ToolResultPart(r ToolResult) Part { return Part{Kind: PartToolResult, ToolResult: &r} }
 
-// Reasoning is model thinking. Signature and Encrypted are opaque bytes
-// that only the model that produced them accepts back.
+// Reasoning is model thinking. Signature and Encrypted are bytes defined
+// by their producer: fantasy stores and replays them as is, never parses
+// them, and only the model that produced them accepts them back.
 type Reasoning struct {
 	Text      string `json:"text,omitzero"`
 	Signature []byte `json:"signature,omitzero"` // Anthropic thinking signature, Gemini thought signature
@@ -201,16 +223,27 @@ type Provider struct {
 }
 
 // CacheHint marks a cache breakpoint. A zero TTL means the API default.
+// In JSON the TTL is a duration string, {"ttl":"1h0m0s"}, under both
+// encoding/json and encoding/json/v2 (see cachehint.go).
 type CacheHint struct {
-	TTL time.Duration `json:"ttl,omitzero"`
+	TTL time.Duration
 }
 
-func unmarshalName(names []string, b []byte, dst *uint8, what string) error {
+// marshalName writes names[v]. Index 0 is the zero value, the one used
+// for unknown names, and is written even when its name is "".
+func marshalName(names []string, v uint8, what string) ([]byte, error) {
+	if v == 0 || int(v) < len(names) && names[v] != "" {
+		return []byte(names[v]), nil
+	}
+	return nil, fmt.Errorf("fantasy: invalid %s %d", what, v)
+}
+
+// unmarshalName returns the index of b in names, or 0 when b is unknown.
+func unmarshalName(names []string, b []byte) uint8 {
 	for i, n := range names {
 		if n != "" && n == string(b) {
-			*dst = uint8(i)
-			return nil
+			return uint8(i)
 		}
 	}
-	return fmt.Errorf("fantasy: unknown %s %q", what, b)
+	return 0
 }

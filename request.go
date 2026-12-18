@@ -2,7 +2,9 @@ package fantasy
 
 import (
 	"encoding/json/jsontext"
+	"maps"
 	"net/http"
+	"slices"
 )
 
 // Request is one call to a model. It is plain data; middleware may copy
@@ -25,10 +27,43 @@ type Request struct {
 
 	// Options holds typed, API-specific settings, e.g. *messages.Options.
 	Options []Option
-	// Headers are sent with the HTTP request.
-	Headers http.Header
+	// Header is sent with the HTTP request.
+	Header http.Header
 	// Extra holds top-level body fields the target API does not model.
 	Extra map[string]jsontext.Value
+}
+
+// Clone returns a copy of r that middleware can edit without touching
+// r: the slices, maps and pointed-to settings r holds are copied one
+// level deep. What they point to is shared: the Parts of each Message,
+// tool schemas and Extra maps, Extra values and Options. Replace those
+// rather than editing them in place.
+func (r *Request) Clone() *Request {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	c.System = slices.Clone(r.System)
+	c.Messages = slices.Clone(r.Messages)
+	c.Tools = slices.Clone(r.Tools)
+	c.Stop = slices.Clone(r.Stop)
+	c.Options = slices.Clone(r.Options)
+	c.Header = r.Header.Clone()
+	c.Extra = maps.Clone(r.Extra)
+	c.Temperature = clonePtr(r.Temperature)
+	c.TopP = clonePtr(r.TopP)
+	c.TopK = clonePtr(r.TopK)
+	c.Reasoning = clonePtr(r.Reasoning)
+	c.Output = clonePtr(r.Output)
+	return &c
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // ToolSpec describes a tool to the model. Schema is a complete JSON
@@ -39,6 +74,11 @@ type ToolSpec struct {
 	Schema      jsontext.Value `json:"schema"`
 	// Cache marks the end of a cacheable prefix after this tool.
 	Cache *CacheHint `json:"cache,omitzero"`
+	// Extra holds members merged into this tool's object on the wire,
+	// replacing modeled members of the same name: the outer tool object
+	// in chatcompletions, responses and messages, the toolSpec in
+	// converse and the function declaration in generatecontent.
+	Extra map[string]jsontext.Value `json:"extra,omitzero"`
 }
 
 // ToolChoiceMode says how the model may use tools.
@@ -67,7 +107,8 @@ const (
 	EffortLow
 	EffortMedium
 	EffortHigh
-	EffortMax
+	EffortXHigh // between high and max: "xhigh" where the API has it, else the nearest level
+	EffortMax   // the API's highest level
 )
 
 // ReasoningConfig asks the model to think. Budget, when set, is a token

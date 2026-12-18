@@ -75,7 +75,7 @@ func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, e
 	if len(req.Tools) > 0 {
 		r.Tools = make([]Tool, len(req.Tools))
 		for i, t := range req.Tools {
-			r.Tools[i] = Tool{Type: "function", Function: Function{Name: t.Name, Description: t.Description, Parameters: t.Schema, Strict: opts.StrictTools}}
+			r.Tools[i] = Tool{Type: "function", Function: Function{Name: t.Name, Description: t.Description, Parameters: t.Schema, Strict: opts.StrictTools}, Extra: maps.Clone(t.Extra)}
 		}
 		switch req.ToolChoice.Mode {
 		case fantasy.ToolAuto:
@@ -135,8 +135,8 @@ func effort(e fantasy.Effort) string {
 		return "medium"
 	case fantasy.EffortHigh:
 		return "high"
-	case fantasy.EffortMax:
-		return "xhigh"
+	case fantasy.EffortXHigh, fantasy.EffortMax:
+		return "xhigh" // the top of OpenAI's scale
 	}
 	return ""
 }

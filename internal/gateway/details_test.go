@@ -276,6 +276,8 @@ func TestReasoningOf(t *testing.T) {
 	for rc, want := range map[fantasy.ReasoningConfig]string{
 		{}:                                       `{"enabled":true}`,
 		{Effort: fantasy.EffortMedium}:           `{"effort":"medium"}`,
+		{Effort: fantasy.EffortHigh}:             `{"effort":"high"}`,
+		{Effort: fantasy.EffortXHigh}:            `{"effort":"xhigh"}`,
 		{Effort: fantasy.EffortMax}:              `{"effort":"xhigh"}`,
 		{Effort: fantasy.EffortNone}:             `{"effort":"none"}`,
 		{Effort: fantasy.EffortLow, Budget: 900}: `{"max_tokens":900}`,

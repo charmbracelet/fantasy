@@ -59,8 +59,9 @@ type Retry struct {
 // attempt that fails meanwhile is discarded with them. This matters
 // because APIs send both as soon as the response opens (message_start,
 // the first chat chunk) and can still report overload or a rejected
-// request after that. The last error is returned unwrapped, so KindOf
-// and RetryAfter still work on it.
+// request after that. EventKeepalive is passed on as it comes, since it
+// is neither output nor part of the response. The last error is returned
+// unwrapped, so KindOf and RetryAfter still work on it.
 //
 // It never retries after output, whatever the hook says: a refusal
 // (EventFinish with FinishContentFilter) or an error mid-response has
@@ -125,6 +126,14 @@ func (m *retryModel) attempt(ctx context.Context, req *Request, yield func(Event
 			return Usage{}, nil
 		}
 		if !started {
+			if ev.Kind == EventKeepalive {
+				// Not output, and not worth holding: pass it on so an
+				// idle timer outside sees the connection is alive.
+				if !yield(ev, nil) {
+					return Usage{}, nil
+				}
+				continue
+			}
 			if h.hold(ev) {
 				continue
 			}

@@ -26,6 +26,7 @@ var (
 	// ErrStopped means the caller's yield returned false.
 	ErrStopped = errors.New("agent: stopped by caller")
 
+	errNoConfirmer  = &denial{reason: "permission denied: nobody is available to approve this"}
 	errInvalidInput = errors.New("invalid tool input: not valid JSON")
 	errNotObject    = errors.New("invalid tool input: not a JSON object")
 )
@@ -59,11 +60,14 @@ type Tool struct {
 	// time, in call order.
 	Parallel bool
 	Run      RunFunc
+	// Cache marks a cache breakpoint after this tool's spec, as
+	// fantasy.ToolSpec.Cache does.
+	Cache *fantasy.CacheHint
 }
 
 // Spec describes t to the model.
 func (t Tool) Spec() fantasy.ToolSpec {
-	return fantasy.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
+	return fantasy.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema, Cache: t.Cache}
 }
 
 // With returns a copy of t with mw applied; the first wraps outermost.
@@ -152,13 +156,19 @@ func WithConfirmer(ctx context.Context, fn func(ctx context.Context, request any
 
 // Confirm asks the app to approve something a tool is about to do. request
 // is whatever the tool wants to show (a diff, a command). It returns nil on
-// yes and, by convention, an error wrapping ErrDenied on no. With no
-// confirmer installed (no Agent.Confirm, no WithConfirmer) it allows.
+// yes and, by convention, an error wrapping ErrDenied on no.
+//
+// With no confirmer installed (no Agent.Confirm, none from WithConfirmer
+// or an enclosing agent) it denies, returning an error that wraps
+// ErrDenied: a tool that asks has something worth asking about, and an
+// agent nested inside a tool, or a tool run where nobody can answer, must
+// not take silence as consent. Install a confirmer that returns nil to
+// allow everything.
 func Confirm(ctx context.Context, request any) error {
 	if f, _ := ctx.Value(confirmKey{}).(confirmFunc); f != nil {
 		return f(ctx, request)
 	}
-	return nil
+	return errNoConfirmer
 }
 
 // toolResult turns a tool's output into what the model sees.

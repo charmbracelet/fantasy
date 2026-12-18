@@ -98,7 +98,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	w.Stream = true
 	// Prepare sees the full header set, client-wide ones included, so an
 	// adapter can move or drop any of them.
-	h := make(http.Header, 2+len(c.Header)+len(req.Headers))
+	h := make(http.Header, 2+len(c.Header)+len(req.Header))
 	h.Set("Anthropic-Version", Version)
 	for k, v := range c.Header {
 		h[http.CanonicalHeaderKey(k)] = v
@@ -106,7 +106,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if o, ok := fantasy.OptionFor[*Options](req); ok && len(o.Betas) > 0 {
 		h.Add("Anthropic-Beta", strings.Join(o.Betas, ","))
 	}
-	for k, v := range req.Headers {
+	for k, v := range req.Header {
 		h[http.CanonicalHeaderKey(k)] = v
 	}
 	path := DefaultPath

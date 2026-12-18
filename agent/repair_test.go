@@ -140,7 +140,7 @@ func TestRepairEventOrderAndPolicy(t *testing.T) {
 	var seq []string
 	for _, ev := range evs {
 		switch ev := ev.(type) {
-		case ToolCall:
+		case ToolStart:
 			seq = append(seq, "call"+ev.Call.ID)
 		case ToolRepaired:
 			seq = append(seq, "repaired"+ev.Original.ID)

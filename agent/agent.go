@@ -23,7 +23,7 @@ type Agent struct {
 	// the specs of Tools are appended to Request.Tools. A required or named
 	// ToolChoice applies until the model emits a tool call in the current
 	// turn (since the last user message); later steps use auto, unless
-	// KeepToolChoice is set.
+	// KeepToolChoice is set. NextRequest returns the request a step sends.
 	Request fantasy.Request
 	Tools   []Tool
 	// Repair, when set, may fix a call with Invalid input or an unknown
@@ -35,6 +35,9 @@ type Agent struct {
 	// Policy decides each call before it runs, in the call's goroutine.
 	Policy func(ctx context.Context, call fantasy.ToolCall) Decision
 	// Confirm backs agent.Confirm inside tools, in the tool's goroutine.
+	// When nil, a confirmer from the context (WithConfirmer, or an outer
+	// agent running this one inside a tool) is used; with neither,
+	// agent.Confirm denies.
 	Confirm func(ctx context.Context, call fantasy.ToolCall, request any) error
 	// MaxParallel caps concurrent parallel tool calls; zero means 5.
 	MaxParallel int
@@ -45,9 +48,16 @@ type Agent struct {
 
 // Run drives steps until the model stops calling tools, a call stays
 // pending, a tool halts, ctx ends, or the caller breaks. Each step yields
-// ResponseDone, the tool events, then StepDone. Breaking or canceling
-// answers every outstanding call as canceled. Calls still pending when Run
-// starts go through RunTools (and Policy) again first.
+// ResponseStart, ToolInputStart and the deltas, ResponseDone, the tool
+// events, then
+// StepDone. Breaking or canceling answers every outstanding call as
+// canceled. Calls still pending when Run starts go through RunTools (and
+// Policy) again first.
+//
+// A model error ends Run with nothing of that response committed (see
+// Step); State.Usage still counts the attempt. Retrying is the caller's
+// call: run again on the same State, or put fantasy.WithRetry on the
+// Model, which retries only before output.
 func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		stopped := false
@@ -97,7 +107,7 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 				return
 			}
 			for _, d := range rd.Rejected {
-				if !emit(ToolCall{Call: d.Call}) || !emit(d) {
+				if !emit(ToolStart{Call: d.Call}) || !emit(d) {
 					_ = s.cancelPending()
 					return
 				}

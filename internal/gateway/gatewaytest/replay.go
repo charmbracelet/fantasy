@@ -163,7 +163,7 @@ func FirstTurn(t testing.TB, body string) (req *fantasy.Request, caching bool) {
 	case w.ToolChoice.Mode == "none":
 		req.ToolChoice.Mode = fantasy.ToolNone
 	}
-	efforts := map[string]fantasy.Effort{"minimal": fantasy.EffortMinimal, "low": fantasy.EffortLow, "medium": fantasy.EffortMedium, "high": fantasy.EffortHigh}
+	efforts := map[string]fantasy.Effort{"minimal": fantasy.EffortMinimal, "low": fantasy.EffortLow, "medium": fantasy.EffortMedium, "high": fantasy.EffortHigh, "xhigh": fantasy.EffortXHigh}
 	if w.ReasoningEffort != "" {
 		req.Reasoning = &fantasy.ReasoningConfig{Effort: efforts[w.ReasoningEffort]}
 	}

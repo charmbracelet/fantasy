@@ -64,7 +64,7 @@ func TestEndToEndGzip(t *testing.T) {
 		Model:    "us.anthropic.claude-haiku-4-5-20251001-v1:0",
 		System:   []fantasy.Part{fantasy.TextPart(strings.Repeat("You are a helpful assistant. ", 100))},
 		Messages: []fantasy.Message{fantasy.User("Say hi in Portuguese")},
-		Headers:  map[string][]string{"Traceparent": {"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}},
+		Header:   map[string][]string{"Traceparent": {"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}},
 	})
 	if err != nil {
 		t.Fatal(err)

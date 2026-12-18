@@ -115,6 +115,8 @@ func effortBudget(e fantasy.Effort) int {
 		return 8192
 	case fantasy.EffortHigh:
 		return 16384
+	case fantasy.EffortXHigh:
+		return 24576
 	case fantasy.EffortMax:
 		return 32768
 	}
@@ -131,7 +133,7 @@ func effortLevel(e fantasy.Effort, set uint8) string {
 		want = 1
 	case fantasy.EffortMedium:
 		want = 2
-	case fantasy.EffortHigh, fantasy.EffortMax:
+	case fantasy.EffortHigh, fantasy.EffortXHigh, fantasy.EffortMax:
 		want = 3
 	}
 	best, dist := -1, 99

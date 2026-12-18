@@ -48,6 +48,9 @@ func Usage(u *UsageMetadata) fantasy.Usage {
 // parts; consecutive text (or thought) parts are one fantasy part, cut
 // where a signature arrives so each goes back on its own wire part.
 type stream struct {
+	// fin is the Info of EventFinish, a field so finishing does not
+	// allocate.
+	fin    fantasy.ResponseInfo
 	model  string
 	header http.Header
 	resp   *http.Response
@@ -327,11 +330,7 @@ func (s *stream) end(yield func(fantasy.Event, error) bool) {
 	if s.calls && f == fantasy.FinishStop {
 		f = fantasy.FinishToolCalls
 	}
-	ev := fantasy.Event{Kind: fantasy.EventFinish, Finish: f}
-	if s.resp != nil && len(s.resp.Trailer) > 0 {
-		ev.Info = &fantasy.ResponseInfo{Trailer: s.resp.Trailer}
-	}
-	yield(ev, nil)
+	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: f, Info: s.finishInfo(s.finish)}, nil)
 }
 
 // run decodes src to the end, then finishes or reports what stopped it.
@@ -379,3 +378,17 @@ func (s *stream) replay(rs []Response, yield func(fantasy.Event, error) bool) {
 }
 
 func clone(b []byte) []byte { return append([]byte(nil), b...) }
+
+// finishInfo returns the Info for EventFinish: the raw stop reason and
+// any trailers, or nil when there is neither.
+func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
+	var trailer http.Header
+	if s.resp != nil && len(s.resp.Trailer) > 0 {
+		trailer = s.resp.Trailer
+	}
+	if raw == "" && trailer == nil {
+		return nil
+	}
+	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
+	return &s.fin
+}

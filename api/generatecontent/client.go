@@ -98,11 +98,11 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if err != nil {
 		return nil, err
 	}
-	h := make(http.Header, len(c.Header)+len(req.Headers))
+	h := make(http.Header, len(c.Header)+len(req.Header))
 	for k, v := range c.Header {
 		h[http.CanonicalHeaderKey(k)] = v
 	}
-	for k, v := range req.Headers {
+	for k, v := range req.Header {
 		h[http.CanonicalHeaderKey(k)] = v
 	}
 	path := Path(w.Model)

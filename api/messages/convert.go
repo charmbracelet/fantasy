@@ -48,6 +48,8 @@ func effortBudget(e fantasy.Effort) int {
 		return 2048
 	case fantasy.EffortHigh:
 		return 16384
+	case fantasy.EffortXHigh:
+		return 24576
 	case fantasy.EffortMax:
 		return 32768
 	}
@@ -63,6 +65,8 @@ func effortLevel(e fantasy.Effort) string {
 		return "medium"
 	case fantasy.EffortHigh:
 		return "high"
+	case fantasy.EffortXHigh:
+		return "xhigh"
 	case fantasy.EffortMax:
 		return "max"
 	}
@@ -117,7 +121,7 @@ func NewRequest(r *fantasy.Request) (*Request, error) {
 		return nil, err
 	}
 	for _, t := range r.Tools {
-		w.Tools = append(w.Tools, Tool{Name: t.Name, Description: t.Description, InputSchema: t.Schema, CacheControl: cacheControl(t.Cache)})
+		w.Tools = append(w.Tools, Tool{Name: t.Name, Description: t.Description, InputSchema: t.Schema, CacheControl: cacheControl(t.Cache), Extra: maps.Clone(t.Extra)})
 	}
 	w.Tools = append(w.Tools, opts.Tools...)
 	if err := toolChoice(w, r.ToolChoice, opts); err != nil {

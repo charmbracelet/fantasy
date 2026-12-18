@@ -88,6 +88,8 @@ func effortBudget(e fantasy.Effort) int {
 		return 2048
 	case fantasy.EffortHigh:
 		return 16384
+	case fantasy.EffortXHigh:
+		return 24576
 	case fantasy.EffortMax:
 		return 32768
 	}
@@ -100,7 +102,7 @@ func effortLevel(e fantasy.Effort) string {
 	switch e {
 	case fantasy.EffortMinimal, fantasy.EffortLow:
 		return "low"
-	case fantasy.EffortHigh, fantasy.EffortMax:
+	case fantasy.EffortHigh, fantasy.EffortXHigh, fantasy.EffortMax:
 		return "high"
 	}
 	return "medium"
@@ -239,7 +241,7 @@ func toolConfig(w *Request, r *fantasy.Request, c *converter) error {
 	// a cachePoint over them still matches the cached prefix.
 	for i := range r.Tools {
 		t := &r.Tools[i]
-		tc.Tools = append(tc.Tools, Tool{ToolSpec: &ToolSpec{Name: t.Name, Description: t.Description, InputSchema: ToolInputSchema{JSON: t.Schema}}})
+		tc.Tools = append(tc.Tools, Tool{ToolSpec: &ToolSpec{Name: t.Name, Description: t.Description, InputSchema: ToolInputSchema{JSON: t.Schema}, Extra: maps.Clone(t.Extra)}})
 		if cp := cachePoint(t.Cache); cp != nil {
 			tc.Tools = append(tc.Tools, Tool{CachePoint: cp})
 		}

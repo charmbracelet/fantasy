@@ -95,7 +95,7 @@ func TestStreamText(t *testing.T) {
 		}
 	}
 	r := accumulate(evs)
-	if r.Text() != "Hello wörld" || r.Finish != fantasy.FinishLength || r.Info.ID != "req-1" || r.Info.Model != "m" {
+	if r.Text() != "Hello wörld" || r.Finish != fantasy.FinishLength || r.Info.FinishRaw != "max_tokens" || r.Info.ID != "req-1" || r.Info.Model != "m" {
 		t.Fatalf("response %+v", r)
 	}
 	if r.Usage != (fantasy.Usage{InputTokens: 2, OutputTokens: 20}) {

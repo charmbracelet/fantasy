@@ -64,7 +64,7 @@ func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield fu
 	b.repaired = make([]*fantasy.ToolCall, len(b.calls))
 	b.slots = make([]uint8, len(b.calls))
 	for _, c := range b.calls {
-		if !yield(ToolCall{Call: c}) {
+		if !yield(ToolStart{Call: c}) {
 			return b.collect(true)
 		}
 	}

@@ -184,6 +184,8 @@ func TestCheckStreamCatches(t *testing.T) {
 		"not a JSON string":        cat(start, fantasy.Event{Kind: fantasy.EventPartStart, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "n"}}}, fantasy.Event{Kind: fantasy.EventPartEnd, Part: &badCall}, finish),
 		"reasoning producer":       cat(start, fantasy.Event{Kind: fantasy.EventPartStart, Part: &fantasy.Part{Kind: fantasy.PartReasoning}}, fantasy.Event{Kind: fantasy.EventPartEnd, Part: &reasoning}, finish),
 		"that is not an open text": cat(start, fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"}, finish),
+		"Keepalive carrying data":  cat(start, fantasy.Event{Kind: fantasy.EventKeepalive, Index: 3}, finish),
+		"item 3 after the stream":  cat(start, finish, fantasy.Event{Kind: fantasy.EventKeepalive}),
 	} {
 		rec := &tb{TB: t}
 		stream := func(yield func(fantasy.Event, error) bool) {
@@ -203,6 +205,28 @@ func TestCheckStreamCatches(t *testing.T) {
 	drain(CheckStream(rec, "fake", "m", func(yield func(fantasy.Event, error) bool) { yield(fantasy.Event{}, errors.New("plain")) }))
 	if !rec.failed("not *fantasy.Error") {
 		t.Errorf("plain error: %q", rec.errs)
+	}
+
+	// Keepalives may come anywhere before the end, even first.
+	ka := fantasy.Event{Kind: fantasy.EventKeepalive}
+	for name, evs := range map[string][]fantasy.Event{
+		"around parts": cat(ka, start, ka, text(0, "a")[0], ka, text(0, "a")[1:], ka, finish),
+		"before error": {ka},
+	} {
+		rec = &tb{TB: t}
+		drain(CheckStream(rec, "fake", "m", func(yield func(fantasy.Event, error) bool) {
+			for _, ev := range evs {
+				if !yield(ev, nil) {
+					return
+				}
+			}
+			if name == "before error" {
+				yield(fantasy.Event{}, &fantasy.Error{Kind: fantasy.ErrOverloaded})
+			}
+		}))
+		if len(rec.errs) > 0 {
+			t.Errorf("keepalive %s: %q", name, rec.errs)
+		}
 	}
 
 	// Stopping early is the consumer's choice, not a broken stream.

@@ -228,3 +228,27 @@ func TestRequestRoundTrip(t *testing.T) {
 	}
 	sameJSON(t, string(b), in)
 }
+
+// TestEffortScale pins every fantasy.Effort to its wire level, so a new
+// level cannot fall through to the default unnoticed.
+func TestEffortScale(t *testing.T) {
+	want := map[fantasy.Effort]string{
+		fantasy.EffortDefault: "",
+		fantasy.EffortNone:    "none",
+		fantasy.EffortMinimal: "minimal",
+		fantasy.EffortLow:     "low",
+		fantasy.EffortMedium:  "medium",
+		fantasy.EffortHigh:    "high",
+		fantasy.EffortXHigh:   "xhigh",
+		fantasy.EffortMax:     "xhigh",
+	}
+	for e := fantasy.EffortDefault; e <= fantasy.EffortMax; e++ {
+		w, ok := want[e]
+		if !ok {
+			t.Fatalf("effort %d has no expectation", e)
+		}
+		if got := effort(e); got != w {
+			t.Errorf("effort %d: %v, want %v", e, got, w)
+		}
+	}
+}

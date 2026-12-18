@@ -28,6 +28,9 @@ type block struct {
 // stream turns wire events into fantasy events. It is shared by the SSE
 // path and the non-streaming path, which replays a Response through it.
 type stream struct {
+	// fin is the Info of EventFinish, a field so finishing does not
+	// allocate.
+	fin    fantasy.ResponseInfo
 	model  string // requested model, used when the response names none
 	header http.Header
 	resp   *http.Response
@@ -134,11 +137,7 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 			}
 		}
 		s.done = true
-		ev := fantasy.Event{Kind: fantasy.EventFinish, Finish: FinishReason(s.stop)}
-		if s.resp != nil && len(s.resp.Trailer) > 0 {
-			ev.Info = &fantasy.ResponseInfo{Trailer: s.resp.Trailer}
-		}
-		yield(ev, nil)
+		yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: FinishReason(s.stop), Info: s.finishInfo(s.stop)}, nil)
 		return false
 	case EventError:
 		s.err = streamError(&e.Error, s.resp)
@@ -358,3 +357,17 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 }
 
 func clone(b []byte) []byte { return append([]byte(nil), b...) }
+
+// finishInfo returns the Info for EventFinish: the raw stop reason and
+// any trailers, or nil when there is neither.
+func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
+	var trailer http.Header
+	if s.resp != nil && len(s.resp.Trailer) > 0 {
+		trailer = s.resp.Trailer
+	}
+	if raw == "" && trailer == nil {
+		return nil
+	}
+	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
+	return &s.fin
+}

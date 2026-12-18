@@ -6,6 +6,15 @@ import "charm.land/fantasy/v2"
 // delivered on the caller's goroutine, one at a time.
 type Event interface{ agentEvent() }
 
+// ResponseStart opens a model response; Info is the model's (it may be
+// nil). A model that restarts its response below Step (retrying after
+// output) sends another ResponseStart: discard what the deltas since the
+// last one built, as Step does. The deltas after the last ResponseStart
+// are exactly what ResponseDone commits.
+type ResponseStart struct {
+	Info *fantasy.ResponseInfo
+}
+
 // TextDelta appends Text to text part Index of the response.
 type TextDelta struct {
 	Index int
@@ -18,8 +27,17 @@ type ReasoningDelta struct {
 	Text  string
 }
 
+// ToolInputStart opens tool call part Index while the model streams its
+// input; CallID is the ID the call will carry in history. ToolInputDelta
+// events for it follow.
+type ToolInputStart struct {
+	Index  int
+	CallID string
+	Name   string
+}
+
 // ToolInputDelta appends Delta to the input of tool call CallID while the
-// model streams it. The input is not complete until ToolCall.
+// model streams it. The input is not complete until ToolStart.
 type ToolInputDelta struct {
 	Index  int
 	CallID string
@@ -38,11 +56,11 @@ type ResponseDone struct {
 	Rejected []ToolDone
 }
 
-// ToolCall is a complete call, sent before it is dispatched. Every
-// ToolCall is followed by exactly one ToolDone, unless the call ends up in
-// StepDone.Pending. Tools the API ran itself arrive as provider parts in
-// the response, not as ToolCall events.
-type ToolCall struct {
+// ToolStart carries a complete call, sent before it is dispatched. Every
+// ToolStart is followed by exactly one ToolDone, unless the call ends up
+// in StepDone.Pending. Tools the API ran itself arrive as provider parts
+// in the response, not as ToolStart events.
+type ToolStart struct {
 	Call fantasy.ToolCall
 }
 
@@ -85,11 +103,13 @@ type StepDone struct {
 	Pending  []fantasy.ToolCall
 }
 
+func (ResponseStart) agentEvent()  {}
 func (TextDelta) agentEvent()      {}
 func (ResponseDone) agentEvent()   {}
 func (ReasoningDelta) agentEvent() {}
+func (ToolInputStart) agentEvent() {}
 func (ToolInputDelta) agentEvent() {}
-func (ToolCall) agentEvent()       {}
+func (ToolStart) agentEvent()      {}
 func (ToolRepaired) agentEvent()   {}
 func (ToolWaiting) agentEvent()    {}
 func (ToolRunning) agentEvent()    {}

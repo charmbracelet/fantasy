@@ -1,0 +1,5 @@
+go test fuzz v1
+string("[{\"type\":\"reasoning.summary\",\"summary\":\"0\",\"format\":\":\"}]")
+string("0")
+string("0")
+byte('\x01')

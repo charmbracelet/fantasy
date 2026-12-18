@@ -91,8 +91,9 @@ func oracle(t *testing.T, body string) expected {
 			if r > 0 && (p+comp+r == total || r > comp) {
 				comp += r // xAI reports reasoning outside completion_tokens
 			}
+			cost, _ := u["cost"].(float64)
 			e.usage = e.usage.Merge(fantasy.Usage{InputTokens: p, OutputTokens: comp, ReasoningTokens: r,
-				CacheReadTokens: num(pd, "cached_tokens"), CacheWriteTokens: num(pd, "cache_write_tokens")})
+				CacheReadTokens: num(pd, "cached_tokens"), CacheWriteTokens: num(pd, "cache_write_tokens"), CostUSD: cost})
 		}
 	}
 	switch {

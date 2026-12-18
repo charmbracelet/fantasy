@@ -6,7 +6,11 @@
 // a server. Unknown members round-trip through each struct's Extra field.
 package chatcompletions
 
-import "encoding/json/jsontext"
+import (
+	"encoding/json/jsontext"
+
+	"charm.land/fantasy/v2"
+)
 
 // API is the wire API name used in errors, options and reasoning Producer.
 const API = "chatcompletions"
@@ -235,6 +239,12 @@ type Delta struct {
 	Refusal          string                    `json:"refusal,omitzero"`
 	ToolCalls        []ToolCall                `json:"tool_calls,omitzero"`
 	Extra            map[string]jsontext.Value `json:",embed"`
+	// ReasoningParts are reasoning pieces an adapter's MemberFunc decoded
+	// from vendor members (OpenRouter's reasoning_details). When set they
+	// replace the reasoning text fields: each piece's Text extends the open
+	// reasoning part with the same Producer, and a piece with Signature or
+	// Encrypted completes it.
+	ReasoningParts []fantasy.Reasoning `json:"-"`
 }
 
 // Thinking returns the reasoning text, whichever field carried it.
@@ -271,12 +281,14 @@ type ResponseChoice struct {
 // Usage counts tokens. PromptTokens includes cached tokens; whether
 // CompletionTokens includes reasoning tokens varies by server.
 type Usage struct {
-	PromptTokens            int64                     `json:"prompt_tokens"`
-	CompletionTokens        int64                     `json:"completion_tokens"`
-	TotalTokens             int64                     `json:"total_tokens"`
-	PromptTokensDetails     PromptTokensDetails       `json:"prompt_tokens_details,omitzero"`
-	CompletionTokensDetails CompletionTokensDetails   `json:"completion_tokens_details,omitzero"`
-	Extra                   map[string]jsontext.Value `json:",embed"`
+	PromptTokens            int64                   `json:"prompt_tokens"`
+	CompletionTokens        int64                   `json:"completion_tokens"`
+	TotalTokens             int64                   `json:"total_tokens"`
+	PromptTokensDetails     PromptTokensDetails     `json:"prompt_tokens_details,omitzero"`
+	CompletionTokensDetails CompletionTokensDetails `json:"completion_tokens_details,omitzero"`
+	// Cost is the charge in USD, reported by OpenRouter and Vercel.
+	Cost  float64                   `json:"cost,omitzero"`
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // PromptTokensDetails breaks down PromptTokens.

@@ -1,0 +1,103 @@
+// Package vercel runs models through Vercel AI Gateway's Chat Completions
+// API. Models are named "vendor/model", e.g. "anthropic/claude-sonnet-4".
+//
+// Like OpenRouter, the gateway streams reasoning_details, which become
+// reasoning parts that replay to the same model, and reports usage.cost as
+// Usage.CostUSD. Claude prompts get cache_control from Part.Cache.
+package vercel
+
+import (
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/chatcompletions"
+	"charm.land/fantasy/v2/internal/gateway"
+	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/transport"
+)
+
+const (
+	// DefaultURL is the gateway's API base URL.
+	DefaultURL = "https://ai-gateway.vercel.sh/v1"
+	// EnvAPIKey is the conventional variable for the key.
+	EnvAPIKey = "AI_GATEWAY_API_KEY"
+	// Name is the Options API name and the gateway in reasoning
+	// Producers: "vercel/<format>:<model>".
+	Name = "vercel"
+)
+
+// New returns a client for the gateway authorized with apiKey.
+func New(apiKey string) *chatcompletions.Client {
+	return &chatcompletions.Client{
+		Client:  transport.Client{BaseURL: DefaultURL, Auth: transport.Bearer(apiKey)},
+		Adapter: Adapter(nil),
+	}
+}
+
+// Adapter returns the gateway hooks, for clients built by hand. defaults
+// apply to requests that carry no *Options; it may be nil.
+func Adapter(defaults *Options) chatcompletions.Adapter {
+	return chatcompletions.Adapter{Hooks: func(req *fantasy.Request) chatcompletions.Hooks {
+		o, ok := fantasy.OptionFor[*Options](req)
+		if !ok {
+			o = defaults
+		}
+		if o == nil {
+			o = &Options{}
+		}
+		return gateway.Hooks(Name, req, func(w *chatcompletions.Request) error {
+			o.apply(w, req.Reasoning)
+			return nil
+		})
+	}}
+}
+
+// Options are AI Gateway request settings; put one in
+// fantasy.Request.Options. Members set in Request.Extra win.
+type Options struct {
+	// Gateway is providerOptions.gateway: routing and fallbacks.
+	Gateway *Gateway
+	// Reasoning replaces the reasoning object derived from
+	// fantasy.Request.Reasoning.
+	Reasoning *Reasoning
+}
+
+// API implements fantasy.Option.
+func (*Options) API() string { return Name }
+
+// Gateway routes the request.
+type Gateway struct {
+	Order             []string // provider slugs to try in order
+	Only              []string // provider slugs to allow
+	Models            []string // fallback models, tried in order
+	ZeroDataRetention *bool
+}
+
+// Reasoning is the gateway's reasoning object. Set Effort or MaxTokens.
+type Reasoning struct {
+	Effort    string // "none", "minimal", "low", "medium", "high" or "xhigh"
+	MaxTokens int
+	Exclude   bool // think, but leave reasoning out of the response
+	Enabled   *bool
+}
+
+func (o *Options) apply(w *chatcompletions.Request, rc *fantasy.ReasoningConfig) {
+	switch r := o.Reasoning; {
+	case r != nil:
+		gateway.SetReasoning(w, gateway.Reasoning{Effort: r.Effort, MaxTokens: r.MaxTokens, Exclude: r.Exclude, Enabled: r.Enabled})
+	case rc != nil:
+		gateway.SetReasoning(w, gateway.ReasoningOf(rc))
+	}
+	if g := o.Gateway; g != nil {
+		e := jsonw.Enc{}
+		po := e.Object(nil)
+		if po.Name("gateway") {
+			o := e.Object(nil)
+			gateway.Strings(&o, &e, "order", g.Order)
+			gateway.Strings(&o, &e, "only", g.Only)
+			gateway.Strings(&o, &e, "models", g.Models)
+			o.Bool("zeroDataRetention", g.ZeroDataRetention)
+			o.End()
+		}
+		po.End()
+		gateway.SetDefault(w, "providerOptions", e.B)
+	}
+}

@@ -42,6 +42,10 @@ func convertError(msg string) error {
 
 // NewRequest converts req to a wire request. opts may be nil.
 func NewRequest(req *fantasy.Request, opts *Options) (*Request, error) {
+	return newRequest(req, opts, nil)
+}
+
+func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, error) {
 	if opts == nil {
 		opts = &Options{}
 	}
@@ -98,8 +102,18 @@ func NewRequest(req *fantasy.Request, opts *Options) (*Request, error) {
 			return nil, err
 		}
 		r.Messages = append(r.Messages, Message{Role: RoleSystem, Content: c})
+		if hook != nil {
+			m := &r.Messages[0]
+			for i := range req.System {
+				extra := &m.Extra
+				if m.Content.Parts != nil {
+					extra = &m.Content.Parts[i].Extra
+				}
+				hook(&req.System[i], m, extra)
+			}
+		}
 	}
-	c := converter{r: r, opts: opts, model: req.Model}
+	c := converter{r: r, opts: opts, model: req.Model, hook: hook}
 	for i := range req.Messages {
 		if err := c.message(&req.Messages[i]); err != nil {
 			return nil, err
@@ -149,12 +163,17 @@ type converter struct {
 	r     *Request
 	opts  *Options
 	model string // replay reasoning produced for this model
+	hook  PartFunc
 	// media holds tool-result files; a user message carrying them may only
 	// follow the whole run of tool messages.
 	media []ContentPart
 }
 
-func (c *converter) add(m Message) { c.r.Messages = append(c.r.Messages, m) }
+// add appends m and returns the stored copy.
+func (c *converter) add(m Message) *Message {
+	c.r.Messages = append(c.r.Messages, m)
+	return &c.r.Messages[len(c.r.Messages)-1]
+}
 
 func (c *converter) flushMedia() {
 	if len(c.media) > 0 {
@@ -178,7 +197,7 @@ func (c *converter) message(m *fantasy.Message) error {
 			if p.Kind != fantasy.PartToolResult || p.ToolResult == nil {
 				return convertError("tool messages can only hold tool results, got " + p.Kind.String())
 			}
-			if err := c.toolResult(p.ToolResult); err != nil {
+			if err := c.toolResult(p); err != nil {
 				return err
 			}
 		}
@@ -190,24 +209,30 @@ func (c *converter) message(m *fantasy.Message) error {
 func (c *converter) user(m *fantasy.Message) error {
 	simple := len(m.Parts) == 1 && m.Parts[0].Kind == fantasy.PartText
 	if simple {
-		c.add(Message{Role: RoleUser, Content: TextContent(m.Parts[0].Text)})
+		out := c.add(Message{Role: RoleUser, Content: TextContent(m.Parts[0].Text)})
+		if c.hook != nil {
+			c.hook(&m.Parts[0], out, &out.Extra)
+		}
 		return nil
 	}
 	parts := make([]ContentPart, 0, len(m.Parts))
+	var from []int // the fantasy part behind each content part
 	for i := range m.Parts {
 		p := &m.Parts[i]
 		switch p.Kind {
 		case fantasy.PartText:
 			parts = append(parts, ContentPart{Type: PartText, Text: p.Text})
+			from = append(from, i)
 		case fantasy.PartFile:
 			fp, err := filePart(p.File)
 			if err != nil {
 				return err
 			}
 			parts = append(parts, fp)
+			from = append(from, i)
 		case fantasy.PartToolResult:
 			// Tolerate results filed under the user role.
-			if err := c.toolResult(p.ToolResult); err != nil {
+			if err := c.toolResult(p); err != nil {
 				return err
 			}
 		default:
@@ -216,7 +241,12 @@ func (c *converter) user(m *fantasy.Message) error {
 	}
 	if len(parts) > 0 {
 		c.flushMedia()
-		c.add(Message{Role: RoleUser, Content: Content{Parts: parts}})
+		out := c.add(Message{Role: RoleUser, Content: Content{Parts: parts}})
+		if c.hook != nil {
+			for j, i := range from {
+				c.hook(&m.Parts[i], out, &out.Content.Parts[j].Extra)
+			}
+		}
 	}
 	return nil
 }
@@ -235,14 +265,7 @@ func (c *converter) assistant(m *fantasy.Message) error {
 			}
 			text.WriteString(p.Text)
 		case fantasy.PartReasoning:
-			r := p.Reasoning
-			if r == nil || r.Text == "" || !(r.From(API, c.model) || c.opts.ReplayReasoning) {
-				continue
-			}
-			if reasoning.Len() > 0 {
-				reasoning.WriteByte('\n')
-			}
-			reasoning.WriteString(r.Text)
+			// Below, once the tool calls are known.
 		case fantasy.PartToolCall:
 			tc := p.ToolCall
 			if tc == nil {
@@ -258,18 +281,50 @@ func (c *converter) assistant(m *fantasy.Message) error {
 	} else {
 		out.Content = TextContent(text.String())
 	}
+	calls := 0
+	for i := range m.Parts {
+		p := &m.Parts[i]
+		switch {
+		case p.Kind == fantasy.PartText && c.hook != nil:
+			c.hook(p, &out, &out.Extra)
+		case p.Kind == fantasy.PartToolCall && p.ToolCall != nil:
+			if c.hook != nil {
+				c.hook(p, &out, &out.ToolCalls[calls].Extra)
+			}
+			calls++
+		}
+	}
+	for i := range m.Parts {
+		p := &m.Parts[i]
+		if p.Kind != fantasy.PartReasoning || c.hook != nil && c.hook(p, &out, &out.Extra) {
+			continue
+		}
+		r := p.Reasoning
+		if r == nil || r.Text == "" || !(r.From(API, c.model) || c.opts.ReplayReasoning) {
+			continue
+		}
+		if reasoning.Len() > 0 {
+			reasoning.WriteByte('\n')
+		}
+		reasoning.WriteString(r.Text)
+	}
 	out.ReasoningContent = reasoning.String()
-	if out.Content.IsZero() && out.ToolCalls == nil && out.ReasoningContent == "" {
+	if out.Content.IsZero() && out.ToolCalls == nil && out.ReasoningContent == "" && len(out.Extra) == 0 {
 		return nil // nothing the API would accept
 	}
 	c.add(out)
 	return nil
 }
 
-func (c *converter) toolResult(tr *fantasy.ToolResult) error {
+// toolResult adds the tool message for p, a tool result part.
+func (c *converter) toolResult(p *fantasy.Part) error {
+	tr := p.ToolResult
+	if tr == nil {
+		return convertError("tool result part without a result")
+	}
 	// One text part is the common case; avoid copying large outputs.
 	if len(tr.Parts) == 1 && tr.Parts[0].Kind == fantasy.PartText {
-		c.add(Message{Role: RoleTool, ToolCallID: tr.CallID, Content: TextContent(tr.Parts[0].Text)})
+		c.addResult(p, Message{Role: RoleTool, ToolCallID: tr.CallID, Content: TextContent(tr.Parts[0].Text)})
 		return nil
 	}
 	var text strings.Builder
@@ -297,8 +352,15 @@ func (c *converter) toolResult(tr *fantasy.ToolResult) error {
 	if content == "" && files > 0 {
 		content = "The tool returned files; see the following user message."
 	}
-	c.add(Message{Role: RoleTool, ToolCallID: tr.CallID, Content: TextContent(content)})
+	c.addResult(p, Message{Role: RoleTool, ToolCallID: tr.CallID, Content: TextContent(content)})
 	return nil
+}
+
+func (c *converter) addResult(p *fantasy.Part, m Message) {
+	out := c.add(m)
+	if c.hook != nil {
+		c.hook(p, out, &out.Extra)
+	}
 }
 
 // filePart maps a file: images to image_url, wav/mp3 to input_audio, PDF

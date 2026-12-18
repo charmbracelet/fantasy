@@ -6,6 +6,7 @@ import (
 	"errors"
 	"iter"
 	"strings"
+	"testing"
 
 	"charm.land/fantasy/v2"
 )
@@ -13,9 +14,25 @@ import (
 // check wraps m so every stream it returns is checked against the
 // contract in fantasy.Model's doc comment, and logged for the scenario.
 func (e *Env) check(m fantasy.Model) fantasy.Model {
+	return check(e.T, e.Target.API, m, func(evs []fantasy.Event) {
+		e.mu.Lock()
+		e.logs = append(e.logs, evs)
+		e.mu.Unlock()
+	})
+}
+
+// Check wraps m so every stream it returns is checked against the contract
+// in fantasy.Model's doc comment. Reasoning and provider parts must come
+// from ProducerOf(api, model), or for a gateway that passes reasoning
+// through in several formats, ProducerOf(api+"/"+format, model).
+func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
+	return check(t, api, m, nil)
+}
+
+func check(t testing.TB, api string, m fantasy.Model, log func([]fantasy.Event)) fantasy.Model {
 	return fantasy.ModelFunc(func(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 		return func(yield func(fantasy.Event, error) bool) {
-			c := &contract{e: e, model: req.Model, open: map[int]*openPart{}}
+			c := &contract{t: t, api: api, log: log, model: req.Model, open: map[int]*openPart{}}
 			defer c.done()
 			for ev, err := range m.Stream(ctx, req) {
 				c.add(ev, err)
@@ -34,7 +51,9 @@ type openPart struct {
 }
 
 type contract struct {
-	e       *Env
+	t       testing.TB
+	api     string
+	log     func([]fantasy.Event)
 	model   string
 	events  []fantasy.Event
 	open    map[int]*openPart
@@ -46,8 +65,8 @@ type contract struct {
 }
 
 func (c *contract) fail(format string, args ...any) {
-	c.e.T.Helper()
-	c.e.T.Errorf("stream contract: "+format, args...)
+	c.t.Helper()
+	c.t.Errorf("stream contract: "+format, args...)
 }
 
 func (c *contract) add(ev fantasy.Event, err error) {
@@ -145,8 +164,8 @@ func (c *contract) partEnd(ev fantasy.Event, p *openPart) {
 		if r.Text != d {
 			c.fail("reasoning part %d text differs from its deltas", ev.Index)
 		}
-		if want := fantasy.ProducerOf(c.e.Target.API, c.model); r.Producer != want {
-			c.fail("reasoning producer %q, want %q", r.Producer, want)
+		if !c.producedHere(r.Producer) {
+			c.fail("reasoning producer %q, want %q", r.Producer, fantasy.ProducerOf(c.api, c.model))
 		}
 	case fantasy.PartToolCall:
 		tc := part.ToolCall
@@ -163,16 +182,25 @@ func (c *contract) partEnd(ev fantasy.Event, p *openPart) {
 			c.fail("provider part %d is incomplete: %+v", ev.Index, pv)
 			return
 		}
-		if want := fantasy.ProducerOf(c.e.Target.API, c.model); pv.Producer != want {
-			c.fail("provider part producer %q, want %q", pv.Producer, want)
+		if !c.producedHere(pv.Producer) {
+			c.fail("provider part producer %q, want %q", pv.Producer, fantasy.ProducerOf(c.api, c.model))
 		}
 	}
 }
 
+func (c *contract) producedHere(p string) bool {
+	if p == fantasy.ProducerOf(c.api, c.model) {
+		return true
+	}
+	api, model, ok := strings.Cut(p, ":")
+	format, sub := strings.CutPrefix(api, c.api+"/")
+	return ok && sub && format != "" && model == c.model
+}
+
 func (c *contract) done() {
-	c.e.mu.Lock()
-	c.e.logs = append(c.e.logs, c.events)
-	c.e.mu.Unlock()
+	if c.log != nil {
+		c.log(c.events)
+	}
 	if !c.stopped && c.err == nil && !c.finish {
 		c.fail("stream ended without EventFinish or an error")
 	}

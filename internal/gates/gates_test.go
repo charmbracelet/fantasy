@@ -139,15 +139,18 @@ func hasGoMod(dir string) bool {
 // baseline: measured size plus a few percent of headroom.
 var budgets = map[string]int64{
 	"core":             32 << 10,  // measured 27 KiB
-	"chatcompletions":  312 << 10, // measured 294 KiB before reasoning tags
+	"chatcompletions":  320 << 10, // measured 308 KiB with adapter hooks
 	"messages":         304 << 10, // measured 289 KiB
 	"bedrock":          336 << 10, // messages + eventstream + adapter; measured 318 KiB
-	"bedrock-chat":     312 << 10, // chatcompletions + NewChat; measured 296 KiB
+	"bedrock-chat":     320 << 10, // chatcompletions + NewChat; measured 310 KiB
 	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse
 	"generatecontent":  336 << 10, // measured 318 KiB
 	"responses":        320 << 10, // measured 303 KiB
 	"vertex-gemini":    344 << 10, // generatecontent + adapter; measured 330 KiB
 	"vertex-anthropic": 312 << 10, // messages + adapter; measured 294 KiB
+	"azure":            320 << 10, // chatcompletions + URL parsing; measured 311 KiB
+	"openrouter":       344 << 10, // chatcompletions + gateway codec + options; measured 336 KiB
+	"vercel":           344 << 10, // as openrouter; measured 335 KiB
 }
 
 func TestBinarySize(t *testing.T) {

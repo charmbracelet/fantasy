@@ -98,7 +98,7 @@ func (d *ChunkDecoder) contentPart(p *ContentPart) {
 				}
 			}
 		default:
-			d.extra(&p.Extra, k)
+			d.extra(p, &p.Extra, k)
 		}
 	}
 }

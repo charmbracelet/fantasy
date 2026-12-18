@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"errors"
+	"strconv"
 )
 
 // This file maps chunk JSON onto the wire types; scanner.go is the lexer.
@@ -17,12 +18,22 @@ type ChunkDecoder struct {
 	// KeepExtra collects unknown members into the Extra maps. It costs
 	// allocations per chunk, so it is off on the hot path.
 	KeepExtra bool
+	// Member, when set, receives the members the decoder does not model;
+	// they are skipped unread otherwise, so the hook costs nothing when nil.
+	Member MemberFunc
 
 	s       scanner
 	ints    []int
+	key     []byte
 	usage   Usage
 	errBody ErrorBody
 }
+
+// MemberFunc receives a member the decoder does not model and the object
+// holding it: *Chunk, *Choice, *Delta, *ToolCall or *Usage. value is one
+// syntactically valid JSON value (names may repeat, UTF-8 may be invalid).
+// name and value are valid only during the call. An error fails the chunk.
+type MemberFunc func(in any, name, value []byte) error
 
 // Decode parses data into c. Slices and pointers in c may alias the
 // decoder's memory and stay valid only until the next Decode.
@@ -79,7 +90,7 @@ func (d *ChunkDecoder) chunk(c *Chunk) error {
 				c.Error = &d.errBody
 			}
 		default:
-			d.extra(&c.Extra, k)
+			d.extra(c, &c.Extra, k)
 		}
 	}
 	c.Choices = choices
@@ -105,7 +116,11 @@ func (d *ChunkDecoder) choice(ch *Choice) {
 	prevFinish, prevRole := ch.FinishReason, ch.Delta.Role
 	ch.Index, ch.FinishReason = 0, ""
 	clear(ch.Extra)
+	parts := ch.Delta.ReasoningParts
 	ch.Delta = Delta{ToolCalls: ch.Delta.ToolCalls[:0], Extra: ch.Delta.Extra}
+	if parts != nil { // only hooked streams have any; keep the hot reset small
+		ch.Delta.ReasoningParts = parts[:0]
+	}
 	clear(ch.Delta.Extra)
 	for k := s.first(); k != nil; k = s.next() {
 		switch string(k) {
@@ -117,7 +132,7 @@ func (d *ChunkDecoder) choice(ch *Choice) {
 		case "finish_reason":
 			ch.FinishReason = s.str(prevFinish)
 		default:
-			d.extra(&ch.Extra, k)
+			d.extra(ch, &ch.Extra, k)
 		}
 	}
 }
@@ -141,7 +156,7 @@ func (d *ChunkDecoder) delta(dl *Delta, prevRole string) {
 		case "tool_calls":
 			dl.ToolCalls = d.toolCalls(dl.ToolCalls)
 		default:
-			d.extra(&dl.Extra, k)
+			d.extra(dl, &dl.Extra, k)
 		}
 	}
 }
@@ -195,7 +210,7 @@ func (d *ChunkDecoder) toolCall(tc *ToolCall) {
 				}
 			}
 		default:
-			d.extra(&tc.Extra, k)
+			d.extra(tc, &tc.Extra, k)
 		}
 	}
 }
@@ -246,28 +261,52 @@ func (d *ChunkDecoder) usageValue() *Usage {
 					s.skip()
 				}
 			}
+		case "cost":
+			u.Cost = s.float()
 		default:
-			d.extra(&u.Extra, k)
+			d.extra(u, &u.Extra, k)
 		}
 	}
 	return u
 }
 
-// extra records an unknown member when KeepExtra is set, else skips it.
-func (d *ChunkDecoder) extra(m *map[string]jsontext.Value, name []byte) {
-	if !d.KeepExtra {
+// extra hands an unknown member of in to Member, records it when KeepExtra
+// is set, or skips it.
+func (d *ChunkDecoder) extra(in any, m *map[string]jsontext.Value, name []byte) {
+	if !d.KeepExtra && d.Member == nil {
 		d.s.skip()
 		return
 	}
-	k := string(name)
+	// Skipping the value may reuse name's buffer.
+	d.key = append(d.key[:0], name...)
+	k := d.key
 	v := d.s.skip()
 	if d.s.err != nil {
+		return
+	}
+	if d.Member != nil {
+		if err := d.Member(in, k, v); err != nil {
+			d.s.fail(err)
+			return
+		}
+	}
+	if !d.KeepExtra {
 		return
 	}
 	if *m == nil {
 		*m = make(map[string]jsontext.Value)
 	}
-	(*m)[k] = bytes.Clone(v)
+	(*m)[string(k)] = bytes.Clone(v)
+}
+
+// float reads a number; anything else reads as 0.
+func (s *scanner) float() float64 {
+	if c := s.peek(); c != '-' && (c < '0' || c > '9') {
+		s.skip()
+		return 0
+	}
+	f, _ := strconv.ParseFloat(string(s.number()), 64)
+	return f
 }
 
 // text reads string content, or joins the text parts of array content

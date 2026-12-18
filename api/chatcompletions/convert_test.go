@@ -184,6 +184,7 @@ func FuzzChunkDecoder(f *testing.F) {
 		`{"error":"boom"}`,
 		`{"choices":[{"delta":null}],"usage":null}`,
 		`{"choices":[{"delta":{"reasoning":"r","reasoning_content":"c","reasoning_text":"t","refusal":"no"}}]}`,
+		`{"provider":"P","choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"x"}]}}],"usage":{"cost":1.25e-5,"cost_details":{"upstream_inference_cost":null}}}`,
 	} {
 		f.Add([]byte(s))
 	}
@@ -221,6 +222,24 @@ func FuzzChunkDecoder(f *testing.F) {
 				t.Fatalf("extra %q: hand has %v", k, slices.Collect(maps.Keys(cx.Extra)))
 			}
 		}
+		// Member sees the same top-level unknown members, with their values.
+		seen := map[string]bool{}
+		dm := ChunkDecoder{Member: func(in any, name, value []byte) error {
+			if _, top := in.(*Chunk); top {
+				if !jsontext.Value(value).IsValid(lenient...) {
+					t.Fatalf("member %q value %q is not one JSON value", name, value)
+				}
+				seen[string(name)] = true
+			}
+			return nil
+		}}
+		var cm Chunk
+		if err := dm.Decode(data, &cm); err != nil {
+			t.Fatal(err)
+		}
+		if len(seen) != len(ref.Extra) {
+			t.Fatalf("member saw %v, reference extra %v", slices.Collect(maps.Keys(seen)), slices.Collect(maps.Keys(ref.Extra)))
+		}
 		r := Chunk(ref)
 		if c.ID != r.ID || c.Model != r.Model || len(c.Choices) != len(r.Choices) {
 			t.Fatalf("hand %+v\nref %+v", c, r)
@@ -237,7 +256,7 @@ func FuzzChunkDecoder(f *testing.F) {
 				}
 			}
 		}
-		if (c.Usage == nil) != (r.Usage == nil) || c.Usage != nil && (c.Usage.PromptTokens != r.Usage.PromptTokens || c.Usage.CompletionTokensDetails != r.Usage.CompletionTokensDetails || c.Usage.PromptTokensDetails != r.Usage.PromptTokensDetails) {
+		if (c.Usage == nil) != (r.Usage == nil) || c.Usage != nil && (c.Usage.PromptTokens != r.Usage.PromptTokens || c.Usage.CompletionTokensDetails != r.Usage.CompletionTokensDetails || c.Usage.PromptTokensDetails != r.Usage.PromptTokensDetails || c.Usage.Cost != r.Usage.Cost) {
 			t.Fatalf("usage: hand %+v ref %+v", c.Usage, r.Usage)
 		}
 	})

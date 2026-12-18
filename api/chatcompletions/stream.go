@@ -2,6 +2,7 @@ package chatcompletions
 
 import (
 	"bytes"
+	"cmp"
 	"iter"
 	"net/http"
 	"strconv"
@@ -27,6 +28,9 @@ type part struct {
 	done bool
 	id   string // tool calls only
 	name string
+	// Reasoning from Delta.ReasoningParts; producer "" means the stream's.
+	producer       string
+	sig, encrypted []byte
 }
 
 type stream struct {
@@ -131,6 +135,9 @@ func (s *stream) run(src sse.Source, reply []byte, trailer func() http.Header) {
 
 func (s *stream) handle(c *Chunk) bool {
 	if !s.started {
+		if c.ID == "" && len(c.Choices) == 0 && c.Usage == nil {
+			return true // Azure's prompt_filter_results preamble
+		}
 		s.started = true
 		if !s.emit(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: c.ID, Model: c.Model, Header: s.header}}) {
 			return false
@@ -147,7 +154,13 @@ func (s *stream) handle(c *Chunk) bool {
 		d := &ch.Delta
 		// Reasoning before content: batching servers put the reasoning tail
 		// and the first answer token in one delta.
-		if t := d.Thinking(); t != "" && (!s.settle() || !s.appendText(fantasy.PartReasoning, t)) {
+		if len(d.ReasoningParts) > 0 {
+			for j := range d.ReasoningParts {
+				if !s.settle() || !s.reasoningPiece(&d.ReasoningParts[j]) {
+					return false
+				}
+			}
+		} else if t := d.Thinking(); t != "" && (!s.settle() || !s.appendText(fantasy.PartReasoning, t)) {
 			return false
 		}
 		if d.Content != "" {
@@ -199,8 +212,39 @@ func (s *stream) appendText(kind fantasy.PartKind, delta string) bool {
 			return false
 		}
 	}
+	if delta == "" {
+		return true
+	}
 	s.parts[*open].text.WriteString(delta)
 	return s.emit(fantasy.Event{Kind: ev, Index: *open, Delta: delta})
+}
+
+// reasoningPiece extends the open reasoning part when r has its producer,
+// else starts a new one; a piece carrying Signature or Encrypted completes
+// the part, so the next piece starts another.
+func (s *stream) reasoningPiece(r *fantasy.Reasoning) bool {
+	if r.Text == "" && len(r.Signature) == 0 && len(r.Encrypted) == 0 {
+		return true
+	}
+	if at := s.reasoning; at >= 0 && cmp.Or(s.parts[at].producer, s.producer) != r.Producer {
+		s.parts[at].done = true
+		s.reasoning = -1
+		if !s.flush() {
+			return false
+		}
+	}
+	if !s.appendText(fantasy.PartReasoning, r.Text) {
+		return false
+	}
+	p := s.parts[s.reasoning]
+	p.producer = r.Producer
+	if len(r.Signature) == 0 && len(r.Encrypted) == 0 {
+		return true
+	}
+	p.sig, p.encrypted = r.Signature, r.Encrypted
+	p.done = true
+	s.reasoning = -1
+	return s.flush()
 }
 
 // settle resolves held-back tag text before a non-content event, so parts
@@ -334,7 +378,7 @@ func (s *stream) flush() bool {
 func (s *stream) complete(p *part) *fantasy.Part {
 	switch p.kind {
 	case fantasy.PartReasoning:
-		return &fantasy.Part{Kind: p.kind, Reasoning: &fantasy.Reasoning{Text: p.text.String(), Producer: s.producer}}
+		return &fantasy.Part{Kind: p.kind, Reasoning: &fantasy.Reasoning{Text: p.text.String(), Signature: p.sig, Encrypted: p.encrypted, Producer: cmp.Or(p.producer, s.producer)}}
 	case fantasy.PartToolCall:
 		in, invalid := normalizeToolInput(p.text.String())
 		return &fantasy.Part{Kind: p.kind, ToolCall: &fantasy.ToolCall{ID: p.id, Name: p.name, Input: in, Invalid: invalid}}
@@ -450,5 +494,6 @@ func MapUsage(u *Usage) fantasy.Usage {
 		CacheWriteTokens: u.PromptTokensDetails.CacheWriteTokens,
 		OutputTokens:     out,
 		ReasoningTokens:  rt,
+		CostUSD:          u.Cost,
 	}
 }

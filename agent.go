@@ -1064,7 +1064,12 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 	}
 
 	if opts.OnAgentFinish != nil {
-		_ = opts.OnAgentFinish(agentResult)
+		if err := opts.OnAgentFinish(agentResult); err != nil {
+			if opts.OnError != nil {
+				opts.OnError(err)
+			}
+			return nil, err
+		}
 	}
 
 	return agentResult, nil

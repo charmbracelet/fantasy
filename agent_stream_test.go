@@ -60,6 +60,37 @@ func (e *EchoTool) Run(ctx context.Context, params ToolCall) (ToolResponse, erro
 	return NewTextResponse("Echo: " + input.Message), nil
 }
 
+func TestStreamingAgentOnAgentFinishError(t *testing.T) {
+	t.Parallel()
+
+	var requests int
+	model := &mockLanguageModel{
+		streamFunc: func(context.Context, Call) (StreamResponse, error) {
+			requests++
+			return func(yield func(StreamPart) bool) {
+				yield(StreamPart{Type: StreamPartTypeFinish, FinishReason: FinishReasonStop})
+			}, nil
+		},
+	}
+
+	wantErr := errors.New("could not save the transcript")
+	var reported []error
+	_, err := NewAgent(model).Stream(t.Context(), AgentStreamCall{
+		Prompt: "Summarize this session",
+		OnAgentFinish: func(result *AgentResult) error {
+			require.Len(t, result.Steps, 1)
+			return wantErr
+		},
+		OnError: func(err error) {
+			reported = append(reported, err)
+		},
+	})
+
+	require.Equal(t, 1, requests)
+	require.ErrorIs(t, err, wantErr)
+	require.Equal(t, []error{wantErr}, reported)
+}
+
 // TestStreamingAgentCallbacks tests that all streaming callbacks are called correctly
 func TestStreamingAgentCallbacks(t *testing.T) {
 	t.Parallel()

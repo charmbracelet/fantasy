@@ -545,6 +545,51 @@ func TestToPrompt_DropsEmptyMessages(t *testing.T) {
 	})
 }
 
+func TestToPrompt_ToolResultMedia(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		mediaType string
+		wantJSON  string
+		warn      bool
+	}{
+		{"image/png", `[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}},{"type":"text","text":"done"}]`, false},
+		{"application/pdf", `[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AQID"}},{"type":"text","text":"done"}]`, false},
+		{"audio/wav", `[{"type":"text","text":"done"}]`, true},
+	} {
+		t.Run(tc.mediaType, func(t *testing.T) {
+			t.Parallel()
+
+			_, messages, warnings := toPrompt(fantasy.Prompt{{
+				Role: fantasy.MessageRoleTool,
+				Content: []fantasy.MessagePart{fantasy.ToolResultPart{
+					ToolCallID: "call_123",
+					Output: fantasy.ToolResultOutputContentMedia{
+						Data:      "AQID",
+						MediaType: tc.mediaType,
+						Text:      "done",
+					},
+				}},
+			}}, true)
+
+			require.Len(t, messages, 1)
+			require.Len(t, messages[0].Content, 1)
+			result := messages[0].Content[0].OfToolResult
+			require.NotNil(t, result)
+			require.Equal(t, "call_123", result.ToolUseID)
+			data, err := json.Marshal(result.Content)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.wantJSON, string(data))
+			if tc.warn {
+				require.Len(t, warnings, 1)
+				require.Contains(t, warnings[0].Message, tc.mediaType)
+			} else {
+				require.Empty(t, warnings)
+			}
+		})
+	}
+}
+
 func TestParseContextTooLargeError(t *testing.T) {
 	t.Parallel()
 

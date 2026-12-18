@@ -39,7 +39,15 @@ type Client struct {
 	Adapter Adapter
 }
 
-var _ fantasy.Model = (*Client)(nil)
+var (
+	_ fantasy.Model     = (*Client)(nil)
+	_ fantasy.Describer = (*Client)(nil)
+)
+
+// Describe implements fantasy.Describer.
+func (c *Client) Describe() fantasy.Description {
+	return fantasy.Description{API: API, BaseURL: c.BaseURL}
+}
 
 // New returns a client for the Gemini API authorized with apiKey.
 func New(apiKey string) *Client {

@@ -128,3 +128,20 @@ func TestCollectOrdersPartsByIndex(t *testing.T) {
 		t.Fatalf("parts out of order: %q", r.Text())
 	}
 }
+
+func TestErrorString(t *testing.T) {
+	for _, tc := range []struct {
+		e    Error
+		want string
+	}{
+		{Error{Kind: ErrRateLimit, API: "messages", Status: 429, Message: "slow"}, "messages: rate_limit (429): slow"},
+		{Error{Kind: ErrTransient, API: "messages", Message: "reset"}, "messages: transient: reset"},
+		{Error{Kind: ErrCanceled, Cause: context.Canceled}, "canceled: context canceled"},
+		{Error{Kind: ErrAuth, Status: 401, Message: "no"}, "auth (401): no"},
+		{Error{Kind: ErrOverloaded, API: "x"}, "x: overloaded"},
+	} {
+		if got := tc.e.Error(); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}

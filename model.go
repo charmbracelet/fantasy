@@ -25,7 +25,10 @@ func (f ModelFunc) Stream(ctx context.Context, req *Request) iter.Seq2[Event, er
 	return f(ctx, req)
 }
 
-// Middleware wraps a Model.
+// Middleware wraps a Model. A wrapper should be a type with an
+// Unwrap() Model method returning the model it wraps, as errors use
+// Unwrap() error, so Describe and other optional interfaces are found
+// through it; a ModelFunc hides what it wraps.
 type Middleware func(Model) Model
 
 // Wrap applies mw to m; the first middleware is the outermost.

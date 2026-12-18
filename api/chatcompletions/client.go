@@ -58,7 +58,15 @@ type Client struct {
 	Options Options
 }
 
-var _ fantasy.Model = (*Client)(nil)
+var (
+	_ fantasy.Model     = (*Client)(nil)
+	_ fantasy.Describer = (*Client)(nil)
+)
+
+// Describe implements fantasy.Describer.
+func (c *Client) Describe() fantasy.Description {
+	return fantasy.Description{API: API, BaseURL: c.BaseURL}
+}
 
 // Stream sends req and streams the response events.
 func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {

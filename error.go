@@ -69,10 +69,17 @@ func (e *Error) Error() string {
 	if msg == "" && e.Cause != nil {
 		msg = e.Cause.Error()
 	}
+	s := e.Kind.String()
 	if e.Status != 0 {
-		return fmt.Sprintf("%s: %s (%d): %s", e.API, e.Kind, e.Status, msg)
+		s = fmt.Sprintf("%s (%d)", s, e.Status)
 	}
-	return fmt.Sprintf("%s: %s: %s", e.API, e.Kind, msg)
+	if e.API != "" {
+		s = e.API + ": " + s
+	}
+	if msg == "" {
+		return s
+	}
+	return s + ": " + msg
 }
 
 func (e *Error) Unwrap() error { return e.Cause }

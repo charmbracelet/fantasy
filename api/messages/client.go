@@ -51,7 +51,15 @@ func New(apiKey string) *Client {
 	return &Client{Client: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Header("x-api-key", apiKey)}}
 }
 
-var _ fantasy.Model = (*Client)(nil)
+var (
+	_ fantasy.Model     = (*Client)(nil)
+	_ fantasy.Describer = (*Client)(nil)
+)
+
+// Describe implements fantasy.Describer.
+func (c *Client) Describe() fantasy.Description {
+	return fantasy.Description{API: API, BaseURL: c.BaseURL}
+}
 
 // Stream sends req and streams the reply. Nothing happens until the
 // returned sequence is ranged over.

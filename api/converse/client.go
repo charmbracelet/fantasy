@@ -36,7 +36,15 @@ type Client struct {
 	Adapter Adapter
 }
 
-var _ fantasy.Model = (*Client)(nil)
+var (
+	_ fantasy.Model     = (*Client)(nil)
+	_ fantasy.Describer = (*Client)(nil)
+)
+
+// Describe implements fantasy.Describer.
+func (c *Client) Describe() fantasy.Description {
+	return fantasy.Description{API: API, BaseURL: c.BaseURL}
+}
 
 // Path is the Converse path for modelID. The id is escaped as one path
 // segment, so ARNs keep their ':' and '/' inside it, as the AWS SDKs do.

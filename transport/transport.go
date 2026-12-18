@@ -43,7 +43,9 @@ func Header(name, value string) Authorizer {
 // Client posts request bodies to one API endpoint.
 type Client struct {
 	BaseURL string
-	// HTTP is the client to use; nil means http.DefaultClient.
+	// HTTP is the client to use; nil means http.DefaultClient. Unless it
+	// sets CheckRedirect, redirects to another origin are not followed:
+	// Go forwards custom headers such as x-api-key across hosts.
 	HTTP *http.Client
 	// Header is sent with every request.
 	Header http.Header
@@ -87,8 +89,13 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 		}
 	}()
 	hc := c.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
+	switch {
+	case hc == nil:
+		hc = defaultHTTP
+	case hc.CheckRedirect == nil:
+		cp := *hc
+		cp.CheckRedirect = sameOrigin
+		hc = &cp
 	}
 	url := strings.TrimSuffix(c.BaseURL, "/") + path
 	comp := c.Compress
@@ -149,6 +156,22 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return nil, &StatusError{Status: resp.StatusCode, Header: resp.Header, Body: b}
+}
+
+// defaultHTTP is http.DefaultClient that stays on the original origin.
+var defaultHTTP = &http.Client{CheckRedirect: sameOrigin}
+
+// sameOrigin follows redirects only within the first request's scheme and
+// host, so credentials in custom headers never reach another server. A
+// cross-origin redirect is returned to the caller as the 3xx response.
+func sameOrigin(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // setBody gives req a body over b; readers count against ref when b is

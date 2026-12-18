@@ -162,7 +162,7 @@ var budgets = map[string]int64{
 	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB
 	"generatecontent":  344 << 10, // measured 336 KiB; raised from 336 for EncodeCache's hook (see above)
 	"responses":        344 << 10, // measured 333 KiB with fast.go (308 without)
-	"vertex-gemini":    344 << 10, // generatecontent + adapter; measured 341 KiB
+	"vertex-gemini":    352 << 10, // generatecontent + adapter; measured 344 KiB, raised from 344 with generatecontent
 	"vertex-anthropic": 312 << 10, // messages + adapter; measured 305 KiB
 	"azure":            328 << 10, // chatcompletions + URL parsing; measured 321 KiB
 	"openrouter":       360 << 10, // chatcompletions + gateway codec + options; measured 352 KiB

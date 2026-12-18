@@ -3,7 +3,6 @@ package generatecontent
 import (
 	"encoding/base64"
 	"encoding/json/jsontext"
-	"sync"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
@@ -12,37 +11,29 @@ import (
 // The request encoder appends straight to a byte slice with the shared
 // jsonw kit, as messages and chatcompletions do.
 
-var encodePool sync.Pool
-
-type encodeBuffer struct{ b []byte }
+var encodePool jsonw.Pool
 
 // encode returns r's JSON in a pooled buffer. Call release when the bytes
 // are no longer needed; the slice must not be used after that. Raw values
 // (schemas, args, Extra) are compacted and their strings canonicalized, so
 // the body equals json.Marshal(r) byte for byte.
 func encode(r *Request, ec *fantasy.EncodeCache) (body []byte, release func(), err error) {
-	eb, _ := encodePool.Get().(*encodeBuffer)
-	if eb == nil {
-		eb = new(encodeBuffer)
-	}
-	e := enc{Enc: jsonw.Enc{B: eb.b[:0]}}
+	eb := encodePool.Get()
+	e := enc{Enc: jsonw.Enc{B: eb.Reset()}}
 	st, unlock, cached := ec.Lock()
 	if cached {
 		e.c, _ = st.(cache)
 		defer unlock()
 	}
 	e.request(r)
-	eb.b = e.B
-	put := func() {
-		if cap(eb.b) <= 64<<20 {
-			encodePool.Put(eb)
-		}
-	}
+	eb.B = e.B
+	eb.Done()
+	put := func() { encodePool.Put(eb) }
 	if e.Err != nil {
 		put()
 		return nil, nil, e.Err
 	}
-	return eb.b, put, nil
+	return eb.B, put, nil
 }
 
 // enc is the shared kit with this package's writers on top. c, when set,

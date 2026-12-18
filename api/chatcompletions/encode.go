@@ -3,7 +3,6 @@ package chatcompletions
 import (
 	"encoding/json/jsontext"
 	"strconv"
-	"sync"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
@@ -15,14 +14,12 @@ import (
 
 // encodePool recycles request buffers; a 1.8 MB body is otherwise
 // reallocated on every agent step.
-var encodePool sync.Pool
-
-type encodeBuffer struct{ b []byte }
+var encodePool jsonw.Pool
 
 // pooled is an encoded request. Release returns its memory for reuse; the
 // bytes must not be touched afterwards.
 type pooled struct {
-	b *encodeBuffer
+	b *jsonw.Buffer
 }
 
 // Bytes returns the encoded JSON.
@@ -30,7 +27,7 @@ func (b pooled) Bytes() []byte {
 	if b.b == nil {
 		return nil
 	}
-	return b.b.b
+	return b.b.B
 }
 
 // Release recycles the buffer. Calling it twice, or on a zero pooled, is a no-op.
@@ -38,9 +35,7 @@ func (b *pooled) Release() {
 	if b.b == nil {
 		return
 	}
-	if cap(b.b.b) <= 64<<20 {
-		encodePool.Put(b.b)
-	}
+	encodePool.Put(b.b)
 	b.b = nil
 }
 
@@ -48,18 +43,16 @@ func (b *pooled) Release() {
 // may be nil) kept from the last request. json.Marshal gives the same
 // bytes through Request.MarshalJSONTo.
 func encode(r *Request, ec *fantasy.EncodeCache) (pooled, error) {
-	eb, _ := encodePool.Get().(*encodeBuffer)
-	if eb == nil {
-		eb = new(encodeBuffer)
-	}
-	e := enc{Enc: jsonw.Enc{B: eb.b[:0]}}
+	eb := encodePool.Get()
+	e := enc{Enc: jsonw.Enc{B: eb.Reset()}}
 	st, unlock, cached := ec.Lock()
 	if cached {
 		e.c, _ = st.(cache)
 		defer unlock()
 	}
 	e.request(r)
-	eb.b = e.B
+	eb.B = e.B
+	eb.Done()
 	if e.Err != nil {
 		encodePool.Put(eb)
 		return pooled{}, e.Err

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"errors"
-	"sync"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
@@ -18,9 +17,7 @@ var errNotObj = errors.New("messages: not a JSON object")
 
 // encodePool recycles request buffers; a 1.8 MB body is otherwise
 // reallocated on every agent step.
-var encodePool sync.Pool
-
-type encodeBuffer struct{ b []byte }
+var encodePool jsonw.Pool
 
 // encode returns r's JSON in a pooled buffer, reusing what ec (which may
 // be nil) kept from the last request. Call release when the bytes are no
@@ -28,28 +25,22 @@ type encodeBuffer struct{ b []byte }
 // (schemas, tool input, Extra) are compacted and their strings
 // canonicalized, so the body equals json.Marshal(r) byte for byte.
 func encode(r *Request, ec *fantasy.EncodeCache) (body []byte, release func(), err error) {
-	eb, _ := encodePool.Get().(*encodeBuffer)
-	if eb == nil {
-		eb = new(encodeBuffer)
-	}
-	e := enc{Enc: jsonw.Enc{B: eb.b[:0]}}
+	eb := encodePool.Get()
+	e := enc{Enc: jsonw.Enc{B: eb.Reset()}}
 	st, unlock, cached := ec.Lock()
 	if cached {
 		e.c, _ = st.(cache)
 		defer unlock()
 	}
 	e.request(r)
-	eb.b = e.B
-	put := func() {
-		if cap(eb.b) <= 64<<20 {
-			encodePool.Put(eb)
-		}
-	}
+	eb.B = e.B
+	eb.Done()
+	put := func() { encodePool.Put(eb) }
 	if e.Err != nil {
 		put()
 		return nil, nil, e.Err
 	}
-	return eb.b, put, nil
+	return eb.B, put, nil
 }
 
 // enc is the shared kit with this package's writers on top. c, when set,

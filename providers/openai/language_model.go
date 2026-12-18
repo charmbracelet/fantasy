@@ -981,9 +981,8 @@ func (o languageModel) generateObjectWithJSONMode(ctx context.Context, call fant
 	finishReason := o.mapFinishReasonFunc(choice.FinishReason)
 
 	if err != nil {
-		if nogErr, ok := err.(*fantasy.NoObjectGeneratedError); ok {
-			nogErr.Usage = usage
-			nogErr.FinishReason = finishReason
+		if nogErr := object.ParseFailure(err, usage, finishReason); nogErr != nil {
+			return nil, nogErr
 		}
 		return nil, err
 	}

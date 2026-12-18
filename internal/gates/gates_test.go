@@ -149,9 +149,9 @@ var budgets = map[string]int64{
 	"vertex-gemini":    344 << 10, // generatecontent + adapter; measured 330 KiB
 	"vertex-anthropic": 312 << 10, // messages + adapter; measured 294 KiB
 	"azure":            320 << 10, // chatcompletions + URL parsing; measured 311 KiB
-	"openrouter":       344 << 10, // chatcompletions + gateway codec + options; measured 336 KiB
-	"vercel":           344 << 10, // as openrouter; measured 335 KiB
-	"hyper":            320 << 10, // chatcompletions + adapter + Prism; measured 303 KiB
+	"openrouter":       344 << 10, // chatcompletions + gateway codec + options; measured 341 KiB
+	"vercel":           344 << 10, // as openrouter; measured 340 KiB
+	"hyper":            320 << 10, // chatcompletions + adapter + Prism; measured 312 KiB
 }
 
 func TestBinarySize(t *testing.T) {

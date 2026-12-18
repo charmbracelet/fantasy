@@ -17,9 +17,10 @@ import (
 // Adapter supplies what the Converse payloads leave to the host: the
 // eventstream framing and AWS error classification (adapters/bedrock).
 type Adapter struct {
-	// Prepare edits the wire request and headers before encoding and
-	// returns the path to POST to; empty means Path(model, streaming).
-	Prepare func(ctx context.Context, req *Request, header http.Header) (path string, err error)
+	// Prepare edits the wire request w and headers before encoding and
+	// returns the path to POST to; empty means Path(model, streaming). src
+	// is the request w was converted from, for typed options.
+	Prepare func(ctx context.Context, src *fantasy.Request, w *Request, header http.Header) (path string, err error)
 	// Events reads a converse-stream body: Event is the :event-type
 	// header and Data the event JSON. Nil means the client calls the
 	// non-streaming /converse endpoint and replays its reply.
@@ -110,7 +111,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	}
 	path := Path(w.ModelID, c.Adapter.Events != nil)
 	if c.Adapter.Prepare != nil {
-		p, err := c.Adapter.Prepare(ctx, w, h)
+		p, err := c.Adapter.Prepare(ctx, req, w, h)
 		if err != nil {
 			return nil, err
 		}

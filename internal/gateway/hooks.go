@@ -111,31 +111,27 @@ func FormatOf(gateway, model, producer string) (string, bool) {
 	return format, ok && format != ""
 }
 
-// AppendDetails appends the elements that replay r in format. r.ID goes
-// out once per item: on the encrypted element when there is one, else on
-// the text or summary. A signed text block absorbs the unsigned text of
-// its format just before it, unless their ids differ: a stream that closes
-// reasoning for a tool call and gets the signature later splits one block
-// into two parts, which must go back as one.
+// AppendDetails appends the elements that replay r in format, each with
+// r.ID; EncodeDetails decides which text and summary ids go out. Responses
+// text is a summary unless it is signed, which only a text element can
+// carry. A signed text block absorbs the unsigned text of its format just
+// before it, unless their ids differ, and a Responses summary with its id:
+// a stream that closes reasoning for a tool call and gets the signature
+// later splits one block into two parts, which must go back as one.
 func AppendDetails(details []Detail, r *fantasy.Reasoning, format string) []Detail {
 	signed := len(r.Signature) > 0
 	if r.Text != "" || signed {
-		id := r.ID
-		if len(r.Encrypted) > 0 {
-			id = ""
-		}
-		d := Detail{Type: TypeText, Text: r.Text, ID: id, Format: format}
-		if strings.HasSuffix(format, "-responses-v1") {
-			d = Detail{Type: TypeSummary, Summary: r.Text, ID: id, Format: format}
+		d := Detail{Type: TypeText, Text: r.Text, ID: r.ID, Format: format}
+		if !signed && strings.HasSuffix(format, "-responses-v1") {
+			d = Detail{Type: TypeSummary, Summary: r.Text, ID: r.ID, Format: format}
 		} else if signed {
 			d.Signature = string(r.Signature)
 			for n := len(details); n > 0; n-- {
 				prev := details[n-1]
-				if prev.Type != TypeText || prev.Format != format || prev.Signature != "" ||
-					prev.ID != "" && d.ID != "" && prev.ID != d.ID {
+				if !absorbs(&d, &prev) {
 					break
 				}
-				d.Text = prev.Text + d.Text
+				d.Text = prev.Text + prev.Summary + d.Text
 				if d.ID == "" {
 					d.ID = prev.ID
 				}
@@ -150,9 +146,25 @@ func AppendDetails(details []Detail, r *fantasy.Reasoning, format string) []Deta
 	return details
 }
 
-// EncodeDetails encodes a reasoning_details array; every index is 0. An id
-// goes out once per message, on its encrypted element when there is one:
-// a tool call can split an item's summary and payload into two parts.
+// absorbs reports whether signed text d takes in the unsigned prev of its
+// format: text with no other id, or a summary of the same id.
+func absorbs(d, prev *Detail) bool {
+	if prev.Format != d.Format || prev.Signature != "" {
+		return false
+	}
+	switch prev.Type {
+	case TypeText:
+		return prev.ID == "" || d.ID == "" || prev.ID == d.ID
+	case TypeSummary:
+		return prev.ID != "" && prev.ID == d.ID
+	}
+	return false
+}
+
+// EncodeDetails encodes a reasoning_details array; every index is 0.
+// Encrypted elements keep their ids. A text or summary element sends its id
+// only if no encrypted element and no earlier text or summary has it: a
+// tool call can split an item's summary and payload into two parts.
 func EncodeDetails(details []Detail) jsontext.Value {
 	var encrypted, seen map[string]bool
 	for _, d := range details {
@@ -167,8 +179,8 @@ func EncodeDetails(details []Detail) jsontext.Value {
 	e.List(len(details), func(i int) {
 		d := &details[i]
 		id := d.ID
-		if id != "" {
-			if seen[id] || d.Type != TypeEncrypted && encrypted[id] {
+		if id != "" && (d.Type == TypeText || d.Type == TypeSummary) {
+			if seen[id] || encrypted[id] {
 				id = ""
 			} else {
 				if seen == nil {

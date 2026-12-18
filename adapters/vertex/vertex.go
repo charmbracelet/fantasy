@@ -116,7 +116,7 @@ func GeminiAdapter(project, location string) generatecontent.Adapter {
 func ExpressAdapter() generatecontent.Adapter { return geminiAdapter("", "", true) }
 
 func geminiAdapter(project, location string, express bool) generatecontent.Adapter {
-	return generatecontent.Adapter{Prepare: func(_ context.Context, w *generatecontent.Request, _ http.Header) (string, error) {
+	return generatecontent.Adapter{Prepare: func(_ context.Context, _ *fantasy.Request, w *generatecontent.Request, _ http.Header) (string, error) {
 		name, err := resource(project, location, "google", w.Model, express)
 		if err != nil {
 			return "", err
@@ -147,7 +147,7 @@ func geminiAdapter(project, location string, express bool) generatecontent.Adapt
 // model member and adds anthropic_version to the body; anthropic-beta stays
 // a header, which Vertex reads.
 func AnthropicAdapter(project, location string) messages.Adapter {
-	return messages.Adapter{Error: anthropicError, Prepare: func(_ context.Context, w *messages.Request, _ http.Header) (string, error) {
+	return messages.Adapter{Error: anthropicError, Prepare: func(_ context.Context, _ *fantasy.Request, w *messages.Request, _ http.Header) (string, error) {
 		name, err := resource(project, location, "anthropic", w.Model, false)
 		if err != nil {
 			return "", err

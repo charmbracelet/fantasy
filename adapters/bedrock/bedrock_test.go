@@ -296,9 +296,9 @@ func replay(t *testing.T, path, auth string) {
 		c.Compress = &transport.Gzip{}
 	}
 	stream := is[0].IsStream()
-	c.Adapter.Prepare = func(ctx context.Context, r *messages.Request, h http.Header) (string, error) {
+	c.Adapter.Prepare = func(ctx context.Context, src *fantasy.Request, r *messages.Request, h http.Header) (string, error) {
 		r.Stream = stream // non-streaming cassettes exercise /invoke
-		return Prepare(ctx, r, h)
+		return Prepare(ctx, src, r, h)
 	}
 
 	u, err := url.Parse(is[0].Request.URL)
@@ -475,7 +475,7 @@ func TestPrepare(t *testing.T) {
 	}
 	orig := w.Extra
 	h := http.Header{"Anthropic-Version": {"2023-06-01"}, "Anthropic-Beta": {"b, a", "c"}, "User-Agent": {"x"}}
-	path, err := Prepare(t.Context(), w, h)
+	path, err := Prepare(t.Context(), nil, w, h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,17 +496,17 @@ func TestPrepare(t *testing.T) {
 	}
 
 	w = &messages.Request{Model: "arn:aws:bedrock:us-east-1:1:application-inference-profile/abc"}
-	if path, _ = Prepare(t.Context(), w, http.Header{}); path != "/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Aapplication-inference-profile%2Fabc/invoke" {
+	if path, _ = Prepare(t.Context(), nil, w, http.Header{}); path != "/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Aapplication-inference-profile%2Fabc/invoke" {
 		t.Fatal(path)
 	}
 	if string(w.Extra["anthropic_version"]) != `"`+Version+`"` || w.Extra["anthropic_beta"] != nil {
 		t.Fatalf("extra %v", w.Extra)
 	}
-	if _, err := Prepare(t.Context(), &messages.Request{}, http.Header{}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+	if _, err := Prepare(t.Context(), nil, &messages.Request{}, http.Header{}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
 		t.Fatal(err)
 	}
 	w = &messages.Request{Model: "m", Extra: map[string]jsontext.Value{"anthropic_beta": jsontext.Value(`"x"`)}}
-	if _, err := Prepare(t.Context(), w, http.Header{"Anthropic-Beta": {"y"}}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+	if _, err := Prepare(t.Context(), nil, w, http.Header{"Anthropic-Beta": {"y"}}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
 		t.Fatal(err)
 	}
 }

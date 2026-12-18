@@ -324,7 +324,7 @@ func replayCassette(t *testing.T, path string) {
 	var urls []string
 	c := &Client{Client: transport.Client{BaseURL: base, HTTP: &http.Client{Transport: spy{rp, &urls}}, Auth: transport.Bearer("test")}}
 	stream := is[0].IsStream()
-	c.Adapter.Prepare = func(_ context.Context, r *Request, _ http.Header) (string, error) {
+	c.Adapter.Prepare = func(_ context.Context, _ *fantasy.Request, r *Request, _ http.Header) (string, error) {
 		r.Stream = stream // the non-streaming cassettes exercise the JSON path
 		return "", nil
 	}

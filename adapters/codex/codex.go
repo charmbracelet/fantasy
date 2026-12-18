@@ -48,7 +48,7 @@ func New(accessToken, accountID string) *responses.Client {
 func Adapter() responses.Adapter { return responses.Adapter{Prepare: Prepare} }
 
 // Prepare rejects request members the backend refuses.
-func Prepare(_ context.Context, w *responses.Request, _ http.Header) (string, error) {
+func Prepare(_ context.Context, _ *fantasy.Request, w *responses.Request, _ http.Header) (string, error) {
 	bad := ""
 	switch {
 	case w.Store != nil && *w.Store:

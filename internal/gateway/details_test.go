@@ -202,6 +202,76 @@ func TestReplayIDs(t *testing.T) {
 	}
 }
 
+func TestEncodeIDs(t *testing.T) {
+	ds := []Detail{
+		{Type: TypeEncrypted, Data: "D1", ID: "x", Format: FormatOpenAI},
+		{Type: TypeEncrypted, Data: "D2", ID: "x", Format: FormatOpenAI},
+		{Type: TypeSummary, Summary: "s", ID: "x", Format: FormatOpenAI},
+		{Type: TypeText, Text: "t", ID: "y", Format: FormatUnknown},
+		{Type: TypeText, Text: "u", ID: "y", Format: FormatUnknown},
+	}
+	want := `[{"type":"reasoning.encrypted","data":"D1","id":"x","format":"openai-responses-v1","index":0},` +
+		`{"type":"reasoning.encrypted","data":"D2","id":"x","format":"openai-responses-v1","index":0},` +
+		`{"type":"reasoning.summary","summary":"s","format":"openai-responses-v1","index":0},` +
+		`{"type":"reasoning.text","text":"t","id":"y","format":"unknown","index":0},` +
+		`{"type":"reasoning.text","text":"u","format":"unknown","index":0}]`
+	if got := string(EncodeDetails(ds)); got != want {
+		t.Errorf("\n got %s\nwant %s", got, want)
+	}
+}
+
+// TestSignedResponses: a signature in a Responses format is not lost in an
+// empty summary.
+func TestSignedResponses(t *testing.T) {
+	for _, r := range []fantasy.Reasoning{{Signature: []byte("S")}, {Text: "t", Signature: []byte("S")}} {
+		got := replayOne(&r, FormatOpenAI)
+		want := `[{"type":"reasoning.text","text":"` + r.Text + `","signature":"S","format":"openai-responses-v1","index":0}]`
+		if got != want {
+			t.Errorf("%+v:\n got %s\nwant %s", r, got, want)
+		}
+	}
+}
+
+// TestAbsorb covers when a signed part joins the text before it.
+func TestAbsorb(t *testing.T) {
+	tests := []struct {
+		name   string
+		format string
+		parts  []fantasy.Reasoning
+		want   string
+	}{
+		{"signed and encrypted, other id: kept apart", FormatAnthropic,
+			[]fantasy.Reasoning{{Text: "a", ID: "x"}, {Text: "b", Signature: []byte("S"), Encrypted: []byte("E"), ID: "y"}},
+			`[{"type":"reasoning.text","text":"a","id":"x","format":"anthropic-claude-v1","index":0},` +
+				`{"type":"reasoning.text","text":"b","signature":"S","format":"anthropic-claude-v1","index":0},` +
+				`{"type":"reasoning.encrypted","data":"E","id":"y","format":"anthropic-claude-v1","index":0}]`},
+		{"responses summary, same id: one signed text", FormatOpenAI,
+			[]fantasy.Reasoning{{Text: "think", ID: "rs_1"}, {Signature: []byte("S"), ID: "rs_1"}},
+			`[{"type":"reasoning.text","text":"think","signature":"S","id":"rs_1","format":"openai-responses-v1","index":0}]`},
+		{"responses summary, other id: kept apart", FormatOpenAI,
+			[]fantasy.Reasoning{{Text: "think", ID: "rs_1"}, {Signature: []byte("S"), ID: "rs_2"}},
+			`[{"type":"reasoning.summary","summary":"think","id":"rs_1","format":"openai-responses-v1","index":0},` +
+				`{"type":"reasoning.text","text":"","signature":"S","id":"rs_2","format":"openai-responses-v1","index":0}]`},
+		{"two signed blocks: kept apart", FormatAnthropic,
+			[]fantasy.Reasoning{{Text: "a", Signature: []byte("S1")}, {Text: "b", Signature: []byte("S2")}},
+			`[{"type":"reasoning.text","text":"a","signature":"S1","format":"anthropic-claude-v1","index":0},` +
+				`{"type":"reasoning.text","text":"b","signature":"S2","format":"anthropic-claude-v1","index":0}]`},
+		{"responses summary without id: kept apart", FormatOpenAI,
+			[]fantasy.Reasoning{{Text: "think"}, {Signature: []byte("S")}},
+			`[{"type":"reasoning.summary","summary":"think","format":"openai-responses-v1","index":0},` +
+				`{"type":"reasoning.text","text":"","signature":"S","format":"openai-responses-v1","index":0}]`},
+	}
+	for _, tt := range tests {
+		var ds []Detail
+		for i := range tt.parts {
+			ds = AppendDetails(ds, &tt.parts[i], tt.format)
+		}
+		if got := string(EncodeDetails(ds)); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestReasoningOf(t *testing.T) {
 	for rc, want := range map[fantasy.ReasoningConfig]string{
 		{}:                                       `{"enabled":true}`,
@@ -298,7 +368,9 @@ func FuzzParse(f *testing.F) {
 		if !slices.Equal(set(ida), set(idb)) {
 			t.Fatalf("replay changed ids: %q vs %q", set(ida), set(idb))
 		}
-		if a.String() != b.String() {
+		// The decoder joins summary paragraphs with a blank line, so compare
+		// without the joiners.
+		if strip := func(s string) string { return strings.ReplaceAll(s, "\n\n", "") }; strip(a.String()) != strip(b.String()) {
 			t.Fatalf("replay lost content:\n%q\n%q", a.String(), b.String())
 		}
 	})

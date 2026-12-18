@@ -378,7 +378,7 @@ func replayCassette(t *testing.T, path string, cache bool) {
 		Auth:    transport.Header("x-api-key", "test"),
 	}}
 	stream := is[0].IsStream()
-	c.Adapter.Prepare = func(_ context.Context, r *Request, h http.Header) (string, error) {
+	c.Adapter.Prepare = func(_ context.Context, _ *fantasy.Request, r *Request, h http.Header) (string, error) {
 		r.Stream = stream // the non-streaming cassettes exercise the JSON path
 		paths = append(paths, DefaultPath)
 		return "", nil

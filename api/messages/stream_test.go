@@ -250,7 +250,7 @@ func TestAdapterHooks(t *testing.T) {
 	}, "\n")}
 	c := client(f)
 	c.Adapter = Adapter{
-		Prepare: func(_ context.Context, r *Request, h http.Header) (string, error) {
+		Prepare: func(_ context.Context, _ *fantasy.Request, r *Request, h http.Header) (string, error) {
 			path := "/model/" + r.Model + "/invoke-with-response-stream"
 			r.Model, r.Stream = "", false
 			if r.Extra == nil {

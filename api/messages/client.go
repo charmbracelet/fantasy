@@ -27,10 +27,11 @@ const (
 // Adapter retargets the client at a host that speaks this API's payloads
 // with a different path, body or framing (Bedrock, Vertex).
 type Adapter struct {
-	// Prepare edits the wire request and the request headers before the
+	// Prepare edits the wire request w and the request headers before the
 	// body is encoded, and returns the path to POST to; an empty path means
-	// DefaultPath.
-	Prepare func(ctx context.Context, req *Request, header http.Header) (path string, err error)
+	// DefaultPath. src is the request w was converted from, for typed
+	// options.
+	Prepare func(ctx context.Context, src *fantasy.Request, w *Request, header http.Header) (path string, err error)
 	// Events reads a 2xx streaming body; nil means SSE. A 2xx body with
 	// Content-Type application/json is always one Response.
 	Events func(body io.Reader) sse.Source
@@ -102,7 +103,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	}
 	path := DefaultPath
 	if c.Adapter.Prepare != nil {
-		p, err := c.Adapter.Prepare(ctx, w, h)
+		p, err := c.Adapter.Prepare(ctx, req, w, h)
 		if err != nil {
 			return nil, err
 		}

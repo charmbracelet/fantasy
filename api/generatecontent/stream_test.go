@@ -494,7 +494,7 @@ func TestPathAndAdapter(t *testing.T) {
 	}
 	s := &server{status: 200, body: sseBody(`{"candidates":[{"content":{"parts":[{"functionCall":{"id":"x","name":"f"}}]},"finishReason":"STOP"}]}`)}
 	c := &Client{Client: transport.Client{BaseURL: "https://vertex", HTTP: &http.Client{Transport: s}}}
-	c.Adapter.Prepare = func(_ context.Context, r *Request, h http.Header) (string, error) {
+	c.Adapter.Prepare = func(_ context.Context, _ *fantasy.Request, r *Request, h http.Header) (string, error) {
 		for i := range r.Contents {
 			for j := range r.Contents[i].Parts {
 				if f := r.Contents[i].Parts[j].FunctionCall; f != nil {

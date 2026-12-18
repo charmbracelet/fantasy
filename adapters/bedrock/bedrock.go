@@ -54,7 +54,7 @@ func events(body io.Reader) sse.Source { return NewDecoder(body) }
 // Prepare rewrites a Messages request the way Anthropic's Bedrock SDK
 // middleware does: the model and stream flag move into the path,
 // anthropic_version and anthropic_beta into the body.
-func Prepare(_ context.Context, w *messages.Request, h http.Header) (string, error) {
+func Prepare(_ context.Context, _ *fantasy.Request, w *messages.Request, h http.Header) (string, error) {
 	if w.Model == "" {
 		return "", &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: "model", Message: "a Bedrock model id is required"}
 	}

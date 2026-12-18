@@ -3,17 +3,19 @@
 //
 // Like OpenRouter, the gateway streams reasoning_details, which become
 // reasoning parts that replay to the same model, and reports usage.cost as
-// Usage.CostUSD. Claude prompts get cache_control from Part.Cache.
+// Usage.CostUSD. Claude prompts get cache_control from Part.Cache and
+// ToolSpec.Cache.
 package vercel
 
 import (
+	"context"
+	"net/http"
+
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
 	"charm.land/fantasy/v2/internal/gateway"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/transport"
-	"context"
-	"net/http"
 )
 
 const (

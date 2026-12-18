@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/vercel"
@@ -44,6 +45,34 @@ func TestOptions(t *testing.T) {
 	for k, v := range want {
 		if string(m[k]) != v {
 			t.Errorf("%s: got %s, want %s", k, m[k], v)
+		}
+	}
+}
+
+func TestToolCache(t *testing.T) {
+	for model, want := range map[string]string{
+		"anthropic/claude-sonnet-4": `{"type":"ephemeral","ttl":"1h"}`,
+		"openai/gpt-5":              "",
+	} {
+		rt := &capture{}
+		c := vercel.New("k")
+		c.HTTP = &http.Client{Transport: rt}
+		req := &fantasy.Request{Model: model, Messages: []fantasy.Message{fantasy.User("hi")}, Tools: []fantasy.ToolSpec{
+			{Name: "a", Schema: jsontext.Value(`{"type":"object"}`)},
+			{Name: "b", Schema: jsontext.Value(`{"type":"object"}`), Cache: &fantasy.CacheHint{TTL: time.Hour}},
+		}}
+		if _, err := fantasy.Generate(t.Context(), c, req); err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Tools []map[string]jsontext.Value `json:"tools"`
+		}
+		if err := json.Unmarshal(rt.body, &body); err != nil {
+			t.Fatal(err)
+		}
+		ts := body.Tools
+		if len(ts) != 2 || ts[0]["cache_control"] != nil || string(ts[1]["cache_control"]) != want {
+			t.Errorf("%s: tools %s", model, ts)
 		}
 	}
 }

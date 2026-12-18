@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("[{\"type\":\"reasoning.summary\",\"summary\":\"x\",\"id\":\"A\",\"format\":\"openai-responses-v1\",\"index\":0},{\"type\":\"reasoning.summary\",\"summary\":\"y\",\"id\":\"A\",\"format\":\"openai-responses-v1\",\"index\":1}]")

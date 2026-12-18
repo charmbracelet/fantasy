@@ -5,7 +5,7 @@
 // reasoning parts that replay to the same model (Anthropic signatures,
 // OpenAI and xAI encrypted reasoning, Gemini thought signatures), reports
 // usage.cost as Usage.CostUSD, sets cache_control on Claude prompts from
-// Part.Cache, and sends Options.
+// Part.Cache and ToolSpec.Cache, and sends Options.
 package openrouter
 
 import (

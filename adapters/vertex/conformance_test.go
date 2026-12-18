@@ -16,10 +16,18 @@ import (
 )
 
 // Recording needs FANTASY_VERTEX_TOKEN=$(gcloud auth print-access-token)
-// and VERTEXAI_PROJECT; replay uses the project in the cassette URLs.
+// and optionally VERTEXAI_PROJECT; replay always uses the recorded project,
+// so the URLs match the cassettes whatever the environment says.
 const tokenEnv = "FANTASY_VERTEX_TOKEN"
 
-func project() string { return cmp.Or(os.Getenv("VERTEXAI_PROJECT"), "fantasy-playground-472418") }
+const recordedProject = "fantasy-playground-472418"
+
+func project() string {
+	if providertest.Recording() {
+		return cmp.Or(os.Getenv("VERTEXAI_PROJECT"), recordedProject)
+	}
+	return recordedProject
+}
 
 // static authorizes with a fixed token.
 func static(key string) transport.Authorizer {
@@ -79,6 +87,8 @@ func TestConformanceExpress(t *testing.T) {
 }
 
 // TestConformanceAnthropic replays testdata/cassettes/v2/vertex-anthropic.
+// structured_output skips on the recorded 400: the project's org policy
+// (vertexai.allowedPartnerModelFeatures) disallows structured_outputs.
 func TestConformanceAnthropic(t *testing.T) {
 	providertest.Run(t, providertest.Target{
 		Name:   "vertex-anthropic",

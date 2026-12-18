@@ -37,8 +37,12 @@ func anthropicError(se *transport.StatusError) *fantasy.Error {
 }
 
 // googleStatus reads error.status and error.message from {"error":{...}}
-// or [{"error":{...}}]; status is empty for any other body.
+// or [{"error":{...}}]; status is empty for any other body, including a
+// truncated or malformed one, which keeps the HTTP status classification.
 func googleStatus(b []byte) (status, msg string) {
+	if !jsontext.Value(b).IsValid() {
+		return "", ""
+	}
 	d := jsontext.NewDecoder(bytes.NewReader(b))
 	if d.PeekKind() == '[' {
 		if _, err := d.ReadToken(); err != nil {

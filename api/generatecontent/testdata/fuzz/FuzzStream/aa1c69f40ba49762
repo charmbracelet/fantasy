@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("data:{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{}}]},\"finishReason\":\"0\"}]}")

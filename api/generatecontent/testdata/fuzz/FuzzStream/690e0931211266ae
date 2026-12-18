@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("data:{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"0\",\"args\":{\"\":0,\"\":0}}}]}}]}\n\ndata:{\"candidates\":[{\"content\":{\"parts\":[{}]}}]}")

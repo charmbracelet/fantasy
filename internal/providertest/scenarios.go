@@ -3,6 +3,7 @@ package providertest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -278,6 +279,8 @@ func (e *Env) replayable(msgs []fantasy.Message) []string {
 			switch r := p.Reasoning; {
 			case e.Target.Reasoning == ReasoningSigned && len(r.Signature) > 0:
 				out = append(out, string(r.Signature))
+			case e.Target.Reasoning == ReasoningSignedBinary && len(r.Signature) > 0:
+				out = append(out, base64.StdEncoding.EncodeToString(r.Signature))
 			case e.Target.Reasoning == ReasoningText && strings.TrimSpace(r.Text) != "":
 				out = append(out, strings.TrimSpace(r.Text))
 			}
@@ -302,7 +305,7 @@ func (e *Env) thinkThenAdd(question, want string) *agent.State {
 	}
 	sigs := e.replayable(s.Messages[1:2])
 	if len(sigs) == 0 {
-		if e.Target.Reasoning == ReasoningSigned {
+		if e.Target.Reasoning == ReasoningSigned || e.Target.Reasoning == ReasoningSignedBinary {
 			e.T.Fatalf("first reply has no signed reasoning: %+v", s.Messages[1])
 		}
 		// Text reasoning may be blank on easy steps; nothing to replay.
@@ -446,7 +449,7 @@ func structuredOutputScenario(e *Env) {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(r.Text())), &p, json.RejectUnknownMembers(true)); err != nil || !strings.HasPrefix(p.Name, "Alice") || p.Age != 30 { // small models add a surname
 		e.T.Errorf("output %q: %+v (%v)", r.Text(), p, err)
 	}
-	if !bytes.Contains(e.Sent()[0], []byte(`"json_schema"`)) {
+	if sent := e.Sent()[0]; !bytes.Contains(sent, []byte(`"json_schema"`)) && !bytes.Contains(sent, []byte(`"responseJsonSchema"`)) {
 		e.T.Errorf("request lacks the output schema")
 	}
 }

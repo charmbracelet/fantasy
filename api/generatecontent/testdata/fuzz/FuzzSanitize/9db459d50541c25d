@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"required\":[\"a\"],\"properties\":{\"a\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"\"}] }}}0")

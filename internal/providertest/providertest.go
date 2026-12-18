@@ -70,9 +70,10 @@ type Target struct {
 type ReasoningMode uint8
 
 const (
-	ReasoningNone   ReasoningMode = iota
-	ReasoningSigned               // opaque signatures replayed verbatim (Anthropic)
-	ReasoningText                 // plain reasoning text replayed to the same model
+	ReasoningNone         ReasoningMode = iota
+	ReasoningSigned                     // opaque signatures replayed verbatim (Anthropic)
+	ReasoningSignedBinary               // opaque binary signatures, base64 on the wire (Gemini)
+	ReasoningText                       // plain reasoning text replayed to the same model
 )
 
 // Recording reports whether the suite talks to real APIs.

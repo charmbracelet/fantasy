@@ -144,6 +144,7 @@ var budgets = map[string]int64{
 	"bedrock":         336 << 10, // messages + eventstream + adapter; measured 318 KiB
 	"bedrock-chat":    312 << 10, // chatcompletions + NewChat; measured 296 KiB
 	"converse":        336 << 10, // converse + eventstream + bedrock.NewConverse
+	"generatecontent": 336 << 10, // measured 318 KiB
 }
 
 func TestBinarySize(t *testing.T) {

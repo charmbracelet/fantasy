@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"contents\":[{\"0000\":\"00000\",\"parts\":[{\"0000\":\"\"},{\"thoughtSignature\":\"\"}]}]}")

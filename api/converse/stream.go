@@ -36,6 +36,7 @@ type stream struct {
 	nparts   int
 	stop     string
 	stopped  bool // messageStop seen
+	held     int  // 1 + wire index of a stopped tool call awaiting messageStop; 0 = none
 	err      error
 }
 
@@ -75,6 +76,9 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 	if !s.start(yield) {
 		return false
 	}
+	if s.held > 0 && e.Type != EventMessageStop && !s.release(false, yield) {
+		return false
+	}
 	switch e.Type {
 	case EventContentBlockStart:
 		b := s.block(e.ContentBlockIndex)
@@ -94,9 +98,18 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		if i < 0 || i >= len(s.blocks) {
 			return true
 		}
+		if b := &s.blocks[i]; b.open && b.kind == fantasy.PartToolCall {
+			// Bedrock stops a tool block cut by maxTokens like a finished
+			// one; only messageStop tells them apart.
+			b.done, s.held = true, i+1
+			return true
+		}
 		return s.blockStop(&s.blocks[i], false, yield)
 	case EventMessageStop:
 		s.stop, s.stopped = e.StopReason, true
+		if s.held > 0 && !s.release(FinishReason(s.stop) == fantasy.FinishLength, yield) {
+			return false
+		}
 		return s.closeAll(yield)
 	case EventMetadata:
 		return s.usage(&e.Usage, yield)
@@ -223,6 +236,13 @@ func (s *stream) blockStop(b *block, cut bool, yield func(fantasy.Event, error) 
 	}
 	b.text, b.sig, b.red = nil, nil, nil // ownership moved to the part
 	return yield(fantasy.Event{Kind: fantasy.EventPartEnd, Index: b.part, Part: p}, nil)
+}
+
+// release ends the held tool call; cut marks it truncated.
+func (s *stream) release(cut bool, yield func(fantasy.Event, error) bool) bool {
+	b := &s.blocks[s.held-1]
+	s.held = 0
+	return s.blockStop(b, cut, yield)
 }
 
 // closeAll ends every open block in part order.

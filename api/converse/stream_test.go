@@ -3,6 +3,7 @@ package converse
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -188,6 +189,73 @@ func TestStreamTruncatedTool(t *testing.T) {
 	tc := accumulate(evs).Message.Parts[0].ToolCall
 	if !tc.Invalid || string(tc.Input) != `"{}"` {
 		t.Fatalf("tool call %+v", tc)
+	}
+}
+
+// TestStreamToolStoppedThenCut: Bedrock sends contentBlockStop for a tool
+// call cut by maxTokens, so only a length stop marks it incomplete; a call
+// followed by another block or a tool_use stop is complete.
+func TestStreamToolStoppedThenCut(t *testing.T) {
+	call := func(i int, input string) []ev {
+		return []ev{
+			{EventContentBlockStart, fmt.Sprintf(`{"contentBlockIndex":%d,"start":{"toolUse":{"name":"note","toolUseId":"t%d"}}}`, i, i)},
+			{EventContentBlockDelta, fmt.Sprintf(`{"contentBlockIndex":%d,"delta":{"toolUse":{"input":%q}}}`, i, input)},
+			{EventContentBlockStop, fmt.Sprintf(`{"contentBlockIndex":%d}`, i)},
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		evs   []ev
+		stop  string
+		want  []string // inputs
+		inval []bool
+	}{
+		{"cut empty", call(0, ""), "max_tokens", []string{`""`}, []bool{true}},
+		{"cut partial", call(0, `{"text":"1,2`), "max_tokens", []string{`"{\"text\":\"1,2"`}, []bool{true}},
+		{"cut parses", call(0, `{}`), "model_context_window_exceeded", []string{`"{}"`}, []bool{true}},
+		{"only the last is cut", append(call(0, `{"a":1}`), call(1, `{"b`)...), "max_tokens", []string{`{"a":1}`, `"{\"b"`}, []bool{false, true}},
+		{"tool_use", append(call(0, `{"a":1}`), call(1, ``)...), "tool_use", []string{`{"a":1}`, `{}`}, []bool{false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evs := append([]ev{evStart}, tc.evs...)
+			evs = append(evs, ev{EventMessageStop, `{"stopReason":"` + tc.stop + `"}`}, evMeta)
+			out, err := collect(t, &stream{model: "m"}, &source{evs: evs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := -1
+			for _, e := range out {
+				if e.Kind == fantasy.EventPartEnd || e.Kind == fantasy.EventPartStart {
+					if e.Index < last {
+						t.Fatalf("part %d event after part %d", e.Index, last)
+					}
+					last = e.Index
+				}
+			}
+			ps := accumulate(out).Message.Parts
+			if len(ps) != len(tc.want) {
+				t.Fatalf("parts %+v", ps)
+			}
+			for i, p := range ps {
+				if string(p.ToolCall.Input) != tc.want[i] || p.ToolCall.Invalid != tc.inval[i] {
+					t.Errorf("call %d: input %s invalid %v, want %s %v", i, p.ToolCall.Input, p.ToolCall.Invalid, tc.want[i], tc.inval[i])
+				}
+			}
+		})
+	}
+}
+
+// TestNonStreamingCutTool: /converse ends a reply cut inside a tool call
+// with stopReason max_tokens and the toolUse block last.
+func TestNonStreamingCutTool(t *testing.T) {
+	const body = `{"output":{"message":{"content":[{"text":"ok"},{"toolUse":{"toolUseId":"t1","name":"note","input":{}}}],"role":"assistant"}},"stopReason":"max_tokens","usage":{"inputTokens":9,"outputTokens":8,"totalTokens":17}}`
+	r, err := fantasy.Generate(t.Context(), jsonClient(200, nil, body, nil), &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := r.Message.Parts[1].ToolCall
+	if r.Finish != fantasy.FinishLength || !tc.Invalid || string(tc.Input) != `"{}"` {
+		t.Fatalf("finish %v call %+v", r.Finish, tc)
 	}
 }
 

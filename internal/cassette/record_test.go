@@ -45,3 +45,12 @@ func TestRecordRoundTrip(t *testing.T) {
 		t.Error("replay returned an empty body")
 	}
 }
+
+func TestScrub(t *testing.T) {
+	h := http.Header{"Authorization": {"Bearer x"}, "Chatgpt-Account-Id": {"acct"}, "Originator": {"crush"}}
+	h.Set("chatgpt-account-id", "acct")
+	got := Scrub(h)
+	if len(got) != 1 || got["Originator"] == nil {
+		t.Errorf("scrubbed %v", got)
+	}
+}

@@ -1,290 +1,335 @@
-// Command report runs every workload against every library and writes
-// RESULTS.md. Run it from the benchmarks directory: go run ./cmd/report
+// Command report turns a quiet-machine measurement into a results file:
+// it verifies that every library sends the same request and assembles the
+// same stream, summarizes `go test -bench` output (medians with 95%
+// confidence intervals), runs the per-library session binaries and builds
+// the size programs. RUN.md has the full procedure.
+//
+// It refuses to run on a loaded machine (load average above 2) unless
+// -force is given, records the source revision and environment, and
+// never overwrites an existing file unless -overwrite is given.
 package main
 
 import (
-	"bytes"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
-	"testing"
 	"time"
 
 	"charm.land/fantasy/v2/benchmarks/bench"
-	"charm.land/fantasy/v2/benchmarks/fixture"
+	"charm.land/fantasy/v2/benchmarks/internal/hostinfo"
 	"charm.land/fantasy/v2/benchmarks/libs"
+	"charm.land/fantasy/v2/benchmarks/libs/all"
+	bf "charm.land/fantasy/v2/internal/benchfixture"
 )
 
 func main() {
-	testing.Init()
-	count := flag.Int("count", 5, "runs per benchmark; the report shows medians")
-	benchtime := flag.String("benchtime", "1s", "time per benchmark run")
+	benchFile := flag.String("bench", "", "go test -bench output to summarize (several rounds appended); empty skips the timing tables")
+	benchstat := flag.String("benchstat", "", "benchstat output to include verbatim")
 	steps := flag.Int("steps", 30, "agent session steps")
-	runs := flag.Int("sessions", 3, "session processes per library; the report shows medians")
-	outPath := flag.String("out", "RESULTS.md", "output file")
+	sessions := flag.Int("sessions", 20, "session processes per library (0 skips sessions)")
+	sizes := flag.Bool("sizes", true, "build the size programs for the host, linux/amd64 and linux/arm64")
+	force := flag.Bool("force", false, "run even when the load average is above 2 (the report is then marked unpublishable)")
+	out := flag.String("out", "results-"+time.Now().UTC().Format("20060102-150405")+".md", "output file")
+	overwrite := flag.Bool("overwrite", false, "replace -out if it exists")
+	count := flag.Int("count", 0, "with no -bench file, run the benchmarks this many times first (go test -count; consecutive, not interleaved: RUN.md's rounds are the publishable way)")
+	benchtime := flag.String("benchtime", "1s", "go test -benchtime for -count")
 	flag.Parse()
-	flag.Set("test.benchtime", *benchtime)
+
+	log := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
+	load0 := hostinfo.Load()
+	if load0 > 2 && !*force {
+		log("load average %.2f > 2: refusing to measure (see RUN.md); -force overrides and marks the report unpublishable", load0)
+		os.Exit(1)
+	}
+	if _, err := os.Stat(*out); err == nil && !*overwrite {
+		log("%s exists; pass -overwrite or another -out", *out)
+		os.Exit(1)
+	}
 
 	var w strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&w, format+"\n", a...) }
-	log := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
-
 	started := time.Now()
-	load0, up0 := load()
-	if load0 > 10 {
-		log("WARNING: load average %.1f > 10; numbers will be noisy", load0)
+	rev := hostinfo.Revision("..")
+	env := hostinfo.Env()
+
+	log("verifying requests and streams")
+	verify, verifyFailed := verifySection()
+	var timing string
+	if *benchFile == "" && *count > 0 {
+		*benchFile = strings.TrimSuffix(*out, ".md") + ".bench.txt"
+		log("running benchmarks (-count %d -benchtime %s) into %s", *count, *benchtime, *benchFile)
+		b, err := goCmd(nil, "test", "-run", "^$", "-bench", ".", "-count", fmt.Sprint(*count), "-benchtime", *benchtime, "./bench")
+		if err != nil {
+			log("%v", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(*benchFile, b, 0o644); err != nil {
+			panic(err)
+		}
 	}
-	tmp, err := os.MkdirTemp("", "fantasy-bench")
+	if *benchFile != "" {
+		log("summarizing %s", *benchFile)
+		var err error
+		if timing, err = timingSection(*benchFile); err != nil {
+			log("%v", err)
+			os.Exit(1)
+		}
+	}
+	tmp, err := os.MkdirTemp("", "fantasy-report")
 	if err != nil {
 		panic(err)
 	}
 	defer os.RemoveAll(tmp)
-
-	log("verifying requests and streams")
-	verify := verifySection()
-
-	all := append([]libs.Lib(nil), libs.All...)
-	withFloors := append(append([]libs.Lib(nil), all...), libs.Floor(fixture.OpenAI), libs.Floor(fixture.Anthropic))
-	enc, parse, ttfe := map[string]stat{}, map[string]stat{}, map[string]stat{}
-	for _, l := range all {
-		log("encode  %s", l.Name)
-		enc[key(l)] = runBench(bench.Encode(l), *count)
+	var sess, size string
+	if *sessions > 0 {
+		log("sessions: %d processes per library", *sessions)
+		sess = sessionSection(tmp, *steps, *sessions)
 	}
-	for _, l := range withFloors {
-		log("parse   %s", l.Name)
-		parse[key(l)] = runBench(bench.Parse(l), *count)
-		log("ttfe    %s", l.Name)
-		ttfe[key(l)] = runBench(bench.TTFE(l), *count)
+	if *sizes {
+		log("binary sizes")
+		size = sizeSection(tmp)
 	}
-	log("sessions")
-	sess := sessions(tmp, *steps, *runs)
-	log("binary sizes")
-	sz := sizes(tmp)
-	load1, up1 := load()
+	load1 := hostinfo.Load()
 
 	p("# fantasy v2 comparison benchmarks")
 	p("")
-	p("Generated by `go run ./cmd/report -count %d -benchtime %s -steps %d -sessions %d` on %s (took %s).",
-		*count, *benchtime, *steps, *runs, started.Format("2006-01-02 15:04 MST"), time.Since(started).Round(time.Second))
+	p("Generated by `go run ./cmd/report %s` on %s (took %s).", strings.Join(os.Args[1:], " "), started.Format("2006-01-02 15:04 MST"), time.Since(started).Round(time.Second))
 	p("")
-	for _, m := range machine() {
-		p("- %s", m)
+	p("- Source: %s", rev)
+	for _, e := range env {
+		p("- %s", e)
 	}
-	p("- Load at start: `%s`", up0)
-	p("- Load at end: `%s`", up1)
+	p("- Load average at start %.2f, at end %.2f", load0, load1)
+	if *benchFile != "" {
+		p("- Benchmark data: `%s`%s", filepath.Base(*benchFile), benchHeader(*benchFile))
+	}
 	p("")
-	if load0 > 10 || load1 > 10 {
-		p("> **WARNING: the machine was heavily loaded (load average %.0f at start, %.0f at end, > 10).** Absolute times are inflated and noisy; allocation counts and bytes are not affected. Rerun on an idle machine before quoting times.", load0, load1)
+	if load0 > 2 || load1 > 2 {
+		p("> **NOT PUBLISHABLE: the load average was above 2 (%.1f at start, %.1f at end).** Times are inflated and noisy. Allocation counts are unaffected; pooled B/op depends on GC timing and may shift.", load0, load1)
 		p("")
 	}
-	p("Libraries: fantasy v2 (this repo), fantasy v1 %s, openai-go %s, anthropic-sdk-go %s. Every library gets the same app-side conversation, converted to its own types (`libs/`); all traffic goes to local `httptest` servers or a capturing RoundTripper. Benchmark numbers are medians of %d `testing.Benchmark` runs.",
-		modVersion("charm.land/fantasy"), modVersion("github.com/openai/openai-go/v3"), modVersion("github.com/anthropics/anthropic-sdk-go"), *count)
+	if verifyFailed {
+		p("> **NOT PUBLISHABLE: the libraries did not get the same inputs or did not produce the same outputs** (MISMATCH below). Benchmarks of different work are not comparable.")
+		p("")
+	}
+	p("Libraries: fantasy v2 (this tree), fantasy v1 %s, openai-go %s, anthropic-sdk-go %s, google.golang.org/genai %s, aws-sdk-go-v2 bedrockruntime %s. Every library gets the same app-side conversation (internal/benchfixture), converted to its own types once, outside measured loops (`libs/`); all traffic goes to local `httptest` servers or a capturing RoundTripper that reads with a plain Read loop.",
+		modVersion("charm.land/fantasy"), modVersion("github.com/openai/openai-go/v3"), modVersion("github.com/anthropics/anthropic-sdk-go"),
+		modVersion("google.golang.org/genai"), modVersion("github.com/aws/aws-sdk-go-v2/service/bedrockruntime"))
 	p("")
+	w.WriteString(scope)
 	w.WriteString(verify)
-
-	p("## 1. Encode a %.1f MB coding-agent request", bodyMB(enc))
-	p("")
-	p("40 tool turns with 40 KB results, a 20 KB system prompt and 20 tools, built once into each library's request type, then sent per iteration (convert + encode + send + parse a one-delta reply) to a RoundTripper that discards the body. No network.")
-	p("")
-	p("| Library | time/op | vs v2 | B/op | allocs/op | body bytes |")
-	p("|---|---:|---:|---:|---:|---:|")
-	for _, l := range all {
-		s := enc[key(l)]
-		p("| %s | %s | %s | %s | %s | %.0f |", l.Name, dur(s.ns), ratio(s.ns, enc[ref(l)].ns), mb(s.bytes), num(s.allocs), s.extra["body-bytes"])
-	}
-	p("")
-
-	deltas := float64(fixture.Long().Deltas())
-	p("## 2. Parse a %.0f-delta stream", deltas)
-	p("")
-	p("2,000 reasoning + 2,000 text deltas and two tool calls of 500 argument fragments each, served by `httptest` over loopback; each library assembles the final text, reasoning and tool calls. Per-delta columns divide the whole call (request included) by %.0f.", deltas)
-	p("")
-	p("| Library | ns/delta | vs v2 | allocs/delta | B/op (whole stream) | time/op |")
-	p("|---|---:|---:|---:|---:|---:|")
-	for _, l := range withFloors {
-		s := parse[key(l)]
-		p("| %s | %s | %s | %.2f | %s | %s |", label(l), num(s.extra["ns/delta"]), ratio(s.ns, parse[ref(l)].ns), s.allocs/deltas, mb(s.bytes), dur(s.ns))
-	}
-	p("")
-
-	p("## 3. Time to first event")
-	p("")
-	p("From the call to the first text delta, one-delta reply, warm keep-alive connection over loopback.")
-	p("")
-	p("| Library | µs to first delta | vs v2 | B/op (whole call) | allocs/op |")
-	p("|---|---:|---:|---:|---:|")
-	for _, l := range withFloors {
-		s := ttfe[key(l)]
-		p("| %s | %.1f | %s | %s | %s |", label(l), s.extra["µs-to-first"], ratio(s.extra["µs-to-first"], ttfe[ref(l)].extra["µs-to-first"]), kb(s.bytes), num(s.allocs))
-	}
-	p("")
-
-	p("## 4. %d-step agent session", *steps)
-	p("")
-	p("One process per library per run (`cmd/session`). Each step converts the growing history (20 KB system prompt, 20 tools, +40 KB tool result per step) to the library's types, streams a reply with 20 text deltas and one tool call, and appends it. Memory is `runtime.ReadMemStats` deltas around the loop; app-side data is built before the baseline. Peak RSS is `getrusage` max RSS for the process, which also links every other library, so compare the growth column. Medians of %d processes.", *runs)
-	p("")
-	p("| Library | total alloc | vs v2 | mallocs | GCs | RSS before | peak RSS | RSS growth | wall time |")
-	p("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
-	sessRef := map[string]float64{}
-	for i, s := range sess {
-		if s.err != nil {
-			p("| %s | error: %v |||||||| ", s.name, s.err)
-			continue
+	w.WriteString(timing)
+	if *benchstat != "" {
+		b, err := os.ReadFile(*benchstat)
+		if err != nil {
+			log("%v", err)
+			os.Exit(1)
 		}
-		get := func(f func(bench.SessionStats) float64) float64 {
-			var xs []float64
-			for _, r := range s.runs {
-				xs = append(xs, f(r))
-			}
-			return median(xs)
-		}
-		alloc := get(func(r bench.SessionStats) float64 { return float64(r.TotalAlloc) })
-		if i < len(libs.All) && strings.HasPrefix(s.name, "fantasy v2") {
-			sessRef[libs.All[i].API] = alloc
-		}
-		r0, r1 := get(func(r bench.SessionStats) float64 { return float64(r.StartRSS) }), get(func(r bench.SessionStats) float64 { return float64(r.PeakRSS) })
-		p("| %s | %s | %s | %s | %.0f | %s | %s | %s | %s |", s.name, mb(alloc), ratio(alloc, sessRef[libs.All[i].API]),
-			num(get(func(r bench.SessionStats) float64 { return float64(r.Mallocs) })), get(func(r bench.SessionStats) float64 { return float64(r.NumGC) }),
-			mb(r0), mb(r1), mb(get(func(r bench.SessionStats) float64 { return float64(r.PeakRSS - r.StartRSS) })),
-			dur(get(func(r bench.SessionStats) float64 { return r.Seconds * 1e9 })))
+		p("## benchstat")
+		p("")
+		p("```")
+		w.Write(b)
+		p("```")
+		p("")
 	}
-	p("")
+	w.WriteString(sess)
+	w.WriteString(size)
 
-	p("## 5. Binary size and dependencies")
-	p("")
-	p("A program per library that makes one streaming call (`cmd/tiny/*`), built with `-trimpath -ldflags='-s -w'` and run once against a local server. Packages from `go list -deps`; modules excludes this one.")
-	p("")
-	p("| Program | stripped size | vs net/http | packages | non-std packages | modules | ran ok |")
-	p("|---|---:|---:|---:|---:|---:|---|")
-	for _, s := range sz {
-		if s.err != nil {
-			p("| %s | error: %v ||||||", s.name, s.err)
-			continue
-		}
-		p("| %s | %s | +%s | %d | %d | %d | %v |", s.name, mb(float64(s.bytes)), mb(float64(s.bytes-sz[0].bytes)), s.pkgs, s.nonStd, s.modules, s.ran)
-	}
-	p("")
-	p("## Rerun")
-	p("")
-	p("`cd benchmarks && go run ./cmd/report` (flags: `-count`, `-benchtime`, `-steps`, `-sessions`, `-out`).")
-
-	if err := os.WriteFile(*outPath, []byte(w.String()), 0o644); err != nil {
+	if err := os.WriteFile(*out, []byte(w.String()), 0o644); err != nil {
 		panic(err)
 	}
-	log("wrote %s", *outPath)
+	log("wrote %s", *out)
+	if verifyFailed {
+		log("verification failed: see MISMATCH in %s", *out)
+		os.Exit(1)
+	}
 }
 
-func key(l libs.Lib) string { return l.API + "/" + l.Name }
-
-// ref is the fantasy v2 library for l's API.
-func ref(l libs.Lib) string {
-	for _, r := range libs.All {
-		if r.API == l.API {
-			return key(r)
+func benchHeader(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for line := range strings.SplitSeq(string(b), "\n") {
+		for _, k := range []string{"goos:", "goarch:", "cpu:"} {
+			if strings.HasPrefix(line, k) && !slices.Contains(parts, line) {
+				parts = append(parts, line)
+			}
 		}
 	}
-	return ""
-}
-
-func label(l libs.Lib) string {
-	if strings.HasPrefix(l.Name, "net/http") {
-		return "_" + l.Name + ", " + l.API + " body_"
+	if len(parts) == 0 {
+		return ""
 	}
-	return l.Name
+	return " (" + strings.Join(parts, ", ") + ")"
 }
 
-func verifySection() string {
+// verifySection compares every library's request and assembled stream
+// with fantasy v2's and the fixture's; failed reports any difference
+// outside the per-library allowlist (bench/requests.go), a body size
+// outside bench.SizeTolerance, or a stream mismatch.
+func verifySection() (section string, failed bool) {
 	var w strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&w, format+"\n", a...) }
 	p("## Same inputs, same outputs")
 	p("")
-	p("Requests captured from the encode workload, compared as JSON (key order and whitespace ignored) against fantasy v2 for the same API. Array indices are folded to `[*]`.")
+	p("Requests captured from the encode workload, compared as JSON (key order and whitespace ignored) with fantasy v2's for the same API; array indices folded to `[*]`. A library passes only if every difference is on its commented allowlist of library defaults (`bench/requests.go`, shown here as the matched entries) and its body is within ±%.0f%% of fantasy v2's size.", 100*bench.SizeTolerance)
 	p("")
-	p("| Library | bytes sent | escapes `<>&` | differences from fantasy v2 |")
-	p("|---|---:|---|---|")
+	p("| API | Library | bytes sent | vs v2 | escapes `<>&` | check | allowed differences (library defaults) |")
+	p("|---|---|---:|---:|---|---|---|")
 	refs := map[string][]byte{}
-	for _, l := range libs.All {
+	for _, l := range all.Libs() {
+		if l.Role == libs.RoleFloor {
+			continue
+		}
 		body, err := bench.Request(l)
 		if err != nil {
-			p("| %s | | | error: %v |", l.Name, err)
+			failed = true
+			p("| %s | %s | | | | **MISMATCH** | error: %v |", l.API, l.Name, err)
 			continue
 		}
 		esc := "no"
-		if bytes.Contains(body, []byte(`\u003c`)) {
+		if strings.Contains(string(body), `\u003c`) {
 			esc = "yes"
 		}
-		if refs[l.API] == nil {
+		if l.Role == libs.RoleV2 {
 			refs[l.API] = body
-			p("| %s | %d | %s | (reference) |", l.Name, len(body), esc)
+			p("| %s | %s | %d | | %s | (reference) | |", l.API, l.Name, len(body), esc)
 			continue
 		}
-		d, err := bench.Diff(refs[l.API], body)
-		switch {
-		case err != nil:
-			p("| %s | %d | %s | error: %v |", l.Name, len(body), esc, err)
-		case len(d) == 0:
-			p("| %s | %d | %s | none |", l.Name, len(body), esc)
-		default:
-			p("| %s | %d | %s | %s |", l.Name, len(body), esc, "`"+strings.Join(d, "`<br>`")+"`")
+		c, err := bench.CheckRequest(l, refs[l.API], body)
+		if err == nil {
+			err = c.Err()
 		}
+		allowed := "none"
+		if len(c.Rules) > 0 {
+			allowed = "`" + strings.Join(c.Rules, "`<br>`") + "`"
+		}
+		if err != nil {
+			failed = true
+			p("| %s | %s | %d | %+.2f%% | %s | **MISMATCH**: %s | %s |", l.API, l.Name, len(body), 100*c.SizeDelta, esc, strings.ReplaceAll(err.Error(), "|", "\\|"), allowed)
+			continue
+		}
+		p("| %s | %s | %d | %+.2f%% | %s | pass | %s |", l.API, l.Name, len(body), 100*c.SizeDelta, esc, allowed)
 	}
 	p("")
-	p("Every library's assembled result for the 5,000-delta stream, compared with the fixture:")
+	p("Every library's assembled result for the long stream (served whole) and for an agent step (served whole and trickled), compared with what the fixture streamed:")
 	p("")
-	for _, l := range libs.All {
-		if err := bench.CheckStream(l); err != nil {
-			p("- %s: **MISMATCH**: %v", l.Name, err)
+	for _, l := range all.Libs() {
+		if l.Role == libs.RoleFloor {
+			continue
+		}
+		var errs []string
+		for name, c := range map[string]struct {
+			s       bf.Spec
+			trickle bool
+		}{"long": {bf.Long(l.API), false}, "step": {bf.Step(l.API, 3), false}, "trickled step": {bf.Step(l.API, 4), true}} {
+			if err := bench.CheckStream(l, c.s, c.trickle); err != nil {
+				errs = append(errs, name+": "+err.Error())
+			}
+		}
+		slices.Sort(errs)
+		if len(errs) > 0 {
+			failed = true
+			p("- %s (%s): **MISMATCH**: %s", l.Name, l.API, strings.Join(errs, "; "))
 		} else {
-			p("- %s: text, reasoning and both tool calls match", l.Name)
+			p("- %s (%s): text, reasoning and tool calls match", l.Name, l.API)
 		}
 	}
 	p("")
-	return w.String()
+	return w.String(), failed
 }
 
-func modVersion(path string) string {
-	out, err := goCmd("list", "-m", "-f", "{{.Version}}", path)
+// families are the benchmarks in report order, with what each measures.
+var families = []struct{ name, what string }{
+	{"Encode", "The ~1.8 MB coding-agent request (40 tool turns of real Go source, 20 tools, 20 KB system prompt), built once, sent per iteration to a capturing RoundTripper (convert + encode + send + parse a one-delta reply). Identical request every iteration: the best case for buffer reuse. The floor sends encoding/json bytes prepared outside the loop."},
+	{"EncodeGrowing", "The 40 session prefixes (60 KB to 1.8 MB) in turn, so buffers never see the same size twice in a row. body-bytes is the mean."},
+	{"EncodeLoopback", "The 1.8 MB request over loopback HTTP (real net/http write path); B/op includes the in-process server's per-request cost, the same for every library (see the floor)."},
+	{"EncodeParallel", "GOMAXPROCS goroutines sending the 1.8 MB request through one client; peak-heap-MB is peak heap objects (`/memory/classes/heap/objects:bytes`, live plus not-yet-swept, sampled every 2 ms): what pools retain under concurrency. It depends on GC timing, like pooled B/op."},
+	{"Parse", "The long stream tiled from recorded events (reasoning, text with code, two tool calls; ~5,000 deltas, ~18% needing JSON escapes), served in one write over loopback. Allocation columns include the in-process server (see the floor)."},
+	{"ParseTrickle", "The same stream written and flushed one event at a time."},
+	{"TTFE", "Call to first content delta, small request, one-delta reply, warm connection."},
+	{"TTFEBig", "Call to first content delta with the 1.8 MB request."},
+	{"Sign", "SigV4 over the 1.8 MB Converse body: awsauth.Authorize against SHA-256 plus v4.Signer.SignHTTP, which is what the aws-sdk-go-v2 middleware does."},
+}
+
+func timingSection(path string) (string, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return "?"
+		return "", err
 	}
-	return strings.TrimSpace(string(out))
-}
-
-func bodyMB(enc map[string]stat) float64 {
-	return enc[key(libs.All[0])].extra["body-bytes"] / 1e6
-}
-
-func dur(ns float64) string {
-	switch {
-	case ns >= 1e9:
-		return fmt.Sprintf("%.2f s", ns/1e9)
-	case ns >= 1e6:
-		return fmt.Sprintf("%.2f ms", ns/1e6)
-	case ns >= 1e3:
-		return fmt.Sprintf("%.1f µs", ns/1e3)
+	defer f.Close()
+	data, err := parseBench(f)
+	if err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("%.0f ns", ns)
-}
-
-func mb(b float64) string { return fmt.Sprintf("%.2f MB", b/1e6) }
-func kb(b float64) string { return fmt.Sprintf("%.1f KB", b/1e3) }
-
-func num(x float64) string {
-	switch {
-	case x >= 1e6:
-		return fmt.Sprintf("%.2fM", x/1e6)
-	case x >= 1e4:
-		return fmt.Sprintf("%.1fk", x/1e3)
-	case x >= 100:
-		return fmt.Sprintf("%.0f", x)
+	var w strings.Builder
+	p := func(format string, a ...any) { fmt.Fprintf(&w, format+"\n", a...) }
+	p("## Benchmarks")
+	p("")
+	p("Medians of every run in `%s` with the distribution-free 95%% confidence interval of the median (±%%; ±∞ below 6 runs). Ratios are against fantasy v2 for the same API; `~` marks ratios whose intervals overlap, which this data cannot distinguish from 1. benchstat (below, when included) is the authority on significance.", filepath.Base(path))
+	p("")
+	for _, fam := range families {
+		var rows []*sample
+		for name, s := range data {
+			if strings.HasPrefix(name, fam.name+"/") {
+				rows = append(rows, s)
+			}
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		order := map[string]int{}
+		for i, l := range all.Libs() {
+			order[fam.name+"/"+l.Key()] = i
+		}
+		slices.SortFunc(rows, func(a, b *sample) int { return order[a.name] - order[b.name] })
+		var extras []string
+		for _, s := range rows {
+			for unit := range s.metrics {
+				if !slices.Contains([]string{"ns/op", "B/op", "allocs/op", "MB/s"}, unit) && !slices.Contains(extras, unit) {
+					extras = append(extras, unit)
+				}
+			}
+		}
+		slices.Sort(extras)
+		p("### %s", fam.name)
+		p("")
+		p("%s", fam.what)
+		p("")
+		head := "| API | Library | time/op | vs v2 | B/op | vs v2 | allocs/op |"
+		sep := "|---|---|---:|---:|---:|---:|---:|"
+		for _, e := range extras {
+			head += " " + e + " |"
+			sep += "---:|"
+		}
+		p("%s", head)
+		p("%s", sep)
+		for _, s := range rows {
+			key := strings.TrimPrefix(s.name, fam.name+"/")
+			l, ok := all.Find(key)
+			name, api := key, ""
+			if ok {
+				name, api = l.Name, l.API
+			}
+			ref := data[fam.name+"/api="+api+"/role="+libs.RoleV2]
+			var refm map[string][]float64
+			if ref != nil {
+				refm = ref.metrics
+			}
+			row := fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s |", api, name,
+				cell(s.metrics["ns/op"], dur), ratio(s.metrics["ns/op"], refm["ns/op"]),
+				cell(s.metrics["B/op"], mb), ratio(s.metrics["B/op"], refm["B/op"]),
+				cell(s.metrics["allocs/op"], num))
+			for _, e := range extras {
+				row += " " + cell(s.metrics[e], plain) + " |"
+			}
+			p("%s", row)
+		}
+		p("")
 	}
-	return fmt.Sprintf("%.1f", x)
-}
-
-func ratio(x, ref float64) string {
-	if ref == 0 {
-		return ""
-	}
-	return fmt.Sprintf("%.2fx", x/ref)
+	return w.String(), nil
 }

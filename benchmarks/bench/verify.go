@@ -10,15 +10,15 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/fantasy/v2/benchmarks/fixture"
 	"charm.land/fantasy/v2/benchmarks/libs"
+	bf "charm.land/fantasy/v2/internal/benchfixture"
 )
 
 // Request returns the body l sends for the 1.8 MB conversation.
 func Request(l libs.Lib) ([]byte, error) {
-	rt := &Capture{Reply: fixture.Tiny().Body(l.API), Keep: true}
+	rt := &Capture{API: l.API, Reply: bf.Tiny(l.API).Body(), Keep: true}
 	c := l.New("http://fake.invalid", &http.Client{Transport: rt})
-	if _, err := c.Send(context.Background(), c.Build(fixture.Big()), nil); err != nil {
+	if _, err := c.Send(context.Background(), build(c, bf.Big()), nil); err != nil {
 		return nil, err
 	}
 	return bytes.Clone(rt.Body.Bytes()), nil
@@ -34,6 +34,10 @@ func Diff(a, b []byte) ([]string, error) {
 	if err := json.Unmarshal(b, &y); err != nil {
 		return nil, err
 	}
+	return diffValues(x, y), nil
+}
+
+func diffValues(x, y any) []string {
 	seen := map[string]bool{}
 	diff("$", x, y, seen)
 	out := make([]string, 0, len(seen))
@@ -41,7 +45,7 @@ func Diff(a, b []byte) ([]string, error) {
 		out = append(out, p)
 	}
 	slices.Sort(out)
-	return out, nil
+	return out
 }
 
 // fold replaces array indices in path with [*].
@@ -108,18 +112,24 @@ func short(v any) string {
 	return s
 }
 
-// CheckStream streams the 5,000-delta reply through l and compares the
-// assembled result with what the fixture encodes.
-func CheckStream(l libs.Lib) error {
-	spec := fixture.Long()
-	srv := Server(spec.Body(l.API))
+// CheckStream streams spec through l over loopback (trickled when
+// trickle is set) and compares the assembled result with spec.Want, which
+// the fixture computes from its own inputs.
+func CheckStream(l libs.Lib, spec bf.Spec, trickle bool) error {
+	srv := Server(l.API, spec.Frames(), trickle)
 	defer srv.Close()
 	c := l.New(srv.URL, srv.Client())
-	got, err := c.Send(context.Background(), c.Build(Small()), nil)
+	got, err := c.Send(context.Background(), build(c, bf.Small()), nil)
 	if err != nil {
 		return err
 	}
 	want := spec.Want()
+	if l.Role == libs.RoleV1 && l.API == bf.Responses {
+		// v1 emits a "\n" reasoning delta at every
+		// response.reasoning_summary_part.added, the first included; the
+		// fixtures stream one summary part, so that is one leading byte.
+		got.Reasoning = strings.TrimPrefix(got.Reasoning, "\n")
+	}
 	var errs []string
 	if got.Text != want.Text {
 		errs = append(errs, fmt.Sprintf("text: %d bytes, want %d", len(got.Text), len(want.Text)))
@@ -134,7 +144,7 @@ func CheckStream(l libs.Lib) error {
 			w := want.Calls[i]
 			d, err := Diff([]byte(w.Args), []byte(g.Args))
 			if g.ID != w.ID || g.Name != w.Name || err != nil || len(d) > 0 {
-				errs = append(errs, fmt.Sprintf("tool call %d: %s %s differs", i, g.ID, g.Name))
+				errs = append(errs, fmt.Sprintf("tool call %d: %s %s (%d bytes) differs from %s %s (%d bytes)", i, g.ID, g.Name, len(g.Args), w.ID, w.Name, len(w.Args)))
 			}
 		}
 	}

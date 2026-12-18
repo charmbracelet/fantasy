@@ -3,13 +3,11 @@ package bedrock
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -303,70 +301,6 @@ func FuzzFrame(f *testing.F) {
 			}
 		}
 	})
-}
-
-func BenchmarkDecoder(b *testing.B) {
-	const n = 5000
-	var stream []byte
-	stream = append(stream, chunkFrame(`{"type":"message_start","message":{"model":"claude-haiku-4-5-20251001","id":"msg_bdrk_01","type":"message","role":"assistant","content":[],"usage":{"input_tokens":16,"output_tokens":5}}}`)...)
-	for range n - 2 {
-		stream = append(stream, chunkFrame(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello there, a few words of text"}}`)...)
-	}
-	stream = append(stream, chunkFrame(`{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":16,"outputTokenCount":18}}`)...)
-	r := bytes.NewReader(stream)
-	b.SetBytes(int64(len(stream)))
-	b.ReportAllocs()
-	for b.Loop() {
-		r.Reset(stream)
-		d := NewDecoder(r)
-		got := 0
-		for d.Next() {
-			got++
-		}
-		if got != n || d.Err() != nil {
-			b.Fatal(got, d.Err())
-		}
-	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*n), "ns/event")
-}
-
-// BenchmarkStream is the whole client path over a 5000-delta eventstream:
-// transport, decoder and the messages event machine.
-func BenchmarkStream(b *testing.B) {
-	const n = 5000
-	var body []byte
-	body = append(body, chunkFrame(`{"type":"message_start","message":{"model":"claude-haiku-4-5-20251001","id":"msg_bdrk_01","type":"message","role":"assistant","content":[],"usage":{"input_tokens":16,"output_tokens":5}}}`)...)
-	body = append(body, chunkFrame(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)...)
-	for range n {
-		body = append(body, chunkFrame(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello there, a few words of text"}}`)...)
-	}
-	body = append(body, chunkFrame(`{"type":"content_block_stop","index":0}`)...)
-	body = append(body, chunkFrame(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5000}}`)...)
-	body = append(body, chunkFrame(`{"type":"message_stop"}`)...)
-	c := New("us-east-1", APIKey("k"))
-	c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		io.Copy(io.Discard, r.Body)
-		r.Body.Close()
-		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
-	})}
-	req := &fantasy.Request{Model: "us.anthropic.claude-haiku-4-5-20251001-v1:0", MaxTokens: 10, Messages: []fantasy.Message{fantasy.User("hi")}}
-	b.SetBytes(int64(len(body)))
-	b.ReportAllocs()
-	for b.Loop() {
-		deltas := 0
-		for ev, err := range c.Stream(context.Background(), req) {
-			if err != nil {
-				b.Fatal(err)
-			}
-			if ev.Kind == fantasy.EventTextDelta {
-				deltas++
-			}
-		}
-		if deltas != n {
-			b.Fatal(deltas)
-		}
-	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*n), "ns/delta")
 }
 
 // FuzzChunk checks the fast chunk path against the general JSON path.

@@ -2,69 +2,37 @@ package generatecontent
 
 import (
 	"bytes"
-	"encoding/json/jsontext"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/benchfixture"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
 
-// The fixtures match api/messages so numbers compare across APIs.
-const benchTurns = 40
+// The fixtures are internal/benchfixture's, shared with every API package
+// and with benchmarks/: a ~1.8 MB request of real Go source (here with a
+// thought signature per assistant turn, as Gemini 3 requires) and a long
+// stream tiled from recorded generateContent chunks.
 
-func benchResult(i int) string {
-	var b strings.Builder
-	for b.Len() < 40_000 {
-		fmt.Fprintf(&b, "%6d|\tif err := foo(\"%d\", x<y && y>z); err != nil {\n\t\treturn fmt.Errorf(\"bad: %%w\", err)\n\t}\n", b.Len(), i)
-	}
-	return b.String()
-}
+const benchModel = "gemini-3-flash"
 
 func benchRequest() *fantasy.Request {
-	sys := fantasy.TextPart(strings.Repeat("You are Crush, a coding agent. Follow the rules <rules>& be concise.\n", 300))
-	r := &fantasy.Request{Model: "gemini-3-flash", MaxTokens: 4096, System: []fantasy.Part{sys}, Messages: []fantasy.Message{fantasy.User("read all the files")}}
-	sig := fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: bytes.Repeat([]byte{0xa5, 0x17}, 200), Producer: "generatecontent:gemini-3-flash"}}
-	for i := range benchTurns {
-		id := fmt.Sprintf("call_%d", i)
-		r.Messages = append(r.Messages,
-			fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
-				fantasy.TextPart("Let me read the next file."), sig,
-				fantasy.ToolCallPart(fantasy.ToolCall{ID: id, Name: "view", Input: jsontext.Value(fmt.Sprintf(`{"path":"/src/f%d.go"}`, i))}),
-			}},
-			fantasy.Message{Role: fantasy.RoleTool, Parts: []fantasy.Part{
-				fantasy.ToolResultPart(fantasy.ToolResult{CallID: id, Name: "view", Parts: []fantasy.Part{fantasy.TextPart(benchResult(i))}}),
-			}})
-	}
-	schema := jsontext.Value(`{"type":"object","properties":{"path":{"type":"string","description":"file path"},"offset":{"type":"integer"}},"required":["path"]}`)
-	for i := range 20 {
-		r.Tools = append(r.Tools, fantasy.ToolSpec{Name: fmt.Sprintf("tool%d", i), Description: strings.Repeat("Does a thing. ", 40), Schema: schema})
+	r := benchfixture.Request(benchfixture.Big())
+	r.Model = benchModel
+	sig := fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: bytes.Repeat([]byte{0xa5, 0x17}, 200), Producer: "generatecontent:" + benchModel}}
+	for i := range r.Messages {
+		if m := &r.Messages[i]; m.Role == fantasy.RoleAssistant {
+			m.Parts = append([]fantasy.Part{m.Parts[0], sig}, m.Parts[1:]...)
+		}
 	}
 	return r
 }
 
-const benchTiny = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1,\"totalTokenCount\":2},\"modelVersion\":\"m\",\"responseId\":\"r\"}\r\n\r\n"
-
-const benchDeltas = 5000
-
-// benchLong is a live-shaped stream: one chunk per delta, each repeating
-// role, index, usage, modelVersion and responseId.
-func benchLong() string {
-	var b strings.Builder
-	for i := range benchDeltas {
-		thought := ""
-		if i < benchDeltas/2 {
-			thought = `,"thought":true`
-		}
-		fmt.Fprintf(&b, "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" token%d\"%s}],\"role\": \"model\"},\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 10,\"candidatesTokenCount\": %d,\"totalTokenCount\": %d,\"promptTokensDetails\": [{\"modality\": \"TEXT\",\"tokenCount\": 10}]},\"modelVersion\": \"gemini-3-flash\",\"responseId\": \"yACzaZiFOp3Uz7IP577z4Qk\"}\r\n\r\n", i, thought, i, i+10)
-	}
-	b.WriteString("data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\",\"thoughtSignature\": \"c2lnbmF0dXJl\"}],\"role\": \"model\"},\"finishReason\": \"STOP\",\"index\": 0}],\"usageMetadata\": {\"promptTokenCount\": 10,\"candidatesTokenCount\": 5000,\"totalTokenCount\": 5010},\"modelVersion\": \"gemini-3-flash\",\"responseId\": \"yACzaZiFOp3Uz7IP577z4Qk\"}\r\n\r\n")
-	return b.String()
-}
+func benchLong() benchfixture.Spec { return benchfixture.Long(benchfixture.GenerateContent) }
 
 type discard struct {
 	body string
@@ -111,7 +79,8 @@ func BenchmarkEncode(b *testing.B) {
 // BenchmarkStreamEncode is the whole client path for a large request.
 func BenchmarkStreamEncode(b *testing.B) {
 	var n int64
-	c := &Client{Client: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{benchTiny, &n}}, Auth: transport.Header("x-goog-api-key", "x")}}
+	tiny := string(benchfixture.Tiny(benchfixture.GenerateContent).Body())
+	c := &Client{Client: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{tiny, &n}}, Auth: transport.Header("x-goog-api-key", "x")}}
 	req := benchRequest()
 	b.ReportAllocs()
 	for b.Loop() {
@@ -120,37 +89,45 @@ func BenchmarkStreamEncode(b *testing.B) {
 	b.ReportMetric(float64(n), "body-bytes")
 }
 
-// BenchmarkStreamParse is the whole client path over 5000 deltas.
+// BenchmarkStreamParse is the whole client path over the long stream.
 func BenchmarkStreamParse(b *testing.B) {
-	c := &Client{Client: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{body: benchLong()}}}}
-	req := &fantasy.Request{Model: "gemini-3-flash", Messages: []fantasy.Message{fantasy.User("hi")}}
+	spec := benchLong()
+	c := &Client{Client: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
+	req := &fantasy.Request{Model: benchModel, Messages: []fantasy.Message{fantasy.User("hi")}}
 	b.ReportAllocs()
 	for b.Loop() {
 		drain(b, c, req)
 	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/benchDeltas, "ns/delta")
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(spec.Deltas()), "ns/delta")
 }
 
 // BenchmarkDecode is the decoder alone: SSE framing to fantasy events.
 func BenchmarkDecode(b *testing.B) {
-	body := []byte(benchLong())
+	spec := benchLong()
+	body := spec.Body()
 	var r bytes.Reader
 	b.ReportAllocs()
 	b.SetBytes(int64(len(body)))
 	for b.Loop() {
 		r.Reset(body)
-		s := newStream("gemini-3-flash", nil)
-		ok := false
-		s.run(sse.NewReader(&r), func(ev fantasy.Event, err error) bool {
-			if err != nil {
-				b.Fatal(err)
-			}
-			ok = ok || ev.Kind == fantasy.EventFinish
-			return true
-		})
-		if !ok {
+		if !decodeAll(&r) {
 			b.Fatal("no finish")
 		}
 	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/benchDeltas, "ns/delta")
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(spec.Deltas()), "ns/delta")
+}
+
+// decodeAll runs the stream machine over r and reports whether it finished
+// without error.
+func decodeAll(r io.Reader) bool {
+	s := newStream(benchModel, nil)
+	ok := false
+	s.run(sse.NewReader(r), func(ev fantasy.Event, err error) bool {
+		if err != nil {
+			return false
+		}
+		ok = ok || ev.Kind == fantasy.EventFinish
+		return true
+	})
+	return ok
 }

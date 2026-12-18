@@ -4,24 +4,30 @@
 // Hyper speaks OpenAI chat completions at /v1/chat/completions, which is
 // what Crush uses and what New returns. It also answers /v1/messages and
 // /v1/responses (checked live, December 2026); Crush does not use them, so
-// this package does not wrap them, but a messages.Client or
-// responses.Client with BaseURL set to BaseURL+"/v1" reaches them.
+// this package does not wrap them. Both need Hyper's Bearer auth, not the
+// x-api-key header messages.New sets; messages.DefaultPath already starts
+// with /v1, responses.DefaultPath does not:
 //
-// Hyper's wire differs from OpenAI's in a few ways (checked live):
+//	m := &messages.Client{Client: transport.Client{BaseURL: hyper.BaseURL, Auth: transport.Bearer(key)}}
+//	r := &responses.Client{Client: transport.Client{BaseURL: hyper.BaseURL + "/v1", Auth: transport.Bearer(key)}}
+//
+// Hyper's wire differs from OpenAI's (checked live on staging):
+//   - It ignores stop and response_format (json_schema): replies run past
+//     stop sequences and come back as prose.
 //   - Reasoning models ignore max_tokens; only non-reasoning models stop
 //     with finish_reason "length".
-//   - Effort levels are low, high and max; Prepare sends EffortMax as
-//     "max" instead of "xhigh", and pairs any effort with Hyper's
-//     "thinking" switch, which some models (qwen3.8-flash) need to turn
-//     reasoning off.
+//   - Models advertise efforts low, high and max. Prepare maps every
+//     fantasy effort onto them and pairs it with Hyper's "thinking"
+//     switch, which some models (qwen3.8-flash) need to turn reasoning off.
 //   - usage carries cost {"usd", "hypercredits"}, which fantasy.Usage does
 //     not model yet; the balance is at GET /v1/credits.
 //   - Prism models (prism, prism-core, prism-flash) route each request to
 //     another model and name it in response headers; see Prism.
 //
 // Errors are OpenAI-shaped: 401 authentication_error (ErrAuth), 404
-// "model not found" (ErrNotFound), 500 server_error (ErrTransient). Running
-// out of credits maps to ErrQuota through status 402 or the message.
+// "model not found" (ErrNotFound), 500 server_error (ErrTransient). The
+// out-of-credits reply is unverified (never triggered live): status 402,
+// or a message like "insufficient credits", maps to ErrQuota.
 package hyper
 
 import (
@@ -53,14 +59,25 @@ func New(apiKey string) *chatcompletions.Client {
 // Adapter returns the Hyper hooks, for clients built by hand.
 func Adapter() chatcompletions.Adapter { return chatcompletions.Adapter{Prepare: Prepare} }
 
+// efforts maps chatcompletions effort strings onto Hyper's levels. Hyper
+// answers 200 to minimal and medium too, but advertises only these.
+var efforts = [...]struct{ from, to string }{
+	{"minimal", "low"},
+	{"medium", "high"},
+	{"xhigh", "max"},
+}
+
 // Prepare maps reasoning effort onto Hyper's levels and its thinking
 // switch, leaving a caller's own "thinking" in Request.Extra alone.
 func Prepare(_ context.Context, _ *fantasy.Request, w *chatcompletions.Request, _ http.Header) (string, error) {
 	if w.ReasoningEffort == "" {
 		return Path, nil
 	}
-	if w.ReasoningEffort == "xhigh" {
-		w.ReasoningEffort = "max"
+	for _, e := range efforts {
+		if w.ReasoningEffort == e.from {
+			w.ReasoningEffort = e.to
+			break
+		}
 	}
 	if _, ok := w.Extra["thinking"]; !ok {
 		if w.Extra == nil {

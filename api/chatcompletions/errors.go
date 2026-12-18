@@ -133,10 +133,13 @@ func classify(fe *fantasy.Error, e ErrorBody) {
 		fe.Code = e.Type
 	}
 	fe.Param = e.Param
+	known := true
 	if k, ok := codeKind(e.Code); ok {
 		fe.Kind = k
 	} else if k, ok := codeKind(e.Type); ok {
 		fe.Kind = k
+	} else {
+		known = false
 	}
 	switch fe.Kind {
 	case fantasy.ErrInvalidRequest, fantasy.ErrUnknown, fantasy.ErrTransient:
@@ -145,9 +148,10 @@ func classify(fe *fantasy.Error, e ErrorBody) {
 			return
 		}
 	}
+	// A recognized code or type wins over the message.
 	switch fe.Kind {
 	case fantasy.ErrInvalidRequest, fantasy.ErrUnknown, fantasy.ErrAuth, fantasy.ErrRateLimit:
-		if hasPhrase(fe.Message, quotaPhrases[:]) {
+		if !known && hasPhrase(fe.Message, quotaPhrases[:]) {
 			fe.Kind = fantasy.ErrQuota
 		}
 	}

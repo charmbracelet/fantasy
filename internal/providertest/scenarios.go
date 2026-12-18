@@ -56,9 +56,8 @@ func (e *Env) generate(req *fantasy.Request) *fantasy.Response {
 	return r
 }
 
-// maxSteps bounds every agent run. The agent has no step limit, and a
-// forced tool choice the model satisfies forces the next step too: one
-// such run looped for 15 minutes against a live gateway.
+// maxSteps guards live recordings against a runaway agent loop, which
+// bills every step; no scenario needs more.
 const maxSteps = 8
 
 // run drives a to completion and returns its events.
@@ -72,8 +71,8 @@ func (e *Env) run(a *agent.Agent, s *agent.State) []agent.Event {
 		}
 		evs = append(evs, ev)
 		if _, ok := ev.(agent.StepDone); ok {
-			if steps++; steps == maxSteps {
-				e.T.Fatalf("agent still running after %d steps", steps)
+			if steps++; steps > maxSteps {
+				e.T.Fatalf("agent ran more than %d steps", maxSteps)
 			}
 		}
 	}

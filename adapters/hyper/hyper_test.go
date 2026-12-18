@@ -71,10 +71,13 @@ func TestPrepareReasoning(t *testing.T) {
 		wire     any
 		thinking any
 	}{
+		{fantasy.EffortDefault, nil, nil, nil},
+		{fantasy.EffortNone, nil, "none", false},
+		{fantasy.EffortMinimal, nil, "low", true},
 		{fantasy.EffortLow, nil, "low", true},
+		{fantasy.EffortMedium, nil, "high", true},
 		{fantasy.EffortHigh, nil, "high", true},
 		{fantasy.EffortMax, nil, "max", true},
-		{fantasy.EffortNone, nil, "none", false},
 		{fantasy.EffortLow, map[string]jsontext.Value{"thinking": jsontext.Value("false")}, "low", false},
 	}
 	for _, tt := range tests {

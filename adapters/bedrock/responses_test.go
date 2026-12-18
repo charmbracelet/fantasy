@@ -87,7 +87,7 @@ func TestResponsesReasoningReplay(t *testing.T) {
 			rs = p.Reasoning
 		}
 	}
-	if rs == nil || len(rs.Encrypted) == 0 || !strings.HasPrefix(string(rs.Signature), "rs_") || rs.Producer != "responses:global.openai.gpt-6-luna" {
+	if rs == nil || len(rs.Encrypted) == 0 || !strings.HasPrefix(rs.ID, "rs_") || rs.Producer != "responses:global.openai.gpt-6-luna" {
 		t.Fatalf("first reply reasoning %+v", rs)
 	}
 	if !strings.Contains(strings.ToLower(r1.Text()), "no") || r1.Usage.ReasoningTokens == 0 {
@@ -118,7 +118,7 @@ func TestResponsesReasoningReplay(t *testing.T) {
 	if strings.Join(types, " ") != "/user reasoning/ message/assistant /user" {
 		t.Fatalf("input items %v", types)
 	}
-	if it := w.Input[1]; it["id"] != string(rs.Signature) || it["encrypted_content"] != string(rs.Encrypted) {
+	if it := w.Input[1]; it["id"] != rs.ID || it["encrypted_content"] != string(rs.Encrypted) {
 		t.Errorf("replayed reasoning %v", it)
 	}
 }

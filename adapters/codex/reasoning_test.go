@@ -91,7 +91,7 @@ func TestReasoningReplay(t *testing.T) {
 			rs = p.Reasoning
 		}
 	}
-	if rs == nil || len(rs.Encrypted) == 0 || !strings.HasPrefix(string(rs.Signature), "rs_") || len(calls) != 1 || r1.Finish != fantasy.FinishToolCalls {
+	if rs == nil || len(rs.Encrypted) == 0 || !strings.HasPrefix(rs.ID, "rs_") || len(calls) != 1 || r1.Finish != fantasy.FinishToolCalls {
 		t.Fatalf("first reply %s", mustJSON(r1.Message))
 	}
 	var in struct {
@@ -132,7 +132,7 @@ func TestReasoningReplay(t *testing.T) {
 	if !strings.HasPrefix(got, " reasoning") || !strings.HasSuffix(got, "reasoning function_call function_call_output") {
 		t.Errorf("input items %q", got)
 	}
-	if it := w.Input[1]; it["id"] != string(rs.Signature) || it["encrypted_content"] != string(rs.Encrypted) {
+	if it := w.Input[1]; it["id"] != rs.ID || it["encrypted_content"] != string(rs.Encrypted) {
 		t.Errorf("replayed reasoning %v", it)
 	}
 	if len(w.Include) != 1 || w.Include[0] != responses.IncludeEncryptedReasoning {

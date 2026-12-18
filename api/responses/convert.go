@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	"maps"
 	"strings"
-	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
 )
@@ -349,15 +348,12 @@ func (c *converter) assistant(m *fantasy.Message) error {
 
 // reasoning replays r only to the model that produced it, each item
 // once, in place. Without Store only encrypted reasoning can go back: an
-// unstored item id alone is "not found". Signature holds the item id.
+// unstored item id alone is "not found".
 func (c *converter) reasoning(r *fantasy.Reasoning) {
 	if !r.From(API, c.model) {
 		return
 	}
-	id := string(r.Signature)
-	if !utf8.ValidString(id) {
-		id = ""
-	}
+	id := r.ID
 	it := Item{Type: ItemReasoning, ID: id, Summary: []ContentPart{}}
 	switch {
 	case len(r.Encrypted) > 0:

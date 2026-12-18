@@ -39,7 +39,7 @@ func sameJSON(t *testing.T, got, want string) {
 const producer = "responses:gpt-x"
 
 func reasoningPart(id, enc, text, prod string) fantasy.Part {
-	return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: text, Signature: []byte(id), Encrypted: []byte(enc), Producer: prod}}
+	return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: text, ID: id, Encrypted: []byte(enc), Producer: prod}}
 }
 
 func TestConvertReplay(t *testing.T) {

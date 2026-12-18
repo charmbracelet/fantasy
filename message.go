@@ -140,6 +140,9 @@ type Reasoning struct {
 	Text      string `json:"text,omitzero"`
 	Signature []byte `json:"signature,omitzero"` // Anthropic thinking signature, Gemini thought signature
 	Encrypted []byte `json:"encrypted,omitzero"` // Anthropic redacted thinking, OpenAI encrypted content
+	// ID is the API's identifier for the reasoning item (OpenAI rs_…), kept
+	// so it can be replayed; it is not a credential.
+	ID string `json:"id,omitzero"`
 	// Producer identifies who made Signature and Encrypted, as
 	// ProducerOf(api, model). Apps may append "#tag" (instance, credential).
 	Producer string `json:"producer,omitzero"`

@@ -215,7 +215,7 @@ func (s *stream) itemDone(i int, it *Item, complete bool, yield func(fantasy.Eve
 	case fantasy.PartReasoning:
 		r := &fantasy.Reasoning{Text: string(b.text), Producer: s.producer}
 		if id := cmp.Or(it.ID, b.id); id != "" {
-			r.Signature = []byte(id)
+			r.ID = id
 		}
 		if enc := cmp.Or(it.EncryptedContent, b.enc); enc != "" {
 			r.Encrypted = []byte(enc)

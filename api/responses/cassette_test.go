@@ -129,7 +129,7 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 			for _, s := range it.Summary {
 				sums = append(sums, s.Text)
 			}
-			rs := &fantasy.Reasoning{Text: strings.Join(sums, "\n\n"), Signature: []byte(it.ID), Producer: producer}
+			rs := &fantasy.Reasoning{Text: strings.Join(sums, "\n\n"), ID: it.ID, Producer: producer}
 			if it.EncryptedContent != "" {
 				rs.Encrypted = []byte(it.EncryptedContent)
 			}
@@ -377,7 +377,7 @@ func checkReasoningReplay(t *testing.T, prev *fantasy.Response, sent []map[strin
 			if r.Text != "" {
 				sum = append(sum, map[string]any{"type": "summary_text", "text": r.Text})
 			}
-			want = append(want, map[string]any{"type": "reasoning", "id": string(r.Signature), "encrypted_content": string(r.Encrypted), "summary": sum})
+			want = append(want, map[string]any{"type": "reasoning", "id": r.ID, "encrypted_content": string(r.Encrypted), "summary": sum})
 		}
 	}
 	if len(sent) != len(want) {

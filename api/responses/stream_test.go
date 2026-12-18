@@ -94,7 +94,7 @@ func TestStreamReasoningThenCall(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	rs := p[0].Reasoning
-	if rs.Text != "one\n\ntwo" || string(rs.Encrypted) != "final" || string(rs.Signature) != "rs_1" || rs.Producer != "responses:m" {
+	if rs.Text != "one\n\ntwo" || string(rs.Encrypted) != "final" || rs.ID != "rs_1" || rs.Producer != "responses:m" {
 		t.Errorf("reasoning %+v", rs)
 	}
 	if tc := p[1].ToolCall; tc.ID != "call_1" || tc.Name != "add" || string(tc.Input) != `{"a":1}` || tc.Invalid {

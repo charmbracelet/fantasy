@@ -8,6 +8,17 @@ import (
 	"io"
 )
 
+// ErrTooLarge reports an event or line bigger than Reader.MaxEvent: a
+// stream that never ends an event is treated as hostile rather than
+// buffered without bound.
+var ErrTooLarge = errors.New("sse: event exceeds the size limit")
+
+// DefaultMaxEvent is the limit used when Reader.MaxEvent is zero. It is
+// far above any legitimate provider event (the largest recorded ones are
+// hundreds of KiB) yet small enough that a hostile stream is rejected
+// before it can exhaust memory.
+const DefaultMaxEvent = 32 << 20
+
 // Reader yields events from an SSE stream without copying. Event and Data
 // are only valid until the next call to Next.
 type Reader struct {
@@ -16,17 +27,24 @@ type Reader struct {
 	// and Data holds the line after the colon. Set it before the first
 	// Next. A comment inside an event is still skipped.
 	Comments bool
+	// MaxEvent caps one event's data, and any single line, in bytes; zero
+	// means DefaultMaxEvent. Next reports ErrTooLarge past it.
+	MaxEvent int
 
-	comment bool
-	r       *bufio.Reader
-	event   []byte
-	data    []byte
-	long    []byte
-	err     error
+	comment  bool
+	overflow bool
+	max      int
+	r        *bufio.Reader
+	event    []byte
+	data     []byte
+	long     []byte
+	err      error
 }
 
 // NewReader returns a Reader over r.
-func NewReader(r io.Reader) *Reader { return &Reader{r: bufio.NewReaderSize(r, 4<<10)} }
+func NewReader(r io.Reader) *Reader {
+	return &Reader{r: bufio.NewReaderSize(r, 4<<10), max: DefaultMaxEvent}
+}
 
 // Event is the current event's name, empty for unnamed events.
 func (s *Reader) Event() []byte { return s.event }
@@ -36,6 +54,9 @@ func (s *Reader) Data() []byte { return s.data }
 
 // Err is the error that stopped Next, or nil at a clean end of stream.
 func (s *Reader) Err() error {
+	if s.overflow {
+		return ErrTooLarge
+	}
 	if errors.Is(s.err, io.EOF) {
 		return nil
 	}
@@ -49,8 +70,14 @@ func (s *Reader) Comment() bool { return s.comment }
 // Next advances to the next event that carries data. Retry and id fields
 // are skipped, and comments unless Comments is set.
 func (s *Reader) Next() bool {
+	if s.overflow {
+		return false
+	}
 	s.event, s.data = s.event[:0], s.data[:0]
 	s.comment = false
+	if s.MaxEvent > 0 {
+		s.max = s.MaxEvent
+	}
 	hasData := false
 	for {
 		line, err := s.readLine()
@@ -72,6 +99,10 @@ func (s *Reader) Next() bool {
 				return true
 			}
 			continue
+		}
+		if len(line) > s.max-len(s.data) {
+			s.overflow = true
+			return false
 		}
 		field, value, _ := bytes.Cut(line, []byte(":"))
 		value = bytes.TrimPrefix(value, []byte(" "))
@@ -96,6 +127,10 @@ func (s *Reader) readLine() ([]byte, error) {
 		for errors.Is(err, bufio.ErrBufferFull) {
 			line, err = s.r.ReadSlice('\n')
 			s.long = append(s.long, line...)
+			if len(s.long) > s.max {
+				s.overflow = true
+				return nil, io.EOF
+			}
 		}
 		line = s.long
 	}

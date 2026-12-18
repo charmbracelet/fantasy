@@ -154,8 +154,14 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		var reply []byte
 		switch {
 		case jsonw.IsJSON(resp.Header):
-			if reply, err = io.ReadAll(resp.Body); err != nil {
+			// Bounded like an SSE event: a server that answers with an
+			// endless body is rejected, not buffered.
+			if reply, err = io.ReadAll(io.LimitReader(resp.Body, sse.DefaultMaxEvent+1)); err != nil {
 				s.fail(netError(err))
+				return
+			}
+			if len(reply) > sse.DefaultMaxEvent {
+				s.fail(&fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "reply exceeds the size limit", Cause: sse.ErrTooLarge})
 				return
 			}
 		case c.Adapter.Events != nil:

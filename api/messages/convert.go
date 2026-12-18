@@ -138,6 +138,9 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	if err := convertMessages(w, r.Messages, r.Model); err != nil {
 		return nil, err
 	}
+	if n := len(r.Tools) + len(opts.Tools); n > 0 {
+		w.Tools = make([]Tool, 0, n)
+	}
 	for _, t := range r.Tools {
 		w.Tools = append(w.Tools, Tool{Name: t.Name, Description: t.Description, InputSchema: t.Schema, CacheControl: cacheControl(t.Cache), Extra: maps.Clone(t.Extra)})
 	}
@@ -227,6 +230,9 @@ func thinking(w *Request, r *fantasy.Request, opts *Options) error {
 // with the same wire role as the API requires; tool results become user
 // content.
 func convertMessages(w *Request, msgs []fantasy.Message, model string) error {
+	if w.Messages == nil && len(msgs) > 0 {
+		w.Messages = make([]Message, 0, len(msgs))
+	}
 	for i := range msgs {
 		m := &msgs[i]
 		if m.Role == 0 {
@@ -239,6 +245,8 @@ func convertMessages(w *Request, msgs []fantasy.Message, model string) error {
 		var blocks Content
 		if n := len(w.Messages); n > 0 && w.Messages[n-1].Role == role {
 			blocks = w.Messages[n-1].Content
+		} else if len(m.Parts) > 0 {
+			blocks = make(Content, 0, len(m.Parts))
 		}
 		before := len(blocks)
 		for j := range m.Parts {
@@ -317,6 +325,9 @@ func appendPart(blocks Content, p *fantasy.Part, role fantasy.Role, model string
 			return blocks, nil
 		}
 		b := ContentBlock{Type: BlockToolResult, ToolUseID: res.CallID, IsError: res.IsError, CacheControl: cc}
+		if len(res.Parts) > 0 {
+			b.Content = make(Content, 0, len(res.Parts))
+		}
 		for k := range res.Parts {
 			var err error
 			if b.Content, err = appendPart(b.Content, &res.Parts[k], fantasy.RoleTool, model); err != nil {

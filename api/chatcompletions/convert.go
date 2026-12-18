@@ -307,10 +307,15 @@ func (c *converter) assistant(m *fantasy.Message) error {
 		p := &m.Parts[i]
 		switch p.Kind {
 		case fantasy.PartText:
-			if texts++; texts == 1 {
+			if texts == 0 {
 				only = p.Text
+			} else if texts == 1 {
+				text.WriteString(only)
+				text.WriteString(p.Text)
+			} else {
+				text.WriteString(p.Text)
 			}
-			text.WriteString(p.Text)
+			texts++
 		case fantasy.PartReasoning:
 			// Below, once the tool calls are known.
 		case fantasy.PartToolCall:

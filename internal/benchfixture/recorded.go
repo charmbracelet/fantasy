@@ -70,9 +70,44 @@ func (r *apiRecord) tmpl(kind string, i int) Event {
 }
 
 // fill replaces placeholders in e; pairs are placeholder, value.
+// It scans for the fixed 3-byte placeholders instead of building a
+// strings.Replacer per event (the old code built one per frame, which
+// dominated allocation in the session harness).
 func fill(e Event, pairs ...string) Event {
-	if strings.IndexByte(e.Data, 0) >= 0 {
-		e.Data = strings.NewReplacer(pairs...).Replace(e.Data)
+	if strings.IndexByte(e.Data, 0) < 0 {
+		return e
 	}
+	var b strings.Builder
+	b.Grow(len(e.Data) + 16)
+	s := e.Data
+	for i := 0; i < len(s); {
+		j := strings.IndexByte(s[i:], 0)
+		if j < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		j += i
+		b.WriteString(s[i:j])
+		if j+3 <= len(s) {
+			if k := matchKey(s[j:j+3], pairs); k >= 0 {
+				b.WriteString(pairs[k+1])
+				i = j + 3
+				continue
+			}
+		}
+		b.WriteByte(0)
+		i = j + 1
+	}
+	e.Data = b.String()
 	return e
+}
+
+// matchKey returns the pair index of placeholder key, or -1.
+func matchKey(key string, pairs []string) int {
+	for k := 0; k+1 < len(pairs); k += 2 {
+		if pairs[k] == key {
+			return k
+		}
+	}
+	return -1
 }

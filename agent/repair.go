@@ -25,6 +25,10 @@ func callError(t *Tool, c fantasy.ToolCall) error {
 // repair asks Agent.Repair to fix call i once and re-validates the result.
 // A declined or still-invalid repair returns the original error.
 func (b *batch) repair(ctx context.Context, i int) (*Tool, error) {
+	return b.repairSend(ctx, i, b.send)
+}
+
+func (b *batch) repairSend(ctx context.Context, i int, send func(Event)) (*Tool, error) {
 	orig := b.calls[i]
 	cause := callError(b.a.tool(orig.Name), orig)
 	fixed, ok := b.a.Repair(ctx, orig, cause)
@@ -38,7 +42,7 @@ func (b *batch) repair(ctx context.Context, i int) (*Tool, error) {
 	}
 	b.calls[i] = fixed
 	b.repaired[i] = &fixed
-	b.send(ToolRepaired{Original: orig, Repaired: fixed})
+	send(ToolRepaired{Original: orig, Repaired: fixed})
 	return t, nil
 }
 

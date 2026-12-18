@@ -92,13 +92,32 @@ func NewAnthropic(project, location string, auth transport.Authorizer) *messages
 	}
 }
 
+// NewGeminiExpress returns a generateContent client for Vertex AI express
+// mode: an API key sent as x-goog-api-key (as genai does), the global host
+// and no project in the path. Express mode serves Google's models only;
+// projectless Anthropic paths are not routed.
+func NewGeminiExpress(apiKey string) *generatecontent.Client {
+	return &generatecontent.Client{
+		Client:  transport.Client{BaseURL: BaseURL("global"), Auth: transport.Header("x-goog-api-key", apiKey)},
+		Adapter: ExpressAdapter(),
+	}
+}
+
 // GeminiAdapter returns the Vertex hooks for generateContent, for clients
 // built by hand (a private endpoint, a custom http.Client). Errors share
 // the Gemini API's google.rpc.Status body, so the default classifier
 // applies.
 func GeminiAdapter(project, location string) generatecontent.Adapter {
+	return geminiAdapter(project, location, false)
+}
+
+// ExpressAdapter is GeminiAdapter for express mode: model paths without a
+// project.
+func ExpressAdapter() generatecontent.Adapter { return geminiAdapter("", "", true) }
+
+func geminiAdapter(project, location string, express bool) generatecontent.Adapter {
 	return generatecontent.Adapter{Prepare: func(_ context.Context, w *generatecontent.Request, _ http.Header) (string, error) {
-		name, err := resource(project, location, "google", w.Model)
+		name, err := resource(project, location, "google", w.Model, express)
 		if err != nil {
 			return "", err
 		}
@@ -126,7 +145,7 @@ func GeminiAdapter(project, location string) generatecontent.Adapter {
 // Vertex reads.
 func AnthropicAdapter(project, location string) messages.Adapter {
 	return messages.Adapter{Prepare: func(_ context.Context, w *messages.Request, _ http.Header) (string, error) {
-		name, err := resource(project, location, "anthropic", w.Model)
+		name, err := resource(project, location, "anthropic", w.Model, false)
 		if err != nil {
 			return "", err
 		}
@@ -152,8 +171,8 @@ func AnthropicAdapter(project, location string) messages.Adapter {
 // resource is the model's resource name, resolved as genai's tModel and
 // tModelFullName do: "projects/..." as given, "publishers/..." under the
 // project, "models/x" and a bare id under publisher, and "pub/x" as
-// publishers/pub/models/x.
-func resource(project, location, publisher, model string) (string, error) {
+// publishers/pub/models/x. Express mode leaves the project out.
+func resource(project, location, publisher, model string, express bool) (string, error) {
 	switch {
 	case model == "":
 		return "", invalid("model", "a model is required")
@@ -161,7 +180,7 @@ func resource(project, location, publisher, model string) (string, error) {
 		return "", invalid("model", "invalid model "+model)
 	case strings.HasPrefix(model, "projects/"):
 		return model, nil
-	case project == "":
+	case project == "" && !express:
 		return "", invalid("project", "a Google Cloud project is required")
 	}
 	switch {
@@ -173,6 +192,9 @@ func resource(project, location, publisher, model string) (string, error) {
 		model = "publishers/" + pub + "/models/" + id
 	default:
 		model = "publishers/" + publisher + "/models/" + model
+	}
+	if express {
+		return model, nil
 	}
 	return prefix(project, location) + model, nil
 }
@@ -188,7 +210,12 @@ func prefix(project, location string) string {
 // tResourceName does on Vertex; full and unrecognized names pass as given.
 func cacheName(project, location, name string) string {
 	switch {
-	case name == "" || project == "" || strings.HasPrefix(name, "projects/"):
+	case name == "" || strings.HasPrefix(name, "projects/"):
+		return name
+	case project == "": // express mode
+		if !strings.Contains(name, "/") {
+			return "cachedContents/" + name
+		}
 		return name
 	case strings.HasPrefix(name, "locations/"):
 		return "projects/" + project + "/" + name

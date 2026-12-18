@@ -50,6 +50,30 @@ func TestConformanceGemini(t *testing.T) {
 	})
 }
 
+// TestConformanceExpress replays testdata/cassettes/v2/vertex-gemini-express,
+// recorded with a Vertex express-mode key in FANTASY_VERTEX_API_KEY.
+func TestConformanceExpress(t *testing.T) {
+	providertest.Run(t, providertest.Target{
+		Name:   "vertex-gemini-express",
+		API:    generatecontent.API,
+		Model:  "gemini-2.5-flash-lite",
+		KeyEnv: "FANTASY_VERTEX_API_KEY",
+		New: func(key string, rt http.RoundTripper) fantasy.Model {
+			c := vertex.NewGeminiExpress(key)
+			c.HTTP = &http.Client{Transport: rt}
+			return c
+		},
+		UnknownModel:     "gemini-does-not-exist-1",
+		UnknownModelKind: fantasy.ErrNotFound,
+		Reasoning:        providertest.ReasoningSignedBinary,
+		MinTokens:        1024,
+		Skip: map[string]string{
+			"web_search":      "googleSearch grounding returns metadata, not replayable parts",
+			"max_tokens_tool": "Gemini sends no partial function call when cut off",
+		},
+	})
+}
+
 // TestConformanceAnthropic replays testdata/cassettes/v2/vertex-anthropic.
 func TestConformanceAnthropic(t *testing.T) {
 	providertest.Run(t, providertest.Target{

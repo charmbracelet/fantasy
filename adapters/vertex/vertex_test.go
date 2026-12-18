@@ -170,6 +170,38 @@ func TestAnthropicRequest(t *testing.T) {
 	}
 }
 
+// TestExpress checks express mode: global host, no project, the key in
+// x-goog-api-key and nowhere else.
+func TestExpress(t *testing.T) {
+	const base = "https://aiplatform.googleapis.com/v1beta1/"
+	for _, tc := range []struct{ model, cache, url, sentCache string }{
+		{"gemini-2.5-flash-lite", "c", base + "publishers/google/models/gemini-2.5-flash-lite:streamGenerateContent?alt=sse", "cachedContents/c"},
+		{"models/gemini-3-flash", "cachedContents/c", base + "publishers/google/models/gemini-3-flash:streamGenerateContent?alt=sse", "cachedContents/c"},
+		{"google/gemini-3-flash", "", base + "publishers/google/models/gemini-3-flash:streamGenerateContent?alt=sse", ""},
+		{"projects/q/locations/l/endpoints/1", "projects/q/locations/l/cachedContents/c", base + "projects/q/locations/l/endpoints/1:streamGenerateContent?alt=sse", "projects/q/locations/l/cachedContents/c"},
+	} {
+		f := &fake{status: 200, body: geminiOK}
+		c := vertex.NewGeminiExpress("k3y")
+		c.HTTP = &http.Client{Transport: f}
+		req := fantasy.Request{Model: tc.model, Messages: history(), Options: []fantasy.Option{&generatecontent.Options{CachedContent: tc.cache}}}
+		if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
+			t.Fatal(err)
+		}
+		if f.req.URL.String() != tc.url {
+			t.Errorf("url %s\nwant %s", f.req.URL, tc.url)
+		}
+		if h := f.req.Header; h.Get("X-Goog-Api-Key") != "k3y" || h.Get("Authorization") != "" || strings.Contains(f.req.URL.RawQuery, "k3y") {
+			t.Errorf("headers %v", h)
+		}
+		var body struct {
+			CachedContent string `json:"cachedContent"`
+		}
+		if err := json.Unmarshal(f.sent, &body); err != nil || body.CachedContent != tc.sentCache || bytes.Contains(f.sent, []byte(`"id"`)) {
+			t.Errorf("body %s", f.sent)
+		}
+	}
+}
+
 // TestModelNames checks model ids resolve as genai's tModelFullName does.
 func TestModelNames(t *testing.T) {
 	const pre = "/projects/p/locations/us-east5/"

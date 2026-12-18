@@ -18,7 +18,8 @@ type Options struct {
 	// signatures still come back, summaries do not.
 	HideThoughts bool
 	// CachedContent names a cache made with the cachedContents API
-	// ("cachedContents/abc").
+	// ("cachedContents/abc"; the Vertex adapter expands it under the
+	// project).
 	CachedContent string
 	// Tools are sent verbatim after the function declarations: built-in
 	// tools such as {"googleSearch":{}} or {"codeExecution":{}}.

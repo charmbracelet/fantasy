@@ -147,6 +147,19 @@ func TestAnthropicRequest(t *testing.T) {
 		t.Errorf("caller's Extra changed: %v", extra)
 	}
 
+	// model never reaches the body, from Extra either.
+	extra = map[string]jsontext.Value{"model": jsontext.Value(`"claude-x"`)}
+	req.Extra = extra
+	if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(f.sent, []byte(`"model"`)) || !bytes.Contains(f.sent, []byte(`"anthropic_version":"`+vertex.AnthropicVersion+`"`)) {
+		t.Errorf("body %s", f.sent)
+	}
+	if len(extra) != 1 || string(extra["model"]) != `"claude-x"` {
+		t.Errorf("caller's Extra changed: %v", extra)
+	}
+
 	// A caller's anthropic_version wins.
 	req.Extra = map[string]jsontext.Value{"anthropic_version": jsontext.Value(`"vertex-2099-01-01"`)}
 	if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
@@ -154,6 +167,70 @@ func TestAnthropicRequest(t *testing.T) {
 	}
 	if !bytes.Contains(f.sent, []byte(`"anthropic_version":"vertex-2099-01-01"`)) || bytes.Count(f.sent, []byte("anthropic_version")) != 1 {
 		t.Errorf("body %s", f.sent)
+	}
+}
+
+// TestModelNames checks model ids resolve as genai's tModelFullName does.
+func TestModelNames(t *testing.T) {
+	const pre = "/projects/p/locations/us-east5/"
+	for _, tc := range []struct{ model, gemini, claude string }{
+		{"gemini-2.5-flash", pre + "publishers/google/models/gemini-2.5-flash", pre + "publishers/anthropic/models/gemini-2.5-flash"},
+		{"models/gemini-2.5-flash", pre + "publishers/google/models/gemini-2.5-flash", pre + "publishers/anthropic/models/gemini-2.5-flash"},
+		{"google/gemini-2.5-flash", pre + "publishers/google/models/gemini-2.5-flash", pre + "publishers/google/models/gemini-2.5-flash"},
+		{"anthropic/claude-sonnet-4-5@20250929", pre + "publishers/anthropic/models/claude-sonnet-4-5@20250929", pre + "publishers/anthropic/models/claude-sonnet-4-5@20250929"},
+		{"publishers/google/models/gemini-3-pro", pre + "publishers/google/models/gemini-3-pro", pre + "publishers/google/models/gemini-3-pro"},
+		{"projects/q/locations/l/endpoints/123", "/projects/q/locations/l/endpoints/123", "/projects/q/locations/l/endpoints/123"},
+	} {
+		g := &fake{status: 200, body: geminiOK}
+		gc := vertex.NewGemini("p", "us-east5", static("tok"))
+		gc.HTTP = &http.Client{Transport: g}
+		a := &fake{status: 200, body: claudeOK}
+		ac := vertex.NewAnthropic("p", "us-east5", static("tok"))
+		ac.HTTP = &http.Client{Transport: a}
+		req := fantasy.Request{Model: tc.model, MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+		if _, err := fantasy.Generate(t.Context(), gc, &req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fantasy.Generate(t.Context(), ac, &req); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := g.req.URL.Path, "/v1beta1"+tc.gemini+":streamGenerateContent"; got != want {
+			t.Errorf("gemini %s: %s, want %s", tc.model, got, want)
+		}
+		if got, want := a.req.URL.Path, "/v1"+tc.claude+":streamRawPredict"; got != want {
+			t.Errorf("claude %s: %s, want %s", tc.model, got, want)
+		}
+	}
+}
+
+// TestCachedContent checks cache names expand as genai's tResourceName
+// does on Vertex.
+func TestCachedContent(t *testing.T) {
+	const full = "projects/p/locations/us-east5/cachedContents/c"
+	for name, want := range map[string]string{
+		"cachedContents/c":                    full,
+		"c":                                   full,
+		"locations/us-east5/cachedContents/c": "projects/p/locations/us-east5/cachedContents/c",
+		"projects/q/locations/eu/cachedContents/c": "projects/q/locations/eu/cachedContents/c",
+		"a/b/c": "a/b/c",
+	} {
+		f := &fake{status: 200, body: geminiOK}
+		c := vertex.NewGemini("p", "us-east5", static("tok"))
+		c.HTTP = &http.Client{Transport: f}
+		opts := &generatecontent.Options{CachedContent: name}
+		req := fantasy.Request{Model: "g", Messages: []fantasy.Message{fantasy.User("hi")}, Options: []fantasy.Option{opts}}
+		if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			CachedContent string `json:"cachedContent"`
+		}
+		if err := json.Unmarshal(f.sent, &body); err != nil || body.CachedContent != want {
+			t.Errorf("%s: sent %s, want %s (%v)", name, body.CachedContent, want, err)
+		}
+		if opts.CachedContent != name {
+			t.Errorf("caller's option changed to %s", opts.CachedContent)
+		}
 	}
 }
 
@@ -167,6 +244,7 @@ func TestPrepareErrors(t *testing.T) {
 	}{
 		{"no model", "p", "", nil, fantasy.ErrInvalidRequest, "model"},
 		{"query in model", "p", "gemini?alt=json", nil, fantasy.ErrInvalidRequest, "model"},
+		{"ampersand in model", "p", "gemini&x=1", nil, fantasy.ErrInvalidRequest, "model"},
 		{"dot dot", "p", "../../x", nil, fantasy.ErrInvalidRequest, "model"},
 		{"no project", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
 		{"token error", "p", "gemini-2.5-flash", func(context.Context) (string, error) { return "", boom }, fantasy.ErrAuth, ""},

@@ -115,13 +115,14 @@ func GeminiAdapter(project, location string) generatecontent.Adapter {
 				}
 			}
 		}
+		w.CachedContent = cacheName(project, location, w.CachedContent)
 		return "/" + GeminiVersion + "/" + name + ":streamGenerateContent?alt=sse", nil
 	}}
 }
 
 // AnthropicAdapter returns the Vertex hooks for Messages. Like Anthropic's
-// Vertex SDK middleware, it moves the model into the path and adds
-// anthropic_version to the body; anthropic-beta stays a header, which
+// Vertex SDK middleware, it moves the model into the path, removes any
+// model member and adds anthropic_version to the body; anthropic-beta stays a header, which
 // Vertex reads.
 func AnthropicAdapter(project, location string) messages.Adapter {
 	return messages.Adapter{Prepare: func(_ context.Context, w *messages.Request, _ http.Header) (string, error) {
@@ -134,38 +135,69 @@ func AnthropicAdapter(project, location string) messages.Adapter {
 			method = ":streamRawPredict"
 		}
 		w.Model = ""
+		// The caller's map comes from fantasy.Request.Extra; the SDK drops
+		// model from the final body whatever set it.
+		w.Extra = maps.Clone(w.Extra)
+		if w.Extra == nil {
+			w.Extra = make(map[string]jsontext.Value, 1)
+		}
+		delete(w.Extra, "model")
 		if _, ok := w.Extra["anthropic_version"]; !ok {
-			w.Extra = maps.Clone(w.Extra) // the caller's map comes from fantasy.Request.Extra
-			if w.Extra == nil {
-				w.Extra = make(map[string]jsontext.Value, 1)
-			}
 			w.Extra["anthropic_version"] = jsontext.Value(`"` + AnthropicVersion + `"`)
 		}
 		return "/v1/" + name + method, nil
 	}}
 }
 
-// resource is the model's resource name, resolved as the genai SDK does:
-// "projects/..." as given, "publishers/..." under the project, and a bare
-// id under publisher.
+// resource is the model's resource name, resolved as genai's tModel and
+// tModelFullName do: "projects/..." as given, "publishers/..." under the
+// project, "models/x" and a bare id under publisher, and "pub/x" as
+// publishers/pub/models/x.
 func resource(project, location, publisher, model string) (string, error) {
 	switch {
 	case model == "":
 		return "", invalid("model", "a model is required")
-	case strings.ContainsAny(model, "?#%") || strings.Contains(model, ".."):
+	case strings.ContainsAny(model, "?&#%") || strings.Contains(model, ".."):
 		return "", invalid("model", "invalid model "+model)
 	case strings.HasPrefix(model, "projects/"):
 		return model, nil
 	case project == "":
 		return "", invalid("project", "a Google Cloud project is required")
 	}
+	switch {
+	case strings.HasPrefix(model, "publishers/"):
+	case strings.HasPrefix(model, "models/"):
+		model = "publishers/" + publisher + "/" + model
+	case strings.Contains(model, "/"):
+		pub, id, _ := strings.Cut(model, "/")
+		model = "publishers/" + pub + "/models/" + id
+	default:
+		model = "publishers/" + publisher + "/models/" + model
+	}
+	return prefix(project, location) + model, nil
+}
+
+func prefix(project, location string) string {
 	if location == "" {
 		location = "global"
 	}
-	if !strings.HasPrefix(model, "publishers/") {
-		model = "publishers/" + publisher + "/models/" + model
+	return "projects/" + project + "/locations/" + location + "/"
+}
+
+// cacheName expands a cachedContent name under the project, as genai's
+// tResourceName does on Vertex; full and unrecognized names pass as given.
+func cacheName(project, location, name string) string {
+	switch {
+	case name == "" || project == "" || strings.HasPrefix(name, "projects/"):
+		return name
+	case strings.HasPrefix(name, "locations/"):
+		return "projects/" + project + "/" + name
+	case strings.HasPrefix(name, "cachedContents/"):
+		return prefix(project, location) + name
+	case !strings.Contains(name, "/"):
+		return prefix(project, location) + "cachedContents/" + name
 	}
-	return "projects/" + project + "/locations/" + location + "/" + model, nil
+	return name
 }
 
 func invalid(param, msg string) error {

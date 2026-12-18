@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"sync"
 
+	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -17,12 +18,17 @@ type encodeBuffer struct{ b []byte }
 // encode returns r's JSON in a pooled buffer. Call release when the bytes
 // are no longer needed; the slice must not be used after that. Raw values
 // are compacted and canonicalized, so the body equals json.Marshal(r).
-func encode(r *Request) (body []byte, release func(), err error) {
+func encode(r *Request, ec *fantasy.EncodeCache) (body []byte, release func(), err error) {
 	eb, _ := encodePool.Get().(*encodeBuffer)
 	if eb == nil {
 		eb = new(encodeBuffer)
 	}
-	e := enc{jsonw.Enc{B: eb.b[:0]}}
+	e := enc{Enc: jsonw.Enc{B: eb.b[:0]}}
+	st, unlock, cached := ec.Lock()
+	if cached {
+		e.c, _ = st.(cache)
+		defer unlock()
+	}
 	e.request(r)
 	eb.b = e.B
 	put := func() {
@@ -37,17 +43,30 @@ func encode(r *Request) (body []byte, release func(), err error) {
 	return eb.b, put, nil
 }
 
-type enc struct{ jsonw.Enc }
+// enc is the shared kit with this package's writers on top. c, when set,
+// writes the long lists from a fantasy.EncodeCache.
+type enc struct {
+	jsonw.Enc
+	c cache
+}
 
 func (e *enc) request(r *Request) {
 	o := e.Object(r.Extra)
 	o.Str("model", r.Model)
 	o.Str("instructions", r.Instructions)
 	if o.Name("input") {
-		e.List(len(r.Input), func(i int) { e.item(&r.Input[i]) })
+		if e.c != nil {
+			e.c(e, r, false)
+		} else {
+			e.List(len(r.Input), func(i int) { e.item(&r.Input[i]) })
+		}
 	}
 	if len(r.Tools) > 0 && o.Name("tools") {
-		e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+		if e.c != nil {
+			e.c(e, r, true)
+		} else {
+			e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+		}
 	}
 	if c := r.ToolChoice; c != nil && o.Name("tool_choice") {
 		e.toolChoice(c)

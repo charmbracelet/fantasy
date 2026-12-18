@@ -124,7 +124,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 			return nil, prepareError(err)
 		}
 	}
-	body, release, err := encode(call.Request)
+	body, release, err := encode(call.Request, req.EncodeCache)
 	if err != nil {
 		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
 	}

@@ -24,6 +24,8 @@ type Agent struct {
 	// ToolChoice applies until the model emits a tool call in the current
 	// turn (since the last user message); later steps use auto, unless
 	// KeepToolChoice is set. NextRequest returns the request a step sends.
+	// Unless Request.EncodeCache is set, each State keeps its own, so a
+	// step encodes only the history the last step did not send.
 	Request fantasy.Request
 	Tools   []Tool
 	// Repair, when set, may fix a call with Invalid input or an unknown

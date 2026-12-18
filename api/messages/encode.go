@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 
+	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -21,16 +22,22 @@ var encodePool sync.Pool
 
 type encodeBuffer struct{ b []byte }
 
-// encode returns r's JSON in a pooled buffer. Call release when the bytes
-// are no longer needed; the slice must not be used after that. Raw values
+// encode returns r's JSON in a pooled buffer, reusing what ec (which may
+// be nil) kept from the last request. Call release when the bytes are no
+// longer needed; the slice must not be used after that. Raw values
 // (schemas, tool input, Extra) are compacted and their strings
 // canonicalized, so the body equals json.Marshal(r) byte for byte.
-func encode(r *Request) (body []byte, release func(), err error) {
+func encode(r *Request, ec *fantasy.EncodeCache) (body []byte, release func(), err error) {
 	eb, _ := encodePool.Get().(*encodeBuffer)
 	if eb == nil {
 		eb = new(encodeBuffer)
 	}
-	e := enc{B: eb.b[:0]}
+	e := enc{Enc: jsonw.Enc{B: eb.b[:0]}}
+	st, unlock, cached := ec.Lock()
+	if cached {
+		e.c, _ = st.(cache)
+		defer unlock()
+	}
 	e.request(r)
 	eb.b = e.B
 	put := func() {
@@ -45,8 +52,12 @@ func encode(r *Request) (body []byte, release func(), err error) {
 	return eb.b, put, nil
 }
 
-// enc is the shared kit with this package's writers on top.
-type enc struct{ jsonw.Enc }
+// enc is the shared kit with this package's writers on top. c, when set,
+// writes the messages and tools lists from a fantasy.EncodeCache.
+type enc struct {
+	jsonw.Enc
+	c cache
+}
 
 // request writes r in one pass. Members of r.Extra replace modeled members
 // of the same name.
@@ -58,17 +69,18 @@ func (e *enc) request(r *Request) {
 		e.content(r.System)
 	}
 	if o.Name("messages") {
-		e.List(len(r.Messages), func(i int) {
-			m := &r.Messages[i]
-			mo := e.Object(nil)
-			mo.StrAlways("role", m.Role)
-			mo.Key("content")
-			e.content(m.Content)
-			mo.End()
-		})
+		if e.c != nil {
+			e.c(e, r, false)
+		} else {
+			e.List(len(r.Messages), func(i int) { e.message(&r.Messages[i]) })
+		}
 	}
 	if len(r.Tools) > 0 && o.Name("tools") {
-		e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+		if e.c != nil {
+			e.c(e, r, true)
+		} else {
+			e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+		}
 	}
 	if c := r.ToolChoice; c != nil && o.Name("tool_choice") {
 		co := e.Object(nil)
@@ -113,6 +125,14 @@ func (e *enc) request(r *Request) {
 		mo.End()
 	}
 	o.End()
+}
+
+func (e *enc) message(m *Message) {
+	mo := e.Object(nil)
+	mo.StrAlways("role", m.Role)
+	mo.Key("content")
+	e.content(m.Content)
+	mo.End()
 }
 
 func (e *enc) tool(t *Tool) {
@@ -225,7 +245,7 @@ func setMember(obj jsontext.Value, name string, val jsontext.Value) (jsontext.Va
 	if t, err := d.ReadToken(); err != nil || t.Kind() != '{' {
 		return nil, errNotObj
 	}
-	e := enc{jsonw.Enc{B: make([]byte, 0, len(obj)+len(val)+len(name)+4)}}
+	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, len(obj)+len(val)+len(name)+4)}}
 	o := e.Object(nil)
 	set := false
 	for d.PeekKind() != '}' {

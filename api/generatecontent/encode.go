@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"sync"
 
+	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -19,12 +20,17 @@ type encodeBuffer struct{ b []byte }
 // are no longer needed; the slice must not be used after that. Raw values
 // (schemas, args, Extra) are compacted and their strings canonicalized, so
 // the body equals json.Marshal(r) byte for byte.
-func encode(r *Request) (body []byte, release func(), err error) {
+func encode(r *Request, ec *fantasy.EncodeCache) (body []byte, release func(), err error) {
 	eb, _ := encodePool.Get().(*encodeBuffer)
 	if eb == nil {
 		eb = new(encodeBuffer)
 	}
-	e := enc{jsonw.Enc{B: eb.b[:0]}}
+	e := enc{Enc: jsonw.Enc{B: eb.b[:0]}}
+	st, unlock, cached := ec.Lock()
+	if cached {
+		e.c, _ = st.(cache)
+		defer unlock()
+	}
 	e.request(r)
 	eb.b = e.B
 	put := func() {
@@ -39,18 +45,31 @@ func encode(r *Request) (body []byte, release func(), err error) {
 	return eb.b, put, nil
 }
 
-type enc struct{ jsonw.Enc }
+// enc is the shared kit with this package's writers on top. c, when set,
+// writes the long lists from a fantasy.EncodeCache.
+type enc struct {
+	jsonw.Enc
+	c cache
+}
 
 func (e *enc) request(r *Request) {
 	o := e.Object(r.Extra)
 	if o.Name("contents") {
-		e.List(len(r.Contents), func(i int) { e.content(&r.Contents[i]) })
+		if e.c != nil {
+			e.c(e, r, false)
+		} else {
+			e.List(len(r.Contents), func(i int) { e.content(&r.Contents[i]) })
+		}
 	}
 	if c := r.SystemInstruction; c != nil && o.Name("systemInstruction") {
 		e.content(c)
 	}
 	if len(r.Tools) > 0 && o.Name("tools") {
-		e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+		if e.c != nil {
+			e.c(e, r, true)
+		} else {
+			e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+		}
 	}
 	if c := r.ToolConfig; c != nil && o.Name("toolConfig") {
 		co := e.Object(c.Extra)
@@ -211,7 +230,7 @@ func (p *Part) MarshalJSONTo(je *jsontext.Encoder) error {
 
 // json appends u's encoding to b, for whole replies replayed as a stream.
 func (u *UsageMetadata) json(b []byte) []byte {
-	e := enc{jsonw.Enc{B: b}}
+	e := enc{Enc: jsonw.Enc{B: b}}
 	o := e.Object(nil)
 	o.OptInt("promptTokenCount", u.PromptTokenCount)
 	o.OptInt("cachedContentTokenCount", u.CachedContentTokenCount)

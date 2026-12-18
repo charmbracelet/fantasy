@@ -18,7 +18,7 @@ func encodeReq(t *testing.T, r *fantasy.Request) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, release, err := encode(w)
+	body, release, err := encode(w, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestSchemaVerbatim(t *testing.T) {
 
 func TestNoHTMLEscaping(t *testing.T) {
 	w, _ := NewRequest(&fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("a<b && c>d")}}, nil)
-	body, release, _ := encode(w)
+	body, release, _ := encode(w, nil)
 	defer release()
 	if !bytes.Contains(body, []byte("a<b && c>d")) {
 		t.Fatalf("escaped: %s", body)
@@ -144,7 +144,7 @@ func TestThinkingConfig(t *testing.T) {
 				}
 				return
 			}
-			body, release, _ := encode(w)
+			body, release, _ := encode(w, nil)
 			defer release()
 			var m map[string]jsontext.Value
 			json.Unmarshal(body, &m)
@@ -181,7 +181,7 @@ func TestToolChoiceCacheExtra(t *testing.T) {
 		{fantasy.ToolChoice{Mode: fantasy.ToolNamed, Name: "t"}, `{"disable_parallel_tool_use":true,"name":"t","type":"tool"}`},
 	} {
 		w, _ := NewRequest(&fantasy.Request{Tools: tools, ToolChoice: c.choice, Options: []fantasy.Option{&Options{ParallelToolCalls: new(false)}}}, nil)
-		body, release, _ := encode(w)
+		body, release, _ := encode(w, nil)
 		var m map[string]jsontext.Value
 		json.Unmarshal(body, &m)
 		if got := canon(m["tool_choice"]); got != c.want {
@@ -218,7 +218,7 @@ func TestWireRoundTrip(t *testing.T) {
 	if err := json.Unmarshal([]byte(in), &r); err != nil {
 		t.Fatal(err)
 	}
-	out, release, err := encode(&r)
+	out, release, err := encode(&r, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestEncodeExtras(t *testing.T) {
 			Extra: map[string]jsontext.Value{"input_schema": jsontext.Value(`{"type":"string"}`), "n": nil}}},
 		Extra: map[string]jsontext.Value{"max_tokens": jsontext.Value("9"), "empty": nil},
 	}
-	body, release, err := encode(r)
+	body, release, err := encode(r, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestEncodeMatchesMarshal(t *testing.T) {
 		OutputConfig: &OutputConfig{Format: &OutputFormat{Type: "json_schema", Schema: jsontext.Value(` { "type" : "object" } `)}},
 		Extra:        map[string]jsontext.Value{"x": jsontext.Value(" [ \"\\u00e9\" , null ] ")},
 	}
-	body, release, err := encode(r)
+	body, release, err := encode(r, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestEncodeMatchesMarshal(t *testing.T) {
 	// Encode allows duplicate names in raw values (the API decides);
 	// json.Marshal applies its default and rejects them.
 	r = &Request{Tools: []Tool{{Name: "t", InputSchema: jsontext.Value(`{"a":1,"a":2}`)}}}
-	if body, release, err := encode(r); err != nil || !strings.Contains(string(body), `{"a":1,"a":2}`) {
+	if body, release, err := encode(r, nil); err != nil || !strings.Contains(string(body), `{"a":1,"a":2}`) {
 		t.Fatalf("Encode: %s %v", body, err)
 	} else {
 		release()
@@ -397,7 +397,7 @@ func TestEncodeMatchesMarshal(t *testing.T) {
 	if _, err := json.Marshal(r); err == nil {
 		t.Fatal("json.Marshal accepted duplicate names")
 	}
-	if _, _, err := encode(&Request{Extra: map[string]jsontext.Value{"x": jsontext.Value(`{`)}}); err == nil {
+	if _, _, err := encode(&Request{Extra: map[string]jsontext.Value{"x": jsontext.Value(`{`)}}, nil); err == nil {
 		t.Fatal("invalid raw accepted")
 	}
 }

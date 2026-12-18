@@ -148,6 +148,11 @@ func hasGoMod(dir string) bool {
 // reasoning-detail lexer (+1 KiB; hooked reasoning delta -24%), and the
 // responses event scanner, fast.go (+25 KiB; stream decode 2x, TTFE
 // -8 µs).
+//
+// fantasy.EncodeCache added 0.9-1.3 KiB to every api binary although none
+// links the caching code itself: about 0.45 KiB of type data for the
+// Request.EncodeCache field and its methods' names, and each encoder's
+// hook (the acquire, a func-type compare, two branches).
 var budgets = map[string]int64{
 	"core":             32 << 10,  // measured 30 KiB
 	"chatcompletions":  328 << 10, // measured 319 KiB with adapter hooks and the inlined peek
@@ -155,7 +160,7 @@ var budgets = map[string]int64{
 	"bedrock":          336 << 10, // messages + eventstream + adapter; measured 325 KiB
 	"bedrock-chat":     328 << 10, // chatcompletions + NewChatCompletions; measured 320 KiB
 	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB
-	"generatecontent":  336 << 10, // measured 333 KiB
+	"generatecontent":  344 << 10, // measured 336 KiB; raised from 336 for EncodeCache's hook (see above)
 	"responses":        344 << 10, // measured 333 KiB with fast.go (308 without)
 	"vertex-gemini":    344 << 10, // generatecontent + adapter; measured 341 KiB
 	"vertex-anthropic": 312 << 10, // messages + adapter; measured 305 KiB

@@ -17,7 +17,7 @@ import (
 func TestExtraDeletes(t *testing.T) {
 	r := &Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: TextContent("hi")}}, User: "u",
 		Extra: map[string]jsontext.Value{"model": nil, "messages": {}, "user": nil, "x": jsontext.Value("null")}}
-	b, err := encode(r)
+	b, err := encode(r, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

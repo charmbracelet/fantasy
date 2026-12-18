@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"sync"
 
+	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -43,14 +44,20 @@ func (b *pooled) Release() {
 	b.b = nil
 }
 
-// encode writes r into a pooled buffer in one pass. json.Marshal gives the
-// same bytes through Request.MarshalJSONTo.
-func encode(r *Request) (pooled, error) {
+// encode writes r into a pooled buffer in one pass, reusing what ec (which
+// may be nil) kept from the last request. json.Marshal gives the same
+// bytes through Request.MarshalJSONTo.
+func encode(r *Request, ec *fantasy.EncodeCache) (pooled, error) {
 	eb, _ := encodePool.Get().(*encodeBuffer)
 	if eb == nil {
 		eb = new(encodeBuffer)
 	}
-	e := enc{jsonw.Enc{B: eb.b[:0]}}
+	e := enc{Enc: jsonw.Enc{B: eb.b[:0]}}
+	st, unlock, cached := ec.Lock()
+	if cached {
+		e.c, _ = st.(cache)
+		defer unlock()
+	}
 	e.request(r)
 	eb.b = e.B
 	if e.Err != nil {
@@ -62,22 +69,34 @@ func encode(r *Request) (pooled, error) {
 
 // appendRequest appends the JSON encoding of r to dst.
 func appendRequest(dst []byte, r *Request) ([]byte, error) {
-	e := enc{jsonw.Enc{B: dst}}
+	e := enc{Enc: jsonw.Enc{B: dst}}
 	e.request(r)
 	return e.B, e.Err
 }
 
-// enc is the shared kit with this package's writers on top.
-type enc struct{ jsonw.Enc }
+// enc is the shared kit with this package's writers on top. c, when set,
+// writes the messages and tools lists from a fantasy.EncodeCache.
+type enc struct {
+	jsonw.Enc
+	c cache
+}
 
 func (e *enc) request(r *Request) {
 	o := e.Object(r.Extra)
 	o.StrAlways("model", r.Model)
 	if o.Name("messages") {
-		e.List(len(r.Messages), func(i int) { e.message(&r.Messages[i]) })
+		if e.c != nil {
+			e.c(e, r, false)
+		} else {
+			e.List(len(r.Messages), func(i int) { e.message(&r.Messages[i]) })
+		}
 	}
 	if len(r.Tools) > 0 && o.Name("tools") {
-		e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+		if e.c != nil {
+			e.c(e, r, true)
+		} else {
+			e.List(len(r.Tools), func(i int) { e.tool(&r.Tools[i]) })
+		}
 	}
 	if !r.ToolChoice.IsZero() && o.Name("tool_choice") {
 		e.toolChoice(r.ToolChoice)

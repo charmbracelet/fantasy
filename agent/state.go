@@ -25,6 +25,23 @@ type State struct {
 	Resolved map[string]fantasy.ToolResult `json:"resolved,omitzero"`
 	// Usage sums every model call, including failed and canceled ones.
 	Usage fantasy.Usage `json:"usage,omitzero"`
+
+	// encode lets Step's requests reuse the encoding of the history the
+	// previous step sent (see fantasy.EncodeCache). It is not persisted;
+	// copies of a State share it, which is safe, merely slower.
+	encode *fantasy.EncodeCache
+}
+
+// encodeCache returns s's encode cache bound to m, or nil when m's
+// encoder cannot use one.
+func (s *State) encodeCache(m fantasy.Model) *fantasy.EncodeCache {
+	if s.encode == nil {
+		s.encode = new(fantasy.EncodeCache)
+	}
+	if !s.encode.Bind(m) {
+		return nil
+	}
+	return s.encode
 }
 
 // Resolve answers a pending call with a tool's output, as if the agent had

@@ -40,7 +40,11 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 		open    []openCall
 		started bool
 	)
-	for ev, err := range a.Model.Stream(ctx, a.request(s.Messages)) {
+	req := a.request(s.Messages)
+	if req.EncodeCache == nil {
+		req.EncodeCache = s.encodeCache(a.Model)
+	}
+	for ev, err := range a.Model.Stream(ctx, req) {
 		if err != nil {
 			return ResponseDone{Response: s.addUsage(&acc)}, err
 		}
@@ -158,7 +162,8 @@ func (s *State) addUsage(acc *fantasy.Accumulator) *fantasy.Response {
 // base Request with s's messages, the tools' specs appended and the
 // ToolChoice rule applied. Cache warmers and token counters use it to
 // send exactly the prefix the agent will. It shares slices and maps with
-// a.Request and s; Clone it before editing those.
+// a.Request and s; Clone it before editing those. Only Step's own request
+// carries s's EncodeCache, so NextRequest leaves s untouched.
 func (a *Agent) NextRequest(s *State) *fantasy.Request { return a.request(s.Messages) }
 
 func (a *Agent) request(msgs []fantasy.Message) *fantasy.Request {

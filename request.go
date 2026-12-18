@@ -31,6 +31,11 @@ type Request struct {
 	Header http.Header
 	// Extra holds top-level body fields the target API does not model.
 	Extra map[string]jsontext.Value
+
+	// EncodeCache, when set, lets the encoder reuse what it encoded for
+	// the previous request with the same cache: see EncodeCache. It
+	// never changes the bytes sent. Clone shares it.
+	EncodeCache *EncodeCache
 }
 
 // Clone returns a copy of r that middleware can edit without touching

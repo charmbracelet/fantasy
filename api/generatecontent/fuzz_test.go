@@ -213,7 +213,7 @@ func FuzzEncode(f *testing.F) {
 		if err := json.Unmarshal(data, &r); err != nil {
 			t.Fatalf("reflective ok, request decode failed: %v", err)
 		}
-		body, release, err := encode(&r)
+		body, release, err := encode(&r, nil)
 		if err != nil {
 			return // invalid raw values or NaN are rejected, not mangled
 		}
@@ -326,7 +326,7 @@ func TestV1RequestsDecode(t *testing.T) {
 			if err := json.Unmarshal([]byte(is[i].Request.Body), &r); err != nil {
 				t.Fatalf("%s: %v", filepath.Base(path), err)
 			}
-			body, release, err := encode(&r)
+			body, release, err := encode(&r, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

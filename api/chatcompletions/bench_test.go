@@ -71,7 +71,7 @@ func BenchmarkEncodeOnly(b *testing.B) {
 	var size int
 	b.ReportAllocs()
 	for b.Loop() {
-		body, err := encode(w)
+		body, err := encode(w, nil)
 		if err != nil {
 			b.Fatal(err)
 		}

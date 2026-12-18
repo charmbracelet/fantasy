@@ -363,7 +363,7 @@ func TestSignatureRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, release, _ := encode(w)
+		body, release, _ := encode(w, nil)
 		var req struct {
 			Messages []struct {
 				Content []struct {

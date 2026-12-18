@@ -15,7 +15,7 @@ import (
 
 func mustEncode(t *testing.T, w *Request) string {
 	t.Helper()
-	b, release, err := encode(w)
+	b, release, err := encode(w, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestEncodeErrors(t *testing.T) {
 		"bad raw":  {Messages: []Message{{Role: "user", Content: []ContentBlock{{ToolUse: &ToolUseBlock{Input: []byte(`{`)}}}}}},
 		"bad more": {AdditionalModelRequestFields: map[string]jsontext.Value{"a": []byte(`[}`)}},
 	} {
-		if _, _, err := encode(r); err == nil {
+		if _, _, err := encode(r, nil); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}

@@ -17,7 +17,7 @@ func encodeJSON(t *testing.T, r *fantasy.Request, opts *Options) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, release, err := encode(w)
+	b, release, err := encode(w, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

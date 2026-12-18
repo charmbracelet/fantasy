@@ -130,7 +130,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			}
 		}
 		wire = call.Request
-		body, err := encode(wire)
+		body, err := encode(wire, req.EncodeCache)
 		if err != nil {
 			yield(fantasy.Event{}, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err})
 			return

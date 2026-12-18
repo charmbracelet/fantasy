@@ -46,7 +46,7 @@ func BenchmarkEncode(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		body, release, err := encode(w)
+		body, release, err := encode(w, nil)
 		if err != nil {
 			b.Fatal(err)
 		}

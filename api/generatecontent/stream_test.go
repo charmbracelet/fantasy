@@ -212,7 +212,7 @@ func TestStreamSignaturePlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, release, err := encode(w)
+	body, release, err := encode(w, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +539,7 @@ func TestProviderPartRoundTrip(t *testing.T) {
 		t.Fatalf("%+v", r.Message.Parts)
 	}
 	w, _ := NewRequest(&fantasy.Request{Model: "gemini-x", Messages: []fantasy.Message{r.Message}}, nil)
-	b, _, _ := encode(w)
+	b, _, _ := encode(w, nil)
 	want := `{"contents":[{"role":"model","parts":[{"thoughtSignature":"` + b64(sigA) + `","executableCode":{"language":"PYTHON","code":"print(1)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"1\n"}},{"text":"1"}]}]}`
 	if string(b) != want {
 		t.Errorf("\n got %s\nwant %s", b, want)
@@ -671,7 +671,7 @@ func TestRoundTripSignatureEdges(t *testing.T) {
 		{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sigA, Producer: "generatecontent:gemini-3-flash"}},
 		{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: "generatecontent:gemini-3-flash", Type: "executableCode", Data: jsontext.Value(`{"executableCode":{"code":"1"}}`)}},
 	}}}}, nil)
-	body, release, _ := encode(w)
+	body, release, _ := encode(w, nil)
 	defer release()
 	if want := `{"contents":[{"role":"model","parts":[{"text":"","thoughtSignature":"` + sig + `"},{"executableCode":{"code":"1"}}]}]}`; string(body) != want {
 		t.Errorf("\n got %s\nwant %s", body, want)

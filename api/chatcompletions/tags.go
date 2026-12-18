@@ -19,21 +19,26 @@ type Tags struct {
 }
 
 // tagSplitter splits content deltas into reasoning and text. It holds
-// back at most len(tag)-1 bytes that might begin a tag. After a Close tag
-// it drops the conventional separator, at most two line breaks (LF or
-// CRLF, the "\n\n" after </think>), and nothing else, so indentation and
-// other whitespace in the answer survive.
+// back at most len(tag)-1 bytes that might begin a tag.
+//
+// After a Close tag it holds the conventional separator, at most two line
+// breaks (LF or CRLF, the "\n\n" after </think>), and drops it only once
+// more content follows: answer text, or an Open tag (so self-contained
+// pairs merge). If the stream ends, or a non-content event comes first,
+// the separator is literal text. Nothing else is trimmed, so indentation
+// and other whitespace in the answer survive.
 //
 // Parts keep source order: any non-content event (a tool call fragment,
-// reasoning_content, a refusal) settles the splitter first, so a held-back
-// prefix is emitted as literal content before it; a tag cannot span such
+// reasoning_content, a refusal) settles the splitter first, so held-back
+// bytes are emitted as literal content before it; a tag cannot span such
 // an event.
 type tagSplitter struct {
 	Tags
 	inside bool
 	start  bool   // an Open tag may still be consumed at the start
-	breaks int    // line breaks after a Close tag still to drop
-	pend   string // a possible tag prefix, or a "\r" that may begin a dropped CRLF
+	breaks int    // line breaks the separator after a Close tag may still take
+	sep    string // the separator held so far
+	pend   string // a possible tag prefix
 }
 
 // newTagSplitter returns nil when t is unset or has no Close tag, so the
@@ -71,12 +76,12 @@ func (t *tagSplitter) split(delta string, st *stream) bool {
 			break // Open is empty: nothing ever opens
 		}
 		if i := strings.Index(data, tag); i >= 0 {
-			if !t.emit(st, data[:i], false) {
+			// A tag follows data[:i], which confirms a held separator.
+			if !t.emit(st, data[:i], true) {
 				return false
 			}
 			data = data[i+len(tag):]
 			t.inside = !t.inside
-			t.breaks = 0
 			if !t.inside {
 				t.breaks = 2
 			}
@@ -91,42 +96,50 @@ func (t *tagSplitter) split(delta string, st *stream) bool {
 		}
 		break
 	}
-	return t.emit(st, data, t.pend == "")
+	return t.emit(st, data, false)
 }
 
-// settle runs before any non-content event: a held-back prefix can no
-// longer become a tag, and the separator after a Close tag is only
-// dropped when text comes next.
+// settle runs before any non-content event and at the end: held-back
+// bytes can no longer become a tag, and a separator nothing followed is
+// literal text.
 func (t *tagSplitter) settle(st *stream) bool {
 	p := t.pend
 	t.pend, t.start = "", false
-	ok := t.emit(st, p, false)
-	t.breaks = 0
-	return ok
+	if !t.emit(st, p, false) {
+		return false
+	}
+	sep := t.sep
+	t.sep, t.breaks = "", 0
+	if strings.HasSuffix(sep, "\r") {
+		sep = "\r" // a lone CR is text that follows the breaks, so they go
+	}
+	return sep == "" || st.appendText(fantasy.PartText, sep)
 }
 
-// emit sends s in the current state. Outside reasoning it first drops what
-// is left of the separator; tail says s ends the delta with nothing held,
-// so a trailing "\r" may wait for its "\n".
-func (t *tagSplitter) emit(st *stream, s string, tail bool) bool {
-	if !t.inside && t.breaks > 0 {
-		for t.breaks > 0 {
-			if strings.HasPrefix(s, "\n") {
-				s = s[1:]
-			} else if strings.HasPrefix(s, "\r\n") {
-				s = s[2:]
-			} else {
+// emit sends s in the current state. Outside reasoning, after a Close tag,
+// it first moves leading line breaks into the held separator; more says
+// something follows s in this delta, which confirms the separator.
+func (t *tagSplitter) emit(st *stream, s string, more bool) bool {
+	if !t.inside && (t.breaks > 0 || t.sep != "") {
+		for s != "" && t.breaks > 0 {
+			cr := strings.HasSuffix(t.sep, "\r")
+			if s[0] != '\n' && (cr || s[0] != '\r') {
 				break
 			}
-			t.breaks--
+			if s[0] == '\n' {
+				t.breaks--
+			}
+			t.sep += s[:1]
+			s = s[1:]
 		}
-		if tail && s == "\r" && t.breaks > 0 {
-			t.pend = s
-			return true
+		if s == "" && !more {
+			return true // wait for what follows
 		}
-		if s != "" {
-			t.breaks = 0
+		// Content follows: drop the separator; a trailing lone CR is text.
+		if strings.HasSuffix(t.sep, "\r") {
+			s = "\r" + s
 		}
+		t.sep, t.breaks = "", 0
 	}
 	if s == "" {
 		return true

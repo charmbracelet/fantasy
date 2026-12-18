@@ -162,6 +162,24 @@ func TestReasoningTags(t *testing.T) {
 			want:   []seg{{true, "x"}, {false, "```go\n\tfmt.Println()\n```"}},
 		},
 		{
+			name:   "separator then end of stream stays text",
+			tags:   thinkTags,
+			deltas: []string{"<think>x</think>\n\n"},
+			want:   []seg{{true, "x"}, {false, "\n\n"}},
+		},
+		{
+			name:   "CRLF separator split, then end of stream",
+			tags:   thinkTags,
+			deltas: []string{"<think>x</think>\r", "\n"},
+			want:   []seg{{true, "x"}, {false, "\r\n"}},
+		},
+		{
+			name:   "separator before another open tag is dropped, pairs merge",
+			tags:   thinkTags,
+			deltas: []string{"<think>a</think>\n", "\n<think>b</think>c"},
+			want:   []seg{{true, "ab"}, {false, "c"}},
+		},
+		{
 			name:   "unterminated reasoning closes at end of stream",
 			tags:   thinkTags,
 			deltas: []string{"<think>still going", " and </thi"},
@@ -262,6 +280,17 @@ func TestReasoningTagsWithToolCalls(t *testing.T) {
 			want:   []seg{{true, "plan"}, {false, "call:f0"}, {false, "\n\nafter"}},
 		},
 		{
+			name:   "separator split across chunks, then a tool call",
+			chunks: []string{contentChunk("<think>plan</think>\n"), contentChunk("\n"), toolChunk(0), finish},
+			want:   []seg{{true, "plan"}, {false, "\n\n"}, {false, "call:f0"}},
+		},
+		{
+			name: "separator, then reasoning_content",
+			chunks: []string{contentChunk("<think>a</think>\n\n"), `{"choices":[{"delta":{"reasoning_content":"more"}}]}`,
+				contentChunk("ans"), finish},
+			want: []seg{{true, "a"}, {false, "\n\n"}, {true, "more"}, {false, "ans"}},
+		},
+		{
 			name:   "content and a call in one delta",
 			chunks: []string{`{"choices":[{"delta":{"content":"<think>plan</think>Calling.","tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"f0","arguments":"{}"}}]}}]}`, finish},
 			want:   []seg{{true, "plan"}, {false, "Calling."}, {false, "call:f0"}},
@@ -340,7 +369,11 @@ func refSegs(pieces []string, tags Tags) []seg {
 				i = len(content)
 			}
 			s := content[:i]
-			if !inside {
+			if !inside && breaks > 0 {
+				// Drop up to two line breaks after a Close tag, but only when
+				// something follows in this piece (text or a tag); otherwise
+				// the separator is literal text.
+				orig := s
 				for ; breaks > 0; breaks-- {
 					if strings.HasPrefix(s, "\n") {
 						s = s[1:]
@@ -350,9 +383,10 @@ func refSegs(pieces []string, tags Tags) []seg {
 						break
 					}
 				}
-				if s != "" {
-					breaks = 0
+				if s == "" && i == len(content) {
+					s = orig
 				}
+				breaks = 0
 			}
 			add(inside, s)
 			if i == len(content) {
@@ -381,6 +415,8 @@ func FuzzReasoningTags(f *testing.F) {
 	f.Add("<think>\nhm</think>\n\nok<thi", uint64(0x0102030405), uint64(0b101), true)
 	f.Add("</think><think><<</</think", uint64(0xffff), uint64(0b10), false)
 	f.Add("<think>x</think>\r\n\r\n  code", uint64(0x1111111111), uint64(0b1000), false)
+	f.Add("<think>x</think>\n\n", uint64(0x11111), uint64(0), false)
+	f.Add("<think>x</think>\r\n\rtail", uint64(0x1111111), uint64(0b10), false)
 	f.Fuzz(func(t *testing.T, content string, cuts, calls uint64, startInside bool) {
 		// The JSON body carries valid UTF-8 only; invalid bytes are a
 		// decoder concern, tested elsewhere.

@@ -61,7 +61,7 @@ func (s *scanner) fail(err error) {
 func (s *scanner) peek() byte {
 	for s.i < len(s.b) {
 		c := s.b[s.i]
-		if c > ' ' || c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
 			return c
 		}
 		s.i++
@@ -126,9 +126,11 @@ func (s *scanner) next() []byte {
 }
 
 func (s *scanner) key() []byte {
-	if s.peek() != '"' {
-		s.fail(errSyntax)
-		return nil
+	if s.i >= len(s.b) || s.b[s.i] != '"' {
+		if s.peek() != '"' {
+			s.fail(errSyntax)
+			return nil
+		}
 	}
 	start := s.i
 	in, flags, ok := s.rawString()
@@ -288,11 +290,9 @@ const (
 // escapes intact, and what kinds of bytes it saw. It rejects raw control
 // bytes and malformed escapes; \u escapes need four hex digits, and a
 // lone surrogate is allowed (it decodes to U+FFFD).
+// rawString consumes a string; the caller has already checked the opening
+// quote is current.
 func (s *scanner) rawString() (in []byte, flags int, ok bool) {
-	if s.peek() != '"' {
-		s.fail(errSyntax)
-		return nil, 0, false
-	}
 	b := s.b
 	start := s.i + 1
 	j := start
@@ -395,9 +395,11 @@ func appendValidUTF8(dst, b []byte) []byte {
 // unquoted reads a string and returns its unescaped bytes, valid until
 // the next read. ok is false for a non-string value, which is consumed.
 func (s *scanner) unquoted() ([]byte, bool) {
-	if s.peek() != '"' {
-		s.skip()
-		return nil, false
+	if s.i >= len(s.b) || s.b[s.i] != '"' {
+		if s.peek() != '"' {
+			s.skip()
+			return nil, false
+		}
 	}
 	start := s.i
 	in, flags, ok := s.rawString()

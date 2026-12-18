@@ -56,13 +56,19 @@ func FuzzStream(f *testing.F) {
 			}
 		}
 		open := map[int]fantasy.PartKind{}
-		next, finished := 0, false
-		for i, e := range evs {
+		next, started, finished := 0, false, false
+		for _, e := range evs {
 			if finished {
 				t.Fatal("event after finish")
 			}
-			if i == 0 && e.Kind != fantasy.EventStart {
-				t.Fatalf("first event %v", e.Kind)
+			if e.Kind == fantasy.EventKeepalive {
+				continue
+			}
+			if !started {
+				if e.Kind != fantasy.EventStart {
+					t.Fatalf("first event %v", e.Kind)
+				}
+				started = true
 			}
 			switch e.Kind {
 			case fantasy.EventPartStart:

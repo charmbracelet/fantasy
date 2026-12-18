@@ -47,19 +47,23 @@ func checkContract(t *testing.T, evs []fantasy.Event, err error) {
 	}
 	open := map[int]fantasy.PartKind{}
 	deltas := map[int]string{}
-	next, finished := 0, false
-	for i, e := range evs {
+	next, started, finished := 0, false, false
+	for _, e := range evs {
 		if finished {
 			t.Fatal("event after finish")
 		}
-		if i == 0 && (e.Kind != fantasy.EventStart || e.Info == nil) {
+		if e.Kind == fantasy.EventKeepalive {
+			continue
+		}
+		if !started && (e.Kind != fantasy.EventStart || e.Info == nil) {
 			t.Fatalf("first event %v", e.Kind)
 		}
 		switch e.Kind {
 		case fantasy.EventStart:
-			if i != 0 {
+			if started {
 				t.Fatal("second start")
 			}
+			started = true
 		case fantasy.EventPartStart:
 			if e.Index != next || e.Part == nil {
 				t.Fatalf("index %d, want %d", e.Index, next)

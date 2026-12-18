@@ -80,6 +80,22 @@ func Raw(d *jsontext.Decoder) (jsontext.Value, error) {
 	return bytes.Clone(v), nil
 }
 
+// AppendGrow appends s to b, growing b by doubling (as strings.Builder
+// does) so accumulated stream text does not recopy at every 1.25x step.
+// It is behaviourally the same as append(b, s...).
+func AppendGrow(b []byte, s string) []byte {
+	if len(s) <= cap(b)-len(b) {
+		return append(b, s...)
+	}
+	n := 2*cap(b) + len(s)
+	if n < len(b)+len(s) {
+		n = len(b) + len(s)
+	}
+	nb := make([]byte, len(b), n)
+	copy(nb, b)
+	return append(nb, s...)
+}
+
 // Extra stores a copy of the value of member name in *m.
 func Extra(d *jsontext.Decoder, m *map[string]jsontext.Value, name []byte) error {
 	key := string(name) // name is invalid after the next read

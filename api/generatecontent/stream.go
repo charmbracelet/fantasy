@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/sse"
@@ -61,7 +62,7 @@ type stream struct {
 
 	open int // index of the open text or reasoning part; -1 for none
 	kind fantasy.PartKind
-	text []byte
+	text []string
 	sig  []byte // signature of the open reasoning part
 	// sealed means the open text part came with a signature, so the next
 	// text chunk starts a new part instead of merging into a signed one.
@@ -196,7 +197,7 @@ func (s *stream) openPart(kind fantasy.PartKind, yield func(fantasy.Event, error
 }
 
 func (s *stream) delta(text string, yield func(fantasy.Event, error) bool) bool {
-	s.text = append(s.text, text...)
+	s.text = append(s.text, text)
 	ev := fantasy.Event{Kind: fantasy.EventTextDelta, Index: s.open, Delta: text}
 	if s.kind == fantasy.PartReasoning {
 		ev.Kind = fantasy.EventReasoningDelta
@@ -212,11 +213,20 @@ func (s *stream) close(yield func(fantasy.Event, error) bool) bool {
 	i := s.open
 	s.open = -1
 	p := &fantasy.Part{Kind: s.kind}
-	if s.kind == fantasy.PartText {
-		p.Text = string(s.text)
-	} else {
-		p.Reasoning = &fantasy.Reasoning{Text: string(s.text), Signature: s.sig, Producer: s.producer}
+	var text string
+	switch len(s.text) {
+	case 0:
+	case 1:
+		text = s.text[0]
+	default:
+		text = strings.Join(s.text, "")
 	}
+	if s.kind == fantasy.PartText {
+		p.Text = text
+	} else {
+		p.Reasoning = &fantasy.Reasoning{Text: text, Signature: s.sig, Producer: s.producer}
+	}
+	clear(s.text)
 	s.text, s.sig, s.sealed = s.text[:0], nil, false
 	return yield(fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: p}, nil)
 }

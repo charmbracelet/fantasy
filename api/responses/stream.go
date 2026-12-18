@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -120,7 +121,7 @@ func (s *stream) delta(e *StreamEvent, kind fantasy.PartKind, yield func(fantasy
 	if b == nil || e.Delta == "" {
 		return true
 	}
-	b.text = append(b.text, e.Delta...)
+	b.text = jsonr.AppendGrow(b.text, e.Delta)
 	ev := fantasy.Event{Index: b.part, Delta: e.Delta}
 	switch kind {
 	case fantasy.PartText:

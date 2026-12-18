@@ -104,8 +104,15 @@ func (s *Reader) Next() bool {
 			s.overflow = true
 			return false
 		}
-		field, value, _ := bytes.Cut(line, []byte(":"))
-		value = bytes.TrimPrefix(value, []byte(" "))
+		var field, value []byte
+		if i := bytes.IndexByte(line, ':'); i >= 0 {
+			field, value = line[:i], line[i+1:]
+			if len(value) > 0 && value[0] == ' ' {
+				value = value[1:]
+			}
+		} else {
+			field = line
+		}
 		switch string(field) {
 		case "event":
 			s.event = append(s.event[:0], value...)
@@ -122,9 +129,9 @@ func (s *Reader) Next() bool {
 // readLine returns one line without its \n or \r\n.
 func (s *Reader) readLine() ([]byte, error) {
 	line, err := s.r.ReadSlice('\n')
-	if errors.Is(err, bufio.ErrBufferFull) {
+	if err == bufio.ErrBufferFull {
 		s.long = append(s.long[:0], line...)
-		for errors.Is(err, bufio.ErrBufferFull) {
+		for err == bufio.ErrBufferFull {
 			line, err = s.r.ReadSlice('\n')
 			s.long = append(s.long, line...)
 			if len(s.long) > s.max {
@@ -137,8 +144,13 @@ func (s *Reader) readLine() ([]byte, error) {
 	if len(line) == 0 && err != nil {
 		return nil, err
 	}
-	line = bytes.TrimSuffix(line, []byte("\n"))
-	return bytes.TrimSuffix(line, []byte("\r")), nil
+	if n := len(line); n > 0 && line[n-1] == '\n' {
+		line = line[:n-1]
+	}
+	if n := len(line); n > 0 && line[n-1] == '\r' {
+		line = line[:n-1]
+	}
+	return line, nil
 }
 
 // Writer writes SSE events, flushing after each one when w supports it.

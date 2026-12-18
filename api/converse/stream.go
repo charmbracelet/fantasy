@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -208,7 +209,7 @@ func (s *stream) delta(e *StreamEvent, yield func(fantasy.Event, error) bool) bo
 		return true
 	}
 	ev.Index = b.part
-	b.text = append(b.text, ev.Delta...)
+	b.text = jsonr.AppendGrow(b.text, ev.Delta)
 	return yield(ev, nil)
 }
 

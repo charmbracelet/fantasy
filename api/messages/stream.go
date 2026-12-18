@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -167,10 +168,10 @@ func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) boo
 	switch cb.Type {
 	case BlockText:
 		p.Kind = fantasy.PartText
-		b.text = append(b.text, cb.Text...)
+		b.text = jsonr.AppendGrow(b.text, cb.Text)
 	case BlockThinking:
 		p.Kind = fantasy.PartReasoning
-		b.text = append(b.text, cb.Thinking...)
+		b.text = jsonr.AppendGrow(b.text, cb.Thinking)
 		b.sig = append(b.sig, cb.Signature...)
 	case BlockRedactedThinking:
 		p.Kind = fantasy.PartReasoning
@@ -216,7 +217,7 @@ func (s *stream) blockDelta(e *StreamEvent, yield func(fantasy.Event, error) boo
 		b.sig = append(b.sig, d.Signature...)
 		return true
 	case d.Type == DeltaInputJSON && b.kind == fantasy.PartProvider:
-		b.text = append(b.text, d.PartialJSON...)
+		b.text = jsonr.AppendGrow(b.text, d.PartialJSON)
 		return true
 	default:
 		return true
@@ -224,7 +225,7 @@ func (s *stream) blockDelta(e *StreamEvent, yield func(fantasy.Event, error) boo
 	if ev.Delta == "" {
 		return true
 	}
-	b.text = append(b.text, ev.Delta...)
+	b.text = jsonr.AppendGrow(b.text, ev.Delta)
 	return yield(ev, nil)
 }
 

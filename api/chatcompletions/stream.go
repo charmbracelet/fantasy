@@ -3,6 +3,7 @@ package chatcompletions
 import (
 	"bytes"
 	"cmp"
+	"encoding/json/jsontext"
 	"iter"
 	"net/http"
 	"strconv"
@@ -32,6 +33,8 @@ type part struct {
 	// Reasoning from Delta.ReasoningParts; producer "" means the stream's.
 	producer       string
 	sig, encrypted []byte
+	input          jsontext.Value // normalized tool input, set at finish
+	invalid        bool
 }
 
 type stream struct {
@@ -240,7 +243,9 @@ func (s *stream) appendText(kind fantasy.PartKind, delta string) bool {
 	if delta == "" {
 		return true
 	}
-	s.parts[*open].text.WriteString(delta)
+	p := s.parts[*open]
+	p.text.Grow(len(delta))
+	p.text.WriteString(delta)
 	return s.emit(fantasy.Event{Kind: ev, Index: *open, Delta: delta})
 }
 
@@ -318,6 +323,7 @@ func (s *stream) toolDelta(tc *ToolCall) bool {
 	}
 	if a := tc.Function.Arguments; a != "" {
 		s.tools.latest = at
+		p.text.Grow(len(a))
 		p.text.WriteString(a)
 		return s.emit(fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: at, Delta: a})
 	}
@@ -409,8 +415,7 @@ func (s *stream) complete(p *part) *fantasy.Part {
 	case fantasy.PartReasoning:
 		return &fantasy.Part{Kind: p.kind, Reasoning: &fantasy.Reasoning{Text: p.text.String(), Signature: p.sig, Encrypted: p.encrypted, ID: p.id, Producer: cmp.Or(p.producer, s.producer)}}
 	case fantasy.PartToolCall:
-		in, invalid := normalizeToolInput(p.text.String())
-		return &fantasy.Part{Kind: p.kind, ToolCall: &fantasy.ToolCall{ID: p.id, Name: p.name, Input: in, Invalid: invalid}}
+		return &fantasy.Part{Kind: p.kind, ToolCall: &fantasy.ToolCall{ID: p.id, Name: p.name, Input: p.input, Invalid: p.invalid}}
 	}
 	return &fantasy.Part{Kind: p.kind, Text: p.text.String()}
 }
@@ -427,7 +432,9 @@ func (s *stream) finishStream() {
 	}
 	invalid := 0
 	for _, at := range s.tools.order {
-		if _, bad := normalizeToolInput(s.parts[at].text.String()); bad {
+		p := s.parts[at]
+		p.input, p.invalid = normalizeToolInput(p.text.String())
+		if p.invalid {
 			invalid++
 		}
 	}

@@ -21,17 +21,19 @@ func TestConformanceChat(t *testing.T) {
 	targets := []providertest.Target{
 		{
 			Name: "bedrock-chat-gpt-oss-20b", Model: "openai.gpt-oss-20b-1:0",
-			// TODO: switch to ReasoningText once chatcompletions.Options.ReasoningTags
-			// lands; until then <reasoning> arrives inline in the text.
-			InlineReasoning: true, MinTokens: 1024,
+			// Bedrock writes gpt-oss reasoning inline as <reasoning> text.
+			New: func(key string, rt http.RoundTripper) fantasy.Model {
+				c := newChat(key, rt).(*chatcompletions.Client)
+				c.Options.ReasoningTags = &chatcompletions.Tags{Open: "<reasoning>", Close: "</reasoning>"}
+				return c
+			},
+			Reasoning: providertest.ReasoningText, MinTokens: 1024,
 			Skip: map[string]string{
-				"thinking_tool":     "TODO: needs Options.ReasoningTags for inline <reasoning>",
-				"thinking_persist":  "TODO: needs Options.ReasoningTags for inline <reasoning>",
 				"image":             "text-only model",
 				"parallel_tools":    "gpt-oss makes one call per turn: add, then multiply, in two steps",
 				"max_tokens_tool":   "reasoning uses the whole 40-token budget before any call starts",
-				"structured_output": "response_format is not enforced: the reply is '**Name{...}' after the inline reasoning",
-				"stop_sequences":    "with stop [\"7\"] nothing follows </reasoning>: the answer comes back empty",
+				"structured_output": "response_format is not enforced: the reply is '**Name{...}' after the reasoning",
+				"stop_sequences":    "the server applies stop [\"7\"] inside the inline reasoning, so the answer comes back empty",
 			},
 		},
 		{
@@ -44,7 +46,9 @@ func TestConformanceChat(t *testing.T) {
 	for _, tg := range targets {
 		tg.API = chatcompletions.API
 		tg.KeyEnv = "FANTASY_BEDROCK_API_KEY"
-		tg.New = newChat
+		if tg.New == nil {
+			tg.New = newChat
+		}
 		tg.UnknownModel, tg.UnknownModelKind = "openai.gpt-oss-nope-1:0", fantasy.ErrInvalidRequest
 		tg.Skip["web_search"] = "no server-side web search on this endpoint"
 		t.Run(tg.Name, func(t *testing.T) {

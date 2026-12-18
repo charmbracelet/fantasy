@@ -78,20 +78,7 @@ func (e *Env) agent(maxTokens int, system string, tools ...agent.Tool) *agent.Ag
 
 func contains(s, sub string) bool { return strings.Contains(strings.ToLower(s), strings.ToLower(sub)) }
 
-func (e *Env) lastText(s *agent.State) string { return e.answer(s.Messages[len(s.Messages)-1].Text()) }
-
-// answer strips inline reasoning: the answer follows the last closing tag.
-func (e *Env) answer(text string) string {
-	if !e.Target.InlineReasoning {
-		return text
-	}
-	for _, tag := range [...]string{"</reasoning>", "</think>"} {
-		if i := strings.LastIndex(text, tag); i >= 0 {
-			return text[i+len(tag):]
-		}
-	}
-	return text
-}
+func lastText(s *agent.State) string { return s.Messages[len(s.Messages)-1].Text() }
 
 // sentHas reports whether a JSON request body holds a string containing s.
 func sentHas(body []byte, s string) bool {
@@ -135,7 +122,7 @@ func done(evs []agent.Event) []agent.ToolDone {
 func textScenario(e *Env) {
 	req := e.Request(64, fantasy.User("Reply with exactly the word: pineapple"))
 	r := e.generate(&req)
-	if !contains(e.answer(r.Text()), "pineapple") || r.Finish != fantasy.FinishStop {
+	if !contains(r.Text(), "pineapple") || r.Finish != fantasy.FinishStop {
 		e.T.Errorf("text %q finish %v", r.Text(), r.Finish)
 	}
 	if r.Usage.InputTokens == 0 || r.Usage.OutputTokens == 0 {
@@ -175,7 +162,7 @@ func streamingScenario(e *Env) {
 	if len(deltas) < 2 {
 		e.T.Errorf("got %d text deltas, want a stream", len(deltas))
 	}
-	if strings.Join(deltas, "") != r.Text() || !strings.Contains(e.answer(r.Text()), "30") || r.Finish != fantasy.FinishStop {
+	if strings.Join(deltas, "") != r.Text() || !strings.Contains(r.Text(), "30") || r.Finish != fantasy.FinishStop {
 		e.T.Errorf("text %q finish %v", r.Text(), r.Finish)
 	}
 }
@@ -213,7 +200,7 @@ func toolScenario(e *Env) {
 	if s.Messages[2].Role != fantasy.RoleTool {
 		e.T.Errorf("message 2 role %v, want tool", s.Messages[2].Role)
 	}
-	if got := e.lastText(s); !strings.Contains(got, "40") {
+	if got := lastText(s); !strings.Contains(got, "40") {
 		e.T.Errorf("answer %q", got)
 	}
 	if s.Usage.InputTokens == 0 || s.Usage.OutputTokens == 0 {
@@ -267,7 +254,7 @@ func parallelToolsScenario(e *Env) {
 			e.T.Errorf("result %d answers %q, want %q", i, p.ToolResult.CallID, calls[i].ID)
 		}
 	}
-	if got := e.lastText(s); !strings.Contains(got, "5") || !strings.Contains(got, "6") {
+	if got := lastText(s); !strings.Contains(got, "5") || !strings.Contains(got, "6") {
 		e.T.Errorf("answer %q", got)
 	}
 }
@@ -307,8 +294,8 @@ func (e *Env) thinkThenAdd(question, want string) *agent.State {
 	ran := map[string]int{}
 	s := &agent.State{Messages: []fantasy.Message{fantasy.User(question)}}
 	e.run(e.thinkingAgent(ran), s)
-	if ran["add"] == 0 || !strings.Contains(e.lastText(s), want) {
-		e.T.Fatalf("ran %v, answer %q", ran, e.lastText(s))
+	if ran["add"] == 0 || !strings.Contains(lastText(s), want) {
+		e.T.Fatalf("ran %v, answer %q", ran, lastText(s))
 	}
 	if !slices.ContainsFunc(s.Messages[1].Parts, func(p fantasy.Part) bool { return p.Kind == fantasy.PartReasoning }) {
 		e.T.Fatalf("first reply has no reasoning part: %+v", s.Messages[1])
@@ -355,7 +342,7 @@ func thinkingPersistScenario(e *Env) {
 	n := len(e.Sent())
 	ran := map[string]int{}
 	e.run(e.thinkingAgent(ran), &reloaded)
-	if got := e.lastText(&reloaded); !strings.Contains(got, "25") {
+	if got := lastText(&reloaded); !strings.Contains(got, "25") {
 		e.T.Errorf("follow-up %q", got)
 	}
 	if sent := e.Sent(); len(sent) <= n || len(sigs) > 0 && !sentHas(sent[n], sigs[0]) {
@@ -435,7 +422,7 @@ func imageScenario(e *Env) {
 		fantasy.FilePart("image/png", img),
 		fantasy.TextPart("What shape is the yellow object in this image? Answer with one lowercase word."),
 	}})
-	if r := e.generate(&req); !contains(e.answer(r.Text()), "star") {
+	if r := e.generate(&req); !contains(r.Text(), "star") {
 		e.T.Errorf("answer %q", r.Text())
 	}
 }
@@ -456,7 +443,7 @@ func structuredOutputScenario(e *Env) {
 		e.T.Fatal(err)
 	}
 	var p person
-	if err := json.Unmarshal([]byte(strings.TrimSpace(e.answer(r.Text()))), &p, json.RejectUnknownMembers(true)); err != nil || !strings.HasPrefix(p.Name, "Alice") || p.Age != 30 { // small models add a surname
+	if err := json.Unmarshal([]byte(strings.TrimSpace(r.Text())), &p, json.RejectUnknownMembers(true)); err != nil || !strings.HasPrefix(p.Name, "Alice") || p.Age != 30 { // small models add a surname
 		e.T.Errorf("output %q: %+v (%v)", r.Text(), p, err)
 	}
 	if !bytes.Contains(e.Sent()[0], []byte(`"json_schema"`)) {
@@ -469,7 +456,7 @@ func stopScenario(e *Env) {
 	req.Stop = []string{"7"}
 	r := e.generate(&req)
 	// Counting either way to 10 passes 7, so the stop sequence must cut it.
-	if got := e.answer(r.Text()); strings.TrimSpace(got) == "" || strings.Contains(got, "7") || strings.Contains(got, "10") || r.Finish != fantasy.FinishStop {
+	if got := r.Text(); strings.TrimSpace(got) == "" || strings.Contains(got, "7") || strings.Contains(got, "10") || r.Finish != fantasy.FinishStop {
 		e.T.Errorf("text %q finish %v", got, r.Finish)
 	}
 }
@@ -569,14 +556,14 @@ func webSearchScenario(e *Env) {
 	if types["server_tool_use"] == 0 || types["web_search_tool_result"] == 0 {
 		e.T.Fatalf("provider parts %v", types)
 	}
-	if !contains(e.lastText(s), "Tokyo") {
-		e.T.Errorf("answer %q", e.lastText(s))
+	if !contains(lastText(s), "Tokyo") {
+		e.T.Errorf("answer %q", lastText(s))
 	}
 	s.Messages = append(s.Messages, fantasy.User("Which city was that? Reply with one word."))
 	n := len(e.Sent())
 	e.run(a, s)
-	if !contains(e.lastText(s), "Tokyo") {
-		e.T.Errorf("turn 2 answer %q", e.lastText(s))
+	if !contains(lastText(s), "Tokyo") {
+		e.T.Errorf("turn 2 answer %q", lastText(s))
 	}
 	// Provider blocks go back verbatim on the next turn.
 	sent := e.Sent()

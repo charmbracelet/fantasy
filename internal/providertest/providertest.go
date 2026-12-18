@@ -45,9 +45,6 @@ type Target struct {
 	// Reasoning says how the model's reasoning comes back and is replayed;
 	// ReasoningNone skips the thinking scenarios.
 	Reasoning ReasoningMode
-	// InlineReasoning means reasoning arrives inside the text (e.g.
-	// <reasoning> tags); answers are read after the last closing tag.
-	InlineReasoning bool
 	// MinTokens raises max_tokens in scenarios not about truncation, for
 	// models whose reasoning counts against it.
 	MinTokens int

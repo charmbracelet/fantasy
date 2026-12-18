@@ -21,6 +21,8 @@ type Options struct {
 	// ReasoningTags extracts reasoning the server writes inline in content
 	// between tags, e.g. &Tags{Open: "<think>", Close: "</think>"}. It is
 	// replayed as reasoning_content under the rules above, never as tags.
+	// The server applies stop sequences to inline reasoning too, so one can
+	// end the stream inside it, leaving no answer.
 	ReasoningTags *Tags
 	// ParallelToolCalls sets parallel_tool_calls when non-nil.
 	ParallelToolCalls *bool

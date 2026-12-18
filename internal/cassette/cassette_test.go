@@ -2,13 +2,32 @@ package cassette
 
 import (
 	"bytes"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
+// cassettes returns every recorded cassette, at any depth.
+func cassettes(t *testing.T) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir("../../testdata/cassettes", func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".json") {
+			files = append(files, p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
 func TestLoadAll(t *testing.T) {
-	files, _ := filepath.Glob("../../testdata/cassettes/*/*/*.json")
+	files := cassettes(t)
 	if len(files) < 100 {
 		t.Fatalf("found %d cassettes", len(files))
 	}
@@ -43,17 +62,57 @@ func TestBinaryBodies(t *testing.T) {
 // TestNoSecrets fails if a recorded cassette contains something that looks
 // like a credential.
 func TestNoSecrets(t *testing.T) {
-	files, _ := filepath.Glob("../../testdata/cassettes/*/*/*.json")
-	more, _ := filepath.Glob("../../testdata/cassettes/*/*.json")
-	for _, f := range append(files, more...) {
+	for _, f := range cassettes(t) {
+		if strings.ContainsAny(filepath.Base(f), `:*?"<>|`) {
+			t.Errorf("%s: name is not portable", f)
+		}
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, needle := range []string{"sk-ant-api", "sk-proj-", "AKIA", `"Authorization"`, `"X-Api-Key"`} {
+		for _, needle := range []string{"sk-ant-api", "sk-proj-", "AKIA", "ABSK", `"Authorization"`, `"X-Api-Key"`, "Bearer "} {
 			if bytes.Contains(b, []byte(needle)) {
 				t.Errorf("%s contains %q", f, needle)
 			}
 		}
 	}
 }
+
+// TestRecordReplay checks a recorded text body replays intact: an empty
+// body_base64 must not shadow it.
+func TestRecordReplay(t *testing.T) {
+	rec := &Recorder{Next: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 404, Header: http.Header{"Authorization": {"secret"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"nope"}}`)), Request: r}, nil
+	})}
+	req, _ := http.NewRequest("POST", "https://x/y", strings.NewReader(`{"a":1}`))
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err := rec.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := rec.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if bytes.Contains(raw, []byte("secret")) || bytes.Contains(raw, []byte("body_base64")) {
+		t.Fatalf("recording %s", raw)
+	}
+	is, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(is[0].ResponseBody()); got != `{"error":{"message":"nope"}}` {
+		t.Fatalf("replayed %q", got)
+	}
+	// Recordings made before the fix carry "body_base64":"".
+	is[0].Response.Body64 = []byte{}
+	if len(is[0].ResponseBody()) == 0 {
+		t.Fatal("empty body_base64 shadows body")
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

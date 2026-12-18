@@ -29,7 +29,7 @@ type Interaction struct {
 		Headers map[string][]string `json:"headers"`
 		Body    string              `json:"body"`
 		// Body64 holds binary bodies (AWS eventstream) that are not valid UTF-8.
-		Body64 []byte `json:"body_base64"`
+		Body64 []byte `json:"body_base64,omitzero"`
 	} `json:"response"`
 }
 
@@ -94,7 +94,8 @@ func (r *Replayer) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // ResponseBody returns the recorded response bytes.
 func (i *Interaction) ResponseBody() []byte {
-	if i.Response.Body64 != nil {
+	// Recordings made before omitzero carry an empty body_base64.
+	if len(i.Response.Body64) > 0 {
 		return i.Response.Body64
 	}
 	return []byte(i.Response.Body)

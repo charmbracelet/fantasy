@@ -5,6 +5,8 @@ package gates
 
 import (
 	"bytes"
+	"debug/elf"
+	"debug/macho"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -133,15 +135,14 @@ func hasGoMod(dir string) bool {
 	return err == nil
 }
 
-// budgets are bytes allowed above the bare net/http baseline. Stripped
-// darwin/arm64 binaries grow in 16 KiB page steps, so each budget is the
-// measured size rounded up to the next step.
+// budgets are loaded section bytes allowed above the bare net/http
+// baseline: measured size plus a few percent of headroom.
 var budgets = map[string]int64{
-	"core":            32 << 10,  // measured 16 KiB
-	"chatcompletions": 304 << 10, // measured 298 KiB
-	"messages":        304 << 10, // measured 297 KiB
-	"bedrock":         336 << 10, // messages + eventstream + adapter; measured 330 KiB
-	"bedrock-chat":    320 << 10, // chatcompletions + NewChat (pulls the bedrock package); measured 314 KiB
+	"core":            32 << 10,  // measured 27 KiB
+	"chatcompletions": 312 << 10, // measured 294 KiB before reasoning tags
+	"messages":        304 << 10, // measured 289 KiB
+	"bedrock":         336 << 10, // messages + eventstream + adapter; measured 318 KiB
+	"bedrock-chat":    312 << 10, // chatcompletions + NewChat; measured 296 KiB
 }
 
 func TestBinarySize(t *testing.T) {
@@ -152,11 +153,7 @@ func TestBinarySize(t *testing.T) {
 	size := func(name string) int64 {
 		out := filepath.Join(dir, name)
 		goCmd(t, ".", "build", "-trimpath", "-ldflags=-s -w", "-o", out, "./testdata/size/"+name)
-		fi, err := os.Stat(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fi.Size()
+		return sectionBytes(t, out)
 	}
 	base := size("baseline")
 	for name, budget := range budgets {
@@ -166,4 +163,32 @@ func TestBinarySize(t *testing.T) {
 			t.Errorf("%s is %d KiB over budget", name, (got-budget)>>10)
 		}
 	}
+}
+
+// sectionBytes sums the loaded sections of a binary. File size moves in
+// whole pages, which hides small changes and turns tiny ones into jumps.
+func sectionBytes(t *testing.T, path string) int64 {
+	t.Helper()
+	if f, err := macho.Open(path); err == nil {
+		defer f.Close()
+		var n int64
+		for _, s := range f.Sections {
+			if s.Flags&0xff != 0x1 { // skip S_ZEROFILL (bss)
+				n += int64(s.Size)
+			}
+		}
+		return n
+	}
+	f, err := elf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var n int64
+	for _, s := range f.Sections {
+		if s.Flags&elf.SHF_ALLOC != 0 && s.Type != elf.SHT_NOBITS {
+			n += int64(s.Size)
+		}
+	}
+	return n
 }

@@ -178,8 +178,6 @@ type ToolCall struct {
 	Name    string         `json:"name"`
 	Input   jsontext.Value `json:"input"`
 	Invalid bool           `json:"invalid,omitzero"`
-	// Provider is true when the API ran the tool itself (web search).
-	Provider bool `json:"provider,omitzero"`
 }
 
 // ToolResult answers a ToolCall. Parts holds text and file parts.

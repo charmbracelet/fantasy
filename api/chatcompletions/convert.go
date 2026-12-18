@@ -245,8 +245,8 @@ func (c *converter) assistant(m *fantasy.Message) error {
 			reasoning.WriteString(r.Text)
 		case fantasy.PartToolCall:
 			tc := p.ToolCall
-			if tc == nil || tc.Provider {
-				continue // server-side tools have nothing to replay here
+			if tc == nil {
+				continue
 			}
 			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Type: "function", Function: FunctionCall{Name: tc.Name, Arguments: wireArguments(tc)}})
 		default:

@@ -123,7 +123,7 @@ func (s *State) flush() error {
 	}
 	results := make([]fantasy.ToolResult, 0, len(s.Resolved))
 	for _, p := range s.Messages[ai].Parts {
-		if p.Kind != fantasy.PartToolCall || providerRan(*p.ToolCall) {
+		if p.Kind != fantasy.PartToolCall {
 			continue
 		}
 		r, ok := s.Resolved[p.ToolCall.ID]

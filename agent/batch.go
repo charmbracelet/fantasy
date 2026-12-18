@@ -59,11 +59,7 @@ func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield fu
 		yield = func(Event) bool { return true }
 	}
 	b := &batch{a: a, calls: make([]fantasy.ToolCall, 0, len(calls))}
-	for _, c := range calls {
-		if !providerRan(c) {
-			b.calls = append(b.calls, c)
-		}
-	}
+	b.calls = append(b.calls, calls...)
 	b.results = make([]fantasy.ToolResult, len(b.calls))
 	b.repaired = make([]*fantasy.ToolCall, len(b.calls))
 	b.slots = make([]uint8, len(b.calls))

@@ -40,8 +40,8 @@ type ResponseDone struct {
 
 // ToolCall is a complete call, sent before it is dispatched. Every
 // ToolCall is followed by exactly one ToolDone, unless the call ends up in
-// StepDone.Pending. Calls the API ran itself (Call.Provider) get neither;
-// their result is part of the response.
+// StepDone.Pending. Tools the API ran itself arrive as provider parts in
+// the response, not as ToolCall events.
 type ToolCall struct {
 	Call fantasy.ToolCall
 }

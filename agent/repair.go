@@ -31,7 +31,7 @@ func (b *batch) repair(ctx context.Context, i int) (*Tool, error) {
 	if !ok {
 		return nil, cause
 	}
-	fixed.ID, fixed.Provider = orig.ID, false
+	fixed.ID = orig.ID
 	t := b.a.tool(fixed.Name)
 	if callError(t, fixed) != nil || !fixed.Input.IsValid() {
 		return nil, cause

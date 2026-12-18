@@ -61,18 +61,14 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 			switch {
 			case p.Kind == fantasy.PartToolCall && p.ToolCall != nil:
 				tc := *p.ToolCall
-				orig := tc.ID
 				if i := slices.IndexFunc(open, func(o openCall) bool { return o.index == ev.Index }); i >= 0 {
 					tc.ID = open[i].id
 					open = slices.Delete(open, i, i+1)
 				} else {
 					tc.ID = ids.assign(s.Messages, tc.ID)
 				}
-				ids.noteProviderCall(tc, orig)
 				normalizeInput(&tc)
 				p.ToolCall = &tc
-			case p.Kind == fantasy.PartToolResult && p.ToolResult != nil:
-				ids.renameProviderResult(&p)
 			}
 			ev.Part = &p
 		}
@@ -97,7 +93,7 @@ func (s *State) commit(resp *fantasy.Response, closed bool) ResponseDone {
 	rd := ResponseDone{Response: resp}
 	var calls []fantasy.ToolCall
 	for _, p := range resp.Message.Parts {
-		if p.Kind == fantasy.PartToolCall && !providerRan(*p.ToolCall) {
+		if p.Kind == fantasy.PartToolCall {
 			calls = append(calls, *p.ToolCall)
 		}
 	}
@@ -162,8 +158,7 @@ type openCall struct {
 // deterministically: an empty ID becomes call_<n>, a repeat <id>_<n>,
 // with the smallest unused n.
 type callIDs struct {
-	used     map[string]struct{}
-	provider providerIDs
+	used map[string]struct{}
 }
 
 func (c *callIDs) assign(history []fantasy.Message, id string) string {

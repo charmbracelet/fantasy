@@ -12,6 +12,8 @@ import (
 	"charm.land/fantasy/v2/internal/gateway"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/transport"
+	"context"
+	"net/http"
 )
 
 const (
@@ -35,19 +37,21 @@ func New(apiKey string) *chatcompletions.Client {
 // Adapter returns the gateway hooks, for clients built by hand. defaults
 // apply to requests that carry no *Options; it may be nil.
 func Adapter(defaults *Options) chatcompletions.Adapter {
-	return chatcompletions.Adapter{Hooks: func(req *fantasy.Request) chatcompletions.Hooks {
-		o, ok := fantasy.OptionFor[*Options](req)
-		if !ok {
-			o = defaults
-		}
-		if o == nil {
-			o = &Options{}
-		}
-		return gateway.Hooks(Name, req, func(w *chatcompletions.Request) error {
-			o.apply(w, req.Reasoning)
-			return nil
-		})
-	}}
+	return chatcompletions.Adapter{
+		Prepare: func(_ context.Context, src *fantasy.Request, w *chatcompletions.Request, _ http.Header) (string, error) {
+			o, ok := fantasy.OptionFor[*Options](src)
+			if !ok {
+				o = defaults
+			}
+			if o == nil {
+				o = &Options{}
+			}
+			o.apply(w, src.Reasoning)
+			gateway.Prepare(src, w)
+			return "", nil
+		},
+		Hooks: func(req *fantasy.Request) chatcompletions.Hooks { return gateway.Hooks(Name, req) },
+	}
 }
 
 // Options are AI Gateway request settings; put one in

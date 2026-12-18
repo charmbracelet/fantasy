@@ -6,9 +6,9 @@
 //
 //	reasoning.text      Text = text, Signature = signature (Anthropic)
 //	reasoning.summary   Text = summary (OpenAI, xAI)
-//	reasoning.encrypted Encrypted = data, Signature = id (Responses item
-//	                    id, Gemini tool call id)
+//	reasoning.encrypted Encrypted = data
 //
+// Any element's id (Responses item id, Gemini tool call id) goes to ID,
 // and Producer = ProducerOf(gateway+"/"+format, model), so a block goes
 // back only through the same gateway, in its own format, to the model that
 // made it. Consecutive elements of one producer form one part; an element
@@ -99,14 +99,11 @@ func (d *Decoder) Member(in any, name, value []byte) error {
 
 // piece maps one element; see the package doc.
 func (d *Decoder) piece(det *Detail) fantasy.Reasoning {
-	r := fantasy.Reasoning{Producer: d.producerOf(det.Format)}
+	r := fantasy.Reasoning{Producer: d.producerOf(det.Format), ID: det.ID}
 	switch det.Type {
 	case TypeEncrypted:
 		if det.Data != "" {
 			r.Encrypted = []byte(det.Data)
-		}
-		if det.ID != "" {
-			r.Signature = []byte(det.ID)
 		}
 		d.summary = -1
 	case TypeSummary:

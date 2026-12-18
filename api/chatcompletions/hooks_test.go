@@ -2,6 +2,7 @@ package chatcompletions
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -51,7 +52,7 @@ func TestReasoningParts(t *testing.T) {
 	body := sseBody(
 		`{"choices":[],"created":0,"id":"","model":"","prompt_filter_results":[{"prompt_index":0}]}`,
 		`{"id":"c","model":"m","choices":[{"index":0,"delta":{"rd":[{"text":"a","producer":"x"}]}}]}`,
-		`{"id":"c","choices":[{"index":0,"delta":{"reasoning":"ignored","rd":[{"text":"b","producer":"x"},{"signature":"U0lH","producer":"x"}]}}]}`,
+		`{"id":"c","choices":[{"index":0,"delta":{"reasoning":"ignored","rd":[{"text":"b","producer":"x"},{"signature":"U0lH","id":"r1","producer":"x"}]}}]}`,
 		`{"id":"c","choices":[{"index":0,"delta":{"content":"hi"}}]}`,
 		`{"id":"c","choices":[{"index":0,"delta":{"rd":[{"text":"c","producer":"y"}]}}]}`,
 		`{"id":"c","choices":[{"index":0,"delta":{"rd":[{"text":"d","producer":"z"}]}}]}`,
@@ -92,6 +93,9 @@ func TestReasoningParts(t *testing.T) {
 	}
 	if !reflect.DeepEqual(parts, want) {
 		t.Errorf("parts\n got %+v\nwant %+v", parts, want)
+	}
+	if id := resp.Message.Parts[0].Reasoning.ID; id != "r1" {
+		t.Errorf("reasoning ID %q, want r1", id)
 	}
 	if resp.Usage.CostUSD != 0.0125 || resp.Usage.InputTokens != 3 {
 		t.Errorf("usage %+v", resp.Usage)
@@ -136,6 +140,10 @@ func TestHooksShapeRequest(t *testing.T) {
 		}
 		(*extra)[k] = v
 	}
+	prepare := func(_ context.Context, src *fantasy.Request, w *Request, _ http.Header) (string, error) {
+		set(&w.Extra, "model_seen", jsontext.Value(`"`+src.Model+`"`))
+		return "", nil
+	}
 	hooks := func(req *fantasy.Request) Hooks {
 		return Hooks{
 			Part: func(p *fantasy.Part, m *Message, extra *map[string]jsontext.Value) bool {
@@ -152,17 +160,13 @@ func TestHooksShapeRequest(t *testing.T) {
 				}
 				return false
 			},
-			Request: func(w *Request) error {
-				set(&w.Extra, "model_seen", jsontext.Value(`"`+req.Model+`"`))
-				return nil
-			},
 		}
 	}
 	rt := &fixedRT{status: 200, body: sseBody(`{"id":"r","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)}
 	var sent []byte
 	c := &Client{
 		Client:  transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: spyRT{rt, &sent}}},
-		Adapter: Adapter{Hooks: hooks},
+		Adapter: Adapter{Prepare: prepare, Hooks: hooks},
 	}
 	withCache := func(p fantasy.Part) fantasy.Part { p.Cache = cache; return p }
 	req := &fantasy.Request{
@@ -200,7 +204,7 @@ func TestHooksShapeRequest(t *testing.T) {
 	asst := ms[3]
 	switch {
 	case body.ModelSeen != "m":
-		t.Error("Request hook not applied")
+		t.Error("Prepare did not see the source request")
 	case has(sys[0]) || !has(sys[1]) || has(ms[0]):
 		t.Errorf("system cache: %v", ms[0])
 	case !has(ms[1]):
@@ -224,4 +228,47 @@ func (s spyRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	*s.body = b
 	r.Body = io.NopCloser(bytes.NewReader(b))
 	return s.rt.RoundTrip(r)
+}
+
+// TestPreamble: only a chunk as empty as Azure's prompt_filter_results
+// preamble is skipped; a metadata-only first chunk starts the stream.
+func TestPreamble(t *testing.T) {
+	for _, tt := range []struct {
+		first, model string
+	}{
+		{`{"choices":[],"created":0,"id":"","model":"","object":"","prompt_filter_results":[{"prompt_index":0}]}`, "real"},
+		{`{"id":"","object":"chat.completion.chunk","created":5,"model":"meta","choices":[]}`, "meta"},
+		{`{"id":"","model":"meta","choices":[]}`, "meta"},
+		{`{"id":"","object":"chat.completion.chunk","choices":[]}`, ""},
+	} {
+		items, resp, err := hooked(sseBody(tt.first, `{"id":"c","model":"real","choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkContract(t, items)
+		if resp.Info.Model != tt.model {
+			t.Errorf("%s: Start model %q, want %q", tt.first, resp.Info.Model, tt.model)
+		}
+	}
+}
+
+// TestReasoningPartIDs: pieces of one producer stay one part until a piece
+// names a different item.
+func TestReasoningPartIDs(t *testing.T) {
+	body := sseBody(
+		`{"id":"c","model":"m","choices":[{"delta":{"rd":[{"text":"a","id":"rs_1","producer":"x"},{"text":"b","producer":"x"}]}}]}`,
+		`{"id":"c","choices":[{"delta":{"rd":[{"text":"c","id":"rs_1","producer":"x"},{"text":"d","id":"rs_2","producer":"x"}]}}]}`,
+		`{"id":"c","choices":[{"delta":{"rd":[{"encrypted":"RQ==","id":"rs_2","producer":"x"}]},"finish_reason":"stop"}]}`)
+	items, resp, err := hooked(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkContract(t, items)
+	var got []string
+	for _, p := range resp.Message.Parts {
+		got = append(got, p.Reasoning.Text+"/"+p.Reasoning.ID+"/"+string(p.Reasoning.Encrypted))
+	}
+	if want := []string{"abc/rs_1/", "d/rs_2/E"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("parts %q, want %q", got, want)
+	}
 }

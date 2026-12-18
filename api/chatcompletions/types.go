@@ -242,8 +242,8 @@ type Delta struct {
 	// ReasoningParts are reasoning pieces an adapter's MemberFunc decoded
 	// from vendor members (OpenRouter's reasoning_details). When set they
 	// replace the reasoning text fields: each piece's Text extends the open
-	// reasoning part with the same Producer, and a piece with Signature or
-	// Encrypted completes it.
+	// reasoning part with the same Producer, an ID names it, and a piece
+	// with Signature or Encrypted completes it.
 	ReasoningParts []fantasy.Reasoning `json:"-"`
 }
 

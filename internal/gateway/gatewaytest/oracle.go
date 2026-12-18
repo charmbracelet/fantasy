@@ -24,10 +24,14 @@ type Expected struct {
 	Finish          fantasy.FinishReason
 	Usage           fantasy.Usage
 	ID, Model       string
-	// Crypto lists each signature ("sig:...") and encrypted element
-	// ("enc:<data>|<id>") of reasoning_details, in order.
+	// Crypto lists each signature with the text of the block it signs
+	// ("sig:<signature>|<text>": the reasoning.text of its format since the
+	// last signature) and each encrypted element ("enc:<data>|<id>"), in
+	// order.
 	Crypto  []string
 	Formats map[string]bool
+	// IDs are the distinct element ids, in order of first appearance.
+	IDs []string
 }
 
 // Call is a tool call.
@@ -45,6 +49,7 @@ func Oracle(t testing.TB, body string) Expected {
 	e := Expected{Formats: map[string]bool{}}
 	var finish string
 	byIndex := map[float64]int{}
+	block := map[string]string{} // unsigned reasoning.text per format
 	var chunks []object
 	if b := strings.TrimSpace(body); strings.HasPrefix(b, "{") {
 		var c object
@@ -88,8 +93,15 @@ func Oracle(t testing.TB, body string) Expected {
 						format = gateway.FormatUnknown
 					}
 					e.Formats[format] = true
-					if s := str(x, "signature"); s != "" && str(x, "type") != gateway.TypeEncrypted {
-						e.Crypto = append(e.Crypto, "sig:"+s)
+					if id := str(x, "id"); id != "" && !slices.Contains(e.IDs, id) {
+						e.IDs = append(e.IDs, id)
+					}
+					if str(x, "type") == gateway.TypeText {
+						block[format] += str(x, "text")
+						if s := str(x, "signature"); s != "" {
+							e.Crypto = append(e.Crypto, "sig:"+s+"|"+block[format])
+							delete(block, format)
+						}
 					}
 					if str(x, "type") == gateway.TypeEncrypted && str(x, "data") != "" {
 						e.Crypto = append(e.Crypto, "enc:"+str(x, "data")+"|"+str(x, "id"))
@@ -149,7 +161,8 @@ func Check(t testing.TB, gw, model string, got *fantasy.Response, want Expected)
 	t.Helper()
 	var text, reasoning string
 	var calls []Call
-	var crypto []string
+	var crypto, ids []string
+	block := map[string]string{} // unsigned reasoning text per producer
 	for i, p := range got.Message.Parts {
 		switch p.Kind {
 		case fantasy.PartText:
@@ -157,13 +170,24 @@ func Check(t testing.TB, gw, model string, got *fantasy.Response, want Expected)
 		case fantasy.PartReasoning:
 			r := p.Reasoning
 			reasoning += r.Text
-			switch {
-			case len(r.Encrypted) > 0:
-				crypto = append(crypto, "enc:"+string(r.Encrypted)+"|"+string(r.Signature))
-			case len(r.Signature) > 0:
-				crypto = append(crypto, "sig:"+string(r.Signature))
+			if r.ID != "" && !slices.Contains(ids, r.ID) {
+				ids = append(ids, r.ID)
 			}
 			f, ok := gateway.FormatOf(gw, model, r.Producer)
+			if len(r.Signature) > 0 && f != gateway.FormatAnthropic {
+				t.Errorf("part %d: Signature %.40q outside an Anthropic block (%s)", i, r.Signature, r.Producer)
+			}
+			switch {
+			case len(r.Encrypted) > 0:
+				crypto = append(crypto, "enc:"+string(r.Encrypted)+"|"+r.ID)
+			case len(r.Signature) > 0:
+				// A signature signs its part's text and any unsigned text
+				// of the same producer before it (split by a tool call).
+				crypto = append(crypto, "sig:"+string(r.Signature)+"|"+block[r.Producer]+r.Text)
+				delete(block, r.Producer)
+			default:
+				block[r.Producer] += r.Text
+			}
 			switch {
 			case gw == "":
 				if r.Producer != fantasy.ProducerOf("chatcompletions", model) {
@@ -184,6 +208,9 @@ func Check(t testing.TB, gw, model string, got *fantasy.Response, want Expected)
 	}
 	if !slices.Equal(crypto, want.Crypto) {
 		t.Errorf("reasoning crypto:\n got %.200q\nwant %.200q", crypto, want.Crypto)
+	}
+	if !slices.Equal(ids, want.IDs) {
+		t.Errorf("reasoning ids: got %q want %q", ids, want.IDs)
 	}
 	if len(calls) != len(want.Calls) {
 		t.Fatalf("calls: got %v want %v", calls, want.Calls)

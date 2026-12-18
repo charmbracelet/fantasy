@@ -26,7 +26,7 @@ type part struct {
 	kind fantasy.PartKind
 	text strings.Builder
 	done bool
-	id   string // tool calls only
+	id   string // tool call id, or reasoning item id
 	name string
 	// Reasoning from Delta.ReasoningParts; producer "" means the stream's.
 	producer       string
@@ -135,7 +135,7 @@ func (s *stream) run(src sse.Source, reply []byte, trailer func() http.Header) {
 
 func (s *stream) handle(c *Chunk) bool {
 	if !s.started {
-		if c.ID == "" && len(c.Choices) == 0 && c.Usage == nil {
+		if c.ID == "" && c.Model == "" && c.Object == "" && c.Created == 0 && len(c.Choices) == 0 && c.Usage == nil {
 			return true // Azure's prompt_filter_results preamble
 		}
 		s.started = true
@@ -219,14 +219,15 @@ func (s *stream) appendText(kind fantasy.PartKind, delta string) bool {
 	return s.emit(fantasy.Event{Kind: ev, Index: *open, Delta: delta})
 }
 
-// reasoningPiece extends the open reasoning part when r has its producer,
-// else starts a new one; a piece carrying Signature or Encrypted completes
-// the part, so the next piece starts another.
+// reasoningPiece extends the open reasoning part when r has its producer
+// and no other id, else starts a new one; a piece carrying Signature or
+// Encrypted completes the part, so the next piece starts another.
 func (s *stream) reasoningPiece(r *fantasy.Reasoning) bool {
 	if r.Text == "" && len(r.Signature) == 0 && len(r.Encrypted) == 0 {
 		return true
 	}
-	if at := s.reasoning; at >= 0 && cmp.Or(s.parts[at].producer, s.producer) != r.Producer {
+	if at := s.reasoning; at >= 0 && (cmp.Or(s.parts[at].producer, s.producer) != r.Producer ||
+		s.parts[at].id != "" && r.ID != "" && s.parts[at].id != r.ID) {
 		s.parts[at].done = true
 		s.reasoning = -1
 		if !s.flush() {
@@ -238,6 +239,9 @@ func (s *stream) reasoningPiece(r *fantasy.Reasoning) bool {
 	}
 	p := s.parts[s.reasoning]
 	p.producer = r.Producer
+	if r.ID != "" {
+		p.id = r.ID
+	}
 	if len(r.Signature) == 0 && len(r.Encrypted) == 0 {
 		return true
 	}
@@ -378,7 +382,7 @@ func (s *stream) flush() bool {
 func (s *stream) complete(p *part) *fantasy.Part {
 	switch p.kind {
 	case fantasy.PartReasoning:
-		return &fantasy.Part{Kind: p.kind, Reasoning: &fantasy.Reasoning{Text: p.text.String(), Signature: p.sig, Encrypted: p.encrypted, Producer: cmp.Or(p.producer, s.producer)}}
+		return &fantasy.Part{Kind: p.kind, Reasoning: &fantasy.Reasoning{Text: p.text.String(), Signature: p.sig, Encrypted: p.encrypted, ID: p.id, Producer: cmp.Or(p.producer, s.producer)}}
 	case fantasy.PartToolCall:
 		in, invalid := normalizeToolInput(p.text.String())
 		return &fantasy.Part{Kind: p.kind, ToolCall: &fantasy.ToolCall{ID: p.id, Name: p.name, Input: in, Invalid: invalid}}

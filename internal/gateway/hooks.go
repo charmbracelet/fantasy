@@ -10,25 +10,38 @@ import (
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
-// Hooks returns the chatcompletions hooks for one request through gateway:
-// reasoning_details decoding and replay, cache hints for Claude models, and
-// apply, which sets the gateway's typed options on the wire request.
-func Hooks(gateway string, req *fantasy.Request, apply func(w *chatcompletions.Request) error) chatcompletions.Hooks {
+// Hooks returns the chatcompletions hooks for one request through
+// gateway: reasoning_details decoding and replay, and cache hints on Claude
+// prompts.
+func Hooks(gateway string, req *fantasy.Request) chatcompletions.Hooks {
 	model := req.Model
 	claude := IsClaude(model)
+	var rp replayer
 	return chatcompletions.Hooks{
 		Part: func(p *fantasy.Part, m *chatcompletions.Message, extra *map[string]jsontext.Value) bool {
 			if p.Kind == fantasy.PartReasoning {
-				return replay(gateway, model, p.Reasoning, m)
+				return rp.add(gateway, model, p.Reasoning, m)
 			}
 			if claude && p.Cache != nil {
 				SetExtra(extra, "cache_control", CacheControl(p.Cache))
 			}
 			return false
 		},
-		Request:  apply,
 		Member:   NewDecoder(gateway, model).Member,
 		Producer: fantasy.ProducerOf(gateway+"/"+FormatUnknown, model),
+	}
+}
+
+// Prepare does the gateways' shared request-time work: cache hints on the
+// tools of Claude requests. w.Tools mirrors src.Tools one to one.
+func Prepare(src *fantasy.Request, w *chatcompletions.Request) {
+	if !IsClaude(src.Model) || len(w.Tools) != len(src.Tools) {
+		return
+	}
+	for i := range src.Tools {
+		if h := src.Tools[i].Cache; h != nil {
+			SetExtra(&w.Tools[i].Extra, "cache_control", CacheControl(h))
+		}
 	}
 }
 
@@ -63,9 +76,12 @@ func SetExtra(extra *map[string]jsontext.Value, k string, v jsontext.Value) {
 	(*extra)[k] = v
 }
 
-// replay adds r to m's reasoning_details when it came from this gateway
-// and model.
-func replay(gateway, model string, r *fantasy.Reasoning, m *chatcompletions.Message) bool {
+// replayer builds each assistant message's reasoning_details from its
+// reasoning parts, which arrive in order.
+type replayer struct{ details []Detail }
+
+// add replays r into m when it came from this gateway and model.
+func (rp *replayer) add(gateway, model string, r *fantasy.Reasoning, m *chatcompletions.Message) bool {
 	if r == nil {
 		return false
 	}
@@ -73,8 +89,12 @@ func replay(gateway, model string, r *fantasy.Reasoning, m *chatcompletions.Mess
 	if !ok {
 		return false
 	}
-	if list := AppendReplay(m.Extra["reasoning_details"], r, format); list != nil {
-		SetExtra(&m.Extra, "reasoning_details", list)
+	if m.Extra["reasoning_details"] == nil {
+		rp.details = rp.details[:0] // a new message
+	}
+	rp.details = AppendDetails(rp.details, r, format)
+	if len(rp.details) > 0 {
+		SetExtra(&m.Extra, "reasoning_details", EncodeDetails(rp.details))
 	}
 	return true
 }
@@ -91,50 +111,87 @@ func FormatOf(gateway, model, producer string) (string, bool) {
 	return format, ok && format != ""
 }
 
-// AppendReplay appends r's elements, in format, to the reasoning_details
-// array list (nil for a new one). It returns list unchanged when r has
-// nothing to send.
-func AppendReplay(list jsontext.Value, r *fantasy.Reasoning, format string) jsontext.Value {
-	text := r.Text != "" || len(r.Signature) > 0 && len(r.Encrypted) == 0
-	if !text && len(r.Encrypted) == 0 {
-		return list
-	}
-	e := jsonw.Enc{}
-	if len(list) > 1 {
-		e.B = append(e.B, list[:len(list)-1]...)
-	} else {
-		e.B = append(e.B, '[')
-	}
-	elem := func() jsonw.Obj {
-		if len(e.B) > 1 {
-			e.B = append(e.B, ',')
+// AppendDetails appends the elements that replay r in format. r.ID goes
+// out once per item: on the encrypted element when there is one, else on
+// the text or summary. A signed text block absorbs the unsigned text of
+// its format just before it, unless their ids differ: a stream that closes
+// reasoning for a tool call and gets the signature later splits one block
+// into two parts, which must go back as one.
+func AppendDetails(details []Detail, r *fantasy.Reasoning, format string) []Detail {
+	signed := len(r.Signature) > 0
+	if r.Text != "" || signed {
+		id := r.ID
+		if len(r.Encrypted) > 0 {
+			id = ""
 		}
-		return e.Object(nil)
-	}
-	if text {
-		o := elem()
+		d := Detail{Type: TypeText, Text: r.Text, ID: id, Format: format}
 		if strings.HasSuffix(format, "-responses-v1") {
-			o.Str("type", TypeSummary)
-			o.StrAlways("summary", r.Text)
-		} else {
-			o.Str("type", TypeText)
-			o.StrAlways("text", r.Text)
-			if len(r.Encrypted) == 0 {
-				o.Str("signature", string(r.Signature))
+			d = Detail{Type: TypeSummary, Summary: r.Text, ID: id, Format: format}
+		} else if signed {
+			d.Signature = string(r.Signature)
+			for n := len(details); n > 0; n-- {
+				prev := details[n-1]
+				if prev.Type != TypeText || prev.Format != format || prev.Signature != "" ||
+					prev.ID != "" && d.ID != "" && prev.ID != d.ID {
+					break
+				}
+				d.Text = prev.Text + d.Text
+				if d.ID == "" {
+					d.ID = prev.ID
+				}
+				details = details[:n-1]
 			}
 		}
-		o.Str("format", format)
-		o.Int("index", 0)
-		o.End()
+		details = append(details, d)
 	}
 	if len(r.Encrypted) > 0 {
-		o := elem()
-		o.Str("type", TypeEncrypted)
-		o.Str("data", string(r.Encrypted))
-		o.Str("id", string(r.Signature))
-		o.Str("format", format)
+		details = append(details, Detail{Type: TypeEncrypted, Data: string(r.Encrypted), ID: r.ID, Format: format})
+	}
+	return details
+}
+
+// EncodeDetails encodes a reasoning_details array; every index is 0. An id
+// goes out once per message, on its encrypted element when there is one:
+// a tool call can split an item's summary and payload into two parts.
+func EncodeDetails(details []Detail) jsontext.Value {
+	var encrypted, seen map[string]bool
+	for _, d := range details {
+		if d.Type == TypeEncrypted && d.ID != "" {
+			if encrypted == nil {
+				encrypted = map[string]bool{}
+			}
+			encrypted[d.ID] = true
+		}
+	}
+	e := jsonw.Enc{}
+	e.List(len(details), func(i int) {
+		d := &details[i]
+		id := d.ID
+		if id != "" {
+			if seen[id] || d.Type != TypeEncrypted && encrypted[id] {
+				id = ""
+			} else {
+				if seen == nil {
+					seen = map[string]bool{}
+				}
+				seen[id] = true
+			}
+		}
+		o := e.Object(nil)
+		o.Str("type", d.Type)
+		switch d.Type {
+		case TypeSummary:
+			o.StrAlways("summary", d.Summary)
+		case TypeText:
+			o.StrAlways("text", d.Text)
+			o.Str("signature", d.Signature)
+		default:
+			o.Str("data", d.Data)
+		}
+		o.Str("id", id)
+		o.Str("format", d.Format)
 		o.Int("index", 0)
 		o.End()
-	}
-	return append(e.B, ']')
+	})
+	return e.B
 }

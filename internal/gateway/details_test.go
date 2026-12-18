@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -57,13 +58,13 @@ func pieces(t *testing.T, d *Decoder, details string) []fantasy.Reasoning {
 func TestMember(t *testing.T) {
 	d := NewDecoder("openrouter", "openai/gpt-5")
 	p := "openrouter/openai-responses-v1:openai/gpt-5"
-	got := pieces(t, d, `[{"type":"reasoning.summary","summary":"a","format":"openai-responses-v1","index":0}]`)
+	got := pieces(t, d, `[{"type":"reasoning.summary","summary":"a","id":"rs_1","format":"openai-responses-v1","index":0}]`)
 	got = append(got, pieces(t, d, `[{"type":"reasoning.summary","summary":"b","format":"openai-responses-v1","index":1},{"type":"reasoning.encrypted","data":"D","id":"rs_1","format":"openai-responses-v1","index":0}]`)...)
 	got = append(got, pieces(t, d, `[{"type":"reasoning.text","text":"t","signature":"S","format":"anthropic-claude-v1"},{"type":"reasoning.text","text":"u"}]`)...)
 	want := []fantasy.Reasoning{
-		{Text: "a", Producer: p},
+		{Text: "a", Producer: p, ID: "rs_1"},
 		{Text: "\n\nb", Producer: p},
-		{Encrypted: []byte("D"), Signature: []byte("rs_1"), Producer: p},
+		{Encrypted: []byte("D"), ID: "rs_1", Producer: p},
 		{Text: "t", Signature: []byte("S"), Producer: "openrouter/anthropic-claude-v1:openai/gpt-5"},
 		{Text: "u", Producer: "openrouter/unknown:openai/gpt-5"},
 	}
@@ -112,7 +113,16 @@ func TestFormatOf(t *testing.T) {
 	}
 }
 
-func TestAppendReplay(t *testing.T) {
+// replayOne encodes the replay of one part, "" when there is nothing.
+func replayOne(r *fantasy.Reasoning, format string) string {
+	ds := AppendDetails(nil, r, format)
+	if len(ds) == 0 {
+		return ""
+	}
+	return string(EncodeDetails(ds))
+}
+
+func TestAppendDetails(t *testing.T) {
 	tests := []struct {
 		r      fantasy.Reasoning
 		format string
@@ -122,24 +132,73 @@ func TestAppendReplay(t *testing.T) {
 			`[{"type":"reasoning.text","text":"t","signature":"S","format":"anthropic-claude-v1","index":0}]`},
 		{fantasy.Reasoning{Encrypted: []byte("R")}, FormatAnthropic,
 			`[{"type":"reasoning.encrypted","data":"R","format":"anthropic-claude-v1","index":0}]`},
-		{fantasy.Reasoning{Text: "s", Encrypted: []byte("D"), Signature: []byte("rs_1")}, FormatOpenAI,
+		{fantasy.Reasoning{Text: "s", Encrypted: []byte("D"), ID: "rs_1"}, FormatOpenAI,
 			`[{"type":"reasoning.summary","summary":"s","format":"openai-responses-v1","index":0},{"type":"reasoning.encrypted","data":"D","id":"rs_1","format":"openai-responses-v1","index":0}]`},
-		{fantasy.Reasoning{Encrypted: []byte("G"), Signature: []byte("call_1")}, FormatGemini,
+		{fantasy.Reasoning{Encrypted: []byte("G"), ID: "call_1"}, FormatGemini,
 			`[{"type":"reasoning.encrypted","data":"G","id":"call_1","format":"google-gemini-v1","index":0}]`},
 		{fantasy.Reasoning{Text: "x"}, FormatUnknown,
 			`[{"type":"reasoning.text","text":"x","format":"unknown","index":0}]`},
 		{fantasy.Reasoning{}, FormatUnknown, ``},
 	}
 	for _, tt := range tests {
-		got := AppendReplay(nil, &tt.r, tt.format)
-		if string(got) != tt.want {
+		got := replayOne(&tt.r, tt.format)
+		if got != tt.want {
 			t.Errorf("%+v:\n got %s\nwant %s", tt.r, got, tt.want)
 		}
 	}
-	list := AppendReplay(nil, &fantasy.Reasoning{Text: "a"}, FormatUnknown)
-	list = AppendReplay(list, &fantasy.Reasoning{Text: "b"}, FormatUnknown)
-	if !list.IsValid() || strings.Count(string(list), `"type"`) != 2 {
-		t.Fatalf("appended list %s", list)
+	// A late signature joins the unsigned text of its block; unknown text
+	// and other formats stay apart.
+	var ds []Detail
+	for _, step := range []struct {
+		r      fantasy.Reasoning
+		format string
+	}{
+		{fantasy.Reasoning{Text: "x"}, FormatUnknown},
+		{fantasy.Reasoning{Text: "think "}, FormatAnthropic},
+		{fantasy.Reasoning{Text: "more"}, FormatAnthropic},
+		{fantasy.Reasoning{Signature: []byte("S")}, FormatAnthropic},
+		{fantasy.Reasoning{Text: "next"}, FormatAnthropic},
+	} {
+		ds = AppendDetails(ds, &step.r, step.format)
+	}
+	want := `[{"type":"reasoning.text","text":"x","format":"unknown","index":0},{"type":"reasoning.text","text":"think more","signature":"S","format":"anthropic-claude-v1","index":0},{"type":"reasoning.text","text":"next","format":"anthropic-claude-v1","index":0}]`
+	if got := string(EncodeDetails(ds)); got != want {
+		t.Errorf("coalesced\n got %s\nwant %s", got, want)
+	}
+}
+
+// TestReplayIDs: an item's id goes back once, on its encrypted element if
+// any, else on its text or summary; a late signature never joins text of
+// another item.
+func TestReplayIDs(t *testing.T) {
+	d := NewDecoder("openrouter", "openai/gpt-5")
+	in := `[{"type":"reasoning.summary","summary":"thinking","id":"rs_1","format":"openai-responses-v1","index":0}]`
+	ps := pieces(t, d, in)
+	f, _ := FormatOf("openrouter", "openai/gpt-5", ps[0].Producer)
+	out := string(EncodeDetails(AppendDetails(nil, &ps[0], f)))
+	if want := `[{"type":"reasoning.summary","summary":"thinking","id":"rs_1","format":"openai-responses-v1","index":0}]`; out != want {
+		t.Errorf("summary round trip\n got %s\nwant %s", out, want)
+	}
+	if again := pieces(t, NewDecoder("openrouter", "openai/gpt-5"), out); again[0].ID != "rs_1" || again[0].Text != "thinking" {
+		t.Errorf("decoded again: %+v", again[0])
+	}
+	both := fantasy.Reasoning{Text: "s", Encrypted: []byte("D"), ID: "rs_1"}
+	if out := string(EncodeDetails(AppendDetails(nil, &both, FormatOpenAI))); strings.Count(out, `"rs_1"`) != 1 {
+		t.Errorf("id sent more than once: %s", out)
+	}
+	var ds []Detail
+	ds = AppendDetails(ds, &fantasy.Reasoning{Text: "one", ID: "a"}, FormatAnthropic)
+	ds = AppendDetails(ds, &fantasy.Reasoning{Text: " two"}, FormatAnthropic)
+	ds = AppendDetails(ds, &fantasy.Reasoning{Signature: []byte("S"), ID: "b"}, FormatAnthropic)
+	want := `[{"type":"reasoning.text","text":"one","id":"a","format":"anthropic-claude-v1","index":0},{"type":"reasoning.text","text":" two","signature":"S","id":"b","format":"anthropic-claude-v1","index":0}]`
+	if got := string(EncodeDetails(ds)); got != want {
+		t.Errorf("coalescing across ids\n got %s\nwant %s", got, want)
+	}
+	ds = AppendDetails(nil, &fantasy.Reasoning{Text: "one", ID: "a"}, FormatAnthropic)
+	ds = AppendDetails(ds, &fantasy.Reasoning{Signature: []byte("S")}, FormatAnthropic)
+	want = `[{"type":"reasoning.text","text":"one","signature":"S","id":"a","format":"anthropic-claude-v1","index":0}]`
+	if got := string(EncodeDetails(ds)); got != want {
+		t.Errorf("coalescing keeps the id\n got %s\nwant %s", got, want)
 	}
 }
 
@@ -195,18 +254,19 @@ func FuzzParse(f *testing.F) {
 			t.Fatalf("Parse(%s)\n got %+v\nwant %+v", in, got, want)
 		}
 		// Replay and decode again: text, signatures and data survive.
-		var list jsontext.Value
+		var ds []Detail
 		var ps []fantasy.Reasoning
 		for i := range got {
 			ps = append(ps, d.piece(&got[i]))
 		}
 		for i := range ps {
 			f, _ := FormatOf("gw", "m", ps[i].Producer)
-			list = AppendReplay(list, &ps[i], f)
+			ds = AppendDetails(ds, &ps[i], f)
 		}
-		if list == nil {
+		if len(ds) == 0 {
 			return
 		}
+		list := EncodeDetails(ds)
 		if !list.IsValid() {
 			t.Fatalf("replay is not JSON: %s", list)
 		}
@@ -214,14 +274,29 @@ func FuzzParse(f *testing.F) {
 		if err != nil {
 			t.Fatalf("replay does not parse: %v", err)
 		}
+		// Text, signatures and data survive in order; ids survive as a set
+		// (coalescing and the once-per-message rule move them).
 		var a, b strings.Builder
+		var ida, idb []string
 		for _, p := range ps {
 			a.WriteString(strings.TrimPrefix(p.Text, "\n\n") + string(p.Signature) + string(p.Encrypted))
+			if p.Text != "" || len(p.Signature)+len(p.Encrypted) > 0 {
+				ida = append(ida, p.ID) // Member drops empty pieces, ids and all
+			}
 		}
 		d2 := NewDecoder("gw", "m")
 		for i := range again {
 			p := d2.piece(&again[i])
 			b.WriteString(p.Text + string(p.Signature) + string(p.Encrypted))
+			idb = append(idb, p.ID)
+		}
+		set := func(ids []string) []string {
+			ids = slices.DeleteFunc(slices.Clone(ids), func(s string) bool { return s == "" })
+			slices.Sort(ids)
+			return slices.Compact(ids)
+		}
+		if !slices.Equal(set(ida), set(idb)) {
+			t.Fatalf("replay changed ids: %q vs %q", set(ida), set(idb))
 		}
 		if a.String() != b.String() {
 			t.Fatalf("replay lost content:\n%q\n%q", a.String(), b.String())

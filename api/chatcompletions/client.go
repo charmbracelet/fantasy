@@ -20,9 +20,10 @@ const DefaultPath = "/chat/completions"
 
 // Adapter customizes the client for one provider.
 type Adapter struct {
-	// Prepare edits the wire request and headers before encoding and returns the
-	// path to POST it to; "" means DefaultPath.
-	Prepare func(ctx context.Context, req *Request, header http.Header) (path string, err error)
+	// Prepare edits the wire request w and headers before encoding and
+	// returns the path to POST it to; "" means DefaultPath. src is the
+	// request w was converted from, for typed options and tool specs.
+	Prepare func(ctx context.Context, src *fantasy.Request, w *Request, header http.Header) (path string, err error)
 	// Events reads the response body; nil means SSE.
 	Events func(body io.Reader) sse.Source
 	// Hooks, when set, returns the hooks for one request. It sees the
@@ -34,8 +35,6 @@ type Adapter struct {
 type Hooks struct {
 	// Part sees each message part once it is converted.
 	Part PartFunc
-	// Request edits the converted wire request, before Adapter.Prepare.
-	Request func(w *Request) error
 	// Member receives the chunk members this package does not model.
 	Member MemberFunc
 	// Producer is the Producer of reasoning read from the plain reasoning
@@ -77,12 +76,6 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, err)
 			return
 		}
-		if h.Request != nil {
-			if err := h.Request(wire); err != nil {
-				yield(fantasy.Event{}, prepareError(err))
-				return
-			}
-		}
 		wire.Stream = true
 		wire.StreamOptions = &StreamOptions{IncludeUsage: true}
 		header := make(http.Header, len(req.Headers)+1)
@@ -92,7 +85,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		header.Set("Accept", "text/event-stream")
 		path := DefaultPath
 		if c.Adapter.Prepare != nil {
-			p, err := c.Adapter.Prepare(ctx, wire, header)
+			p, err := c.Adapter.Prepare(ctx, req, wire, header)
 			if err != nil {
 				yield(fantasy.Event{}, prepareError(err))
 				return

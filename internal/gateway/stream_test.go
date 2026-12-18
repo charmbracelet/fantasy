@@ -52,7 +52,7 @@ func FuzzStream(f *testing.F) {
 		c := &chatcompletions.Client{
 			Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rt}},
 			Adapter: chatcompletions.Adapter{Hooks: func(req *fantasy.Request) chatcompletions.Hooks {
-				return Hooks("gw", req, nil)
+				return Hooks("gw", req)
 			}},
 		}
 		m := providertest.Check(t, "gw", c)

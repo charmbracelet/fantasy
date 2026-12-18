@@ -71,7 +71,7 @@ func BenchmarkStream(b *testing.B) {
 		b.Run(fmt.Sprintf("hook=%v", hooked), func(b *testing.B) {
 			c := &chatcompletions.Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: benchRT(body.String())}}}
 			if hooked {
-				c.Adapter.Hooks = func(req *fantasy.Request) chatcompletions.Hooks { return Hooks("openrouter", req, nil) }
+				c.Adapter.Hooks = func(req *fantasy.Request) chatcompletions.Hooks { return Hooks("openrouter", req) }
 			}
 			req := &fantasy.Request{Model: "anthropic/claude-haiku-4.5", Messages: []fantasy.Message{fantasy.User("hi")}}
 			b.ReportAllocs()

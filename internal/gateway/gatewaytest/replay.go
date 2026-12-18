@@ -319,7 +319,7 @@ func diffDetails(path string, got, want any) []string {
 			out.shape = append(out.shape, strings.TrimPrefix(typ, "reasoning.")+"/"+format)
 			out.text += str(x, "text") + str(x, "summary")
 			if s := str(x, "signature"); s != "" {
-				out.crypto = append(out.crypto, "sig:"+s)
+				out.crypto = append(out.crypto, "sig:"+s+"|"+str(x, "text")) // and the text it signs
 			}
 			if typ == gateway.TypeEncrypted && str(x, "data")+str(x, "id") == "" {
 				continue // v1 sent empty Gemini elements

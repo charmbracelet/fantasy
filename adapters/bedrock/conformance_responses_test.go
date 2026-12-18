@@ -10,6 +10,7 @@ import (
 	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
+	"charm.land/fantasy/v2/transport"
 )
 
 // skipLunaThinking: TestResponsesReasoningReplay covers encrypted
@@ -26,13 +27,13 @@ func TestConformanceResponses(t *testing.T) {
 		Model: "global.openai.gpt-6-luna",
 		Key:   testenv.LiveKey(t, "FANTASY_BEDROCK_API_KEY"),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
-			c := bedrock.NewResponses("us-east-1", bedrock.APIKey(key))
-			c.HTTP = &http.Client{Transport: rt}
+			c := bedrock.NewResponses("us-east-1", transport.Bearer(key))
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel:  fantasytest.UnknownModel{Model: "global.openai.gpt-nope", Kind: fantasy.ErrInvalidRequest}, // 400 "The provided model identifier is invalid."
 		CheckRequests: wirecheck.Default,
-		Reasoning:     fantasytest.ReasoningSigned, // reasoning items carry their id in Signature
+		Reasoning:     fantasytest.ReasoningSigned, // reasoning items go back by ID and encrypted content
 		MinTokens:     1024,
 		Skip: map[string]string{
 			"thinking_tool":    skipLunaThinking,

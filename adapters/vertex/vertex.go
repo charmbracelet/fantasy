@@ -1,16 +1,19 @@
 // Package vertex runs models on Google Vertex AI over two wire APIs:
 //
-//   - NewGemini: generateContent, for Gemini ("gemini-2.5-flash").
-//   - NewAnthropic: Anthropic Messages over rawPredict, for Claude
+//   - NewGenerateContent: generateContent, for Gemini ("gemini-2.5-flash").
+//   - NewMessages: Anthropic Messages over rawPredict, for Claude
 //     ("claude-sonnet-4-5@20250929").
 //
-// Both take any transport.Authorizer. Vertex wants an OAuth 2.0 access
-// token; this package has no Google dependencies, so TokenAuth adapts any
-// token source, and the separate googleauth module wraps Application
-// Default Credentials:
+// NewGenerateContentExpress is generateContent in Vertex AI express mode,
+// authorized with an API key instead of a project's OAuth token.
+//
+// The others take any transport.Authorizer. Vertex wants an OAuth 2.0
+// access token; this package has no Google dependencies, so TokenAuth
+// adapts any token source, and the separate googleauth module wraps
+// Application Default Credentials:
 //
 //	auth, err := googleauth.Default(context.Background())
-//	model := vertex.NewGemini(cmp.Or(project, auth.ProjectID), "global", auth)
+//	model := vertex.NewGenerateContent(cmp.Or(project, auth.ProjectID), "global", auth)
 //
 // or, with any golang.org/x/oauth2 TokenSource:
 //
@@ -21,6 +24,9 @@
 //		}
 //		return t.AccessToken, nil
 //	})
+//
+// Errors report the wire API ("generatecontent", "messages") in
+// fantasy.Error.API, never "vertex".
 package vertex
 
 import (
@@ -37,15 +43,16 @@ import (
 )
 
 const (
-	// API names this package in errors it raises itself.
-	API = "vertex"
+	// Name names this adapter, as Description and logs may want it;
+	// errors report the wire API instead.
+	Name = "vertex"
 	// Scope is the OAuth scope Vertex AI tokens need.
 	Scope = "https://www.googleapis.com/auth/cloud-platform"
-	// GeminiVersion is the generateContent API version, as the genai SDK
+	// geminiVersion is the generateContent API version, as the genai SDK
 	// uses on Vertex; v1 lags it on fields like responseJsonSchema.
-	GeminiVersion = "v1beta1"
-	// AnthropicVersion goes in the body as anthropic_version.
-	AnthropicVersion = "vertex-2023-10-16"
+	geminiVersion = "v1beta1"
+	// anthropicVersion goes in the body as anthropic_version.
+	anthropicVersion = "vertex-2023-10-16"
 )
 
 // TokenFunc returns a current OAuth 2.0 access token. It is called once
@@ -76,55 +83,51 @@ func BaseURL(location string) string {
 	return "https://" + location + "-aiplatform.googleapis.com"
 }
 
-// NewGemini returns a generateContent client for project and location.
-func NewGemini(project, location string, auth transport.Authorizer) *generatecontent.Client {
+// NewGenerateContent returns a generateContent client for project and
+// location.
+func NewGenerateContent(project, location string, auth transport.Authorizer) *generatecontent.Client {
 	return &generatecontent.Client{
-		Client:  transport.Client{BaseURL: BaseURL(location), Auth: auth},
-		Adapter: GeminiAdapter(project, location),
+		Transport: transport.Client{BaseURL: BaseURL(location), Auth: auth},
+		Adapter:   GenerateContentAdapter(project, location),
 	}
 }
 
-// NewAnthropic returns a Messages client for project and location.
-func NewAnthropic(project, location string, auth transport.Authorizer) *messages.Client {
+// NewMessages returns a Messages client for project and location.
+func NewMessages(project, location string, auth transport.Authorizer) *messages.Client {
 	return &messages.Client{
-		Client:  transport.Client{BaseURL: BaseURL(location), Auth: auth},
-		Adapter: AnthropicAdapter(project, location),
+		Transport: transport.Client{BaseURL: BaseURL(location), Auth: auth},
+		Adapter:   MessagesAdapter(project, location),
 	}
 }
 
-// NewGeminiExpress returns a generateContent client for Vertex AI express
-// mode: an API key sent as x-goog-api-key (as genai does), the global host
-// and no project in the path. Express mode serves Google's models only;
-// projectless Anthropic paths are not routed.
-func NewGeminiExpress(apiKey string) *generatecontent.Client {
+// NewGenerateContentExpress returns a generateContent client for Vertex
+// AI express mode: an API key sent as x-goog-api-key (as genai does), the
+// global host and no project in the path. Express mode serves Google's
+// models only; projectless Anthropic paths are not routed.
+func NewGenerateContentExpress(apiKey string) *generatecontent.Client {
 	return &generatecontent.Client{
-		Client:  transport.Client{BaseURL: BaseURL("global"), Auth: transport.Header("x-goog-api-key", apiKey)},
-		Adapter: ExpressAdapter(),
+		Transport: transport.Client{BaseURL: BaseURL("global"), Auth: transport.Header("x-goog-api-key", apiKey)},
+		Adapter:   GenerateContentAdapter("", ""),
 	}
 }
 
-// GeminiAdapter returns the Vertex hooks for generateContent, for clients
-// built by hand (a private endpoint, a custom http.Client). Errors share
-// the Gemini API's google.rpc.Status body, so the default classifier
-// applies.
-func GeminiAdapter(project, location string) generatecontent.Adapter {
-	return geminiAdapter(project, location, false)
-}
-
-// ExpressAdapter is GeminiAdapter for express mode: model paths without a
-// project.
-func ExpressAdapter() generatecontent.Adapter { return geminiAdapter("", "", true) }
-
-func geminiAdapter(project, location string, express bool) generatecontent.Adapter {
-	return generatecontent.Adapter{Prepare: func(_ context.Context, _ *fantasy.Request, w *generatecontent.Request, _ http.Header) (string, error) {
-		name, err := resource(project, location, "google", w.Model, express)
+// GenerateContentAdapter returns the Vertex hooks for generateContent, for
+// clients built by hand (a private endpoint, a custom http.Client). An
+// empty project and location mean express mode: model paths without a
+// project. Errors share the Gemini API's google.rpc.Status body, so the
+// default classifier applies.
+func GenerateContentAdapter(project, location string) generatecontent.Adapter {
+	express := project == "" && location == ""
+	return generatecontent.Adapter{Prepare: func(_ context.Context, c *generatecontent.Call) error {
+		w := c.Request
+		name, err := resource(generatecontent.API, project, location, "google", w.Model, express)
 		if err != nil {
-			return "", err
+			return err
 		}
 		// Gemini 3 issues ids and takes them back (checked live); v1 found
 		// Vertex answering 400 to ids before that, so older models and
 		// unversioned endpoints get them stripped and pair by order and name.
-		if generatecontent.Generation(w.Model) < 3 {
+		if generation(w.Model) < 3 {
 			for i := range w.Contents {
 				for j := range w.Contents[i].Parts {
 					p := &w.Contents[i].Parts[j]
@@ -138,19 +141,40 @@ func geminiAdapter(project, location string, express bool) generatecontent.Adapt
 			}
 		}
 		w.CachedContent = cacheName(project, location, w.CachedContent)
-		return "/" + GeminiVersion + "/" + name + ":streamGenerateContent?alt=sse", nil
+		c.Path = "/" + geminiVersion + "/" + name + ":streamGenerateContent?alt=sse"
+		return nil
 	}}
 }
 
-// AnthropicAdapter returns the Vertex hooks for Messages. Like Anthropic's
+// generation is the major version in a gemini-N model id (resource
+// prefixes allowed), 0 if none. The unversioned -latest aliases point at
+// the Gemini 3 line.
+func generation(model string) int {
+	m := strings.ToLower(model[strings.LastIndexByte(model, '/')+1:])
+	rest, ok := strings.CutPrefix(m, "gemini-")
+	if !ok {
+		return 0
+	}
+	n := 0
+	for i := 0; i < len(rest) && rest[i] >= '0' && rest[i] <= '9'; i++ {
+		n = n*10 + int(rest[i]-'0')
+	}
+	if n == 0 && strings.HasSuffix(m, "-latest") {
+		return 3
+	}
+	return n
+}
+
+// MessagesAdapter returns the Vertex hooks for Messages. Like Anthropic's
 // Vertex SDK middleware, it moves the model into the path, removes any
 // model member and adds anthropic_version to the body; anthropic-beta stays
 // a header, which Vertex reads.
-func AnthropicAdapter(project, location string) messages.Adapter {
-	return messages.Adapter{Error: anthropicError, Prepare: func(_ context.Context, _ *fantasy.Request, w *messages.Request, _ http.Header) (string, error) {
-		name, err := resource(project, location, "anthropic", w.Model, false)
+func MessagesAdapter(project, location string) messages.Adapter {
+	return messages.Adapter{Error: anthropicError, Prepare: func(_ context.Context, c *messages.Call) error {
+		w := c.Request
+		name, err := resource(messages.API, project, location, "anthropic", w.Model, false)
 		if err != nil {
-			return "", err
+			return err
 		}
 		method := ":rawPredict"
 		if w.Stream {
@@ -165,9 +189,10 @@ func AnthropicAdapter(project, location string) messages.Adapter {
 		}
 		delete(w.Extra, "model")
 		if _, ok := w.Extra["anthropic_version"]; !ok {
-			w.Extra["anthropic_version"] = jsontext.Value(`"` + AnthropicVersion + `"`)
+			w.Extra["anthropic_version"] = jsontext.Value(`"` + anthropicVersion + `"`)
 		}
-		return "/v1/" + name + method, nil
+		c.Path = "/v1/" + name + method
+		return nil
 	}}
 }
 
@@ -176,16 +201,16 @@ func AnthropicAdapter(project, location string) messages.Adapter {
 // project, "models/x" and a bare id under publisher, and "pub/x" as
 // publishers/pub/models/x. Express mode leaves the project out and keeps
 // "models/x" as given.
-func resource(project, location, publisher, model string, express bool) (string, error) {
+func resource(api, project, location, publisher, model string, express bool) (string, error) {
 	switch {
 	case model == "":
-		return "", invalid("model", "a model is required")
+		return "", invalid(api, "model", "a model is required")
 	case strings.ContainsAny(model, "?&#%") || strings.Contains(model, ".."):
-		return "", invalid("model", "invalid model "+model)
+		return "", invalid(api, "model", "invalid model "+model)
 	case strings.HasPrefix(model, "projects/"):
 		return model, nil
 	case project == "" && !express:
-		return "", invalid("project", "a Google Cloud project is required")
+		return "", invalid(api, "project", "a Google Cloud project is required")
 	}
 	switch {
 	case strings.HasPrefix(model, "publishers/"):
@@ -233,6 +258,6 @@ func cacheName(project, location, name string) string {
 	return name
 }
 
-func invalid(param, msg string) error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
+func invalid(api, param, msg string) error {
+	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Param: param, Message: msg}
 }

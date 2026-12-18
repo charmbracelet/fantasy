@@ -24,9 +24,9 @@ func TestAllocBudget(t *testing.T) {
 		rt := &replayBody{body: spec.Body()}
 		var m fantasy.Model
 		if api == benchfixture.Converse {
-			m = &converse.Client{Client: transport.Client{BaseURL: "http://fake", HTTP: rt.client()}, Adapter: ConverseAdapter()}
+			m = &converse.Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: rt.client()}, Adapter: ConverseAdapter()}
 		} else {
-			m = &messages.Client{Client: transport.Client{BaseURL: "http://fake", HTTP: rt.client()}, Adapter: Adapter()}
+			m = &messages.Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: rt.client()}, Adapter: MessagesAdapter()}
 		}
 		req := &fantasy.Request{Model: "m", MaxTokens: 10, Messages: []fantasy.Message{fantasy.User("hi")}}
 		got := benchfixture.AllocsPerDelta(5, spec.Deltas(), func() {

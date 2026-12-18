@@ -4,22 +4,26 @@ import (
 	"cmp"
 	"os"
 	"strings"
-
-	"charm.land/fantasy/v2/transport"
 )
 
-// Version is the anthropic_version Bedrock requires in the request body.
-const Version = "bedrock-2023-05-31"
+// Name names this adapter, as Description and logs may want it; errors
+// report the wire API instead.
+const Name = "bedrock"
+
+// anthropicVersion is the anthropic_version Bedrock requires in the
+// Messages request body.
+const anthropicVersion = "bedrock-2023-05-31"
 
 // EnvAPIKey holds a Bedrock API key; the AWS SDKs prefer it over SigV4.
+// Authorize with it as transport.Bearer(os.Getenv(EnvAPIKey)).
 const EnvAPIKey = "AWS_BEARER_TOKEN_BEDROCK"
 
 // DefaultRegion is used when neither the caller nor the environment names one.
 const DefaultRegion = "us-east-1"
 
-// ModelPath is the InvokeModel path for modelID. The id is escaped as one
+// modelPath is the InvokeModel path for modelID. The id is escaped as one
 // path segment, so ARNs keep their ':' and '/' inside it.
-func ModelPath(modelID string, stream bool) string {
+func modelPath(modelID string, stream bool) string {
 	method := "/invoke"
 	if stream {
 		method = "/invoke-with-response-stream"
@@ -69,9 +73,6 @@ func BaseURL(region string) string {
 
 // Region reads AWS_REGION, then AWS_DEFAULT_REGION; empty if neither is set.
 func Region() string { return cmp.Or(os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION")) }
-
-// APIKey authorizes with a Bedrock API key.
-func APIKey(key string) transport.Authorizer { return transport.Bearer(key) }
 
 // ProfileID prefixes a bare model id with the cross-region inference
 // profile for region, as newer Claude models require. Ids that already

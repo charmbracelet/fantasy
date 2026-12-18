@@ -2,9 +2,8 @@ package bedrock
 
 import (
 	"cmp"
-	"io"
+	"net/http"
 
-	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/converse"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
@@ -17,26 +16,21 @@ import (
 // names them, e.g. "us.amazon.nova-micro-v1:0".
 func NewConverse(region string, auth transport.Authorizer) *converse.Client {
 	return &converse.Client{
-		Client:  transport.Client{BaseURL: BaseURL(cmp.Or(region, Region())), Auth: auth},
-		Adapter: ConverseAdapter(),
+		Transport: transport.Client{BaseURL: BaseURL(cmp.Or(region, Region())), Auth: auth},
+		Adapter:   ConverseAdapter(),
 	}
 }
 
 // ConverseAdapter returns the Bedrock hooks for a converse.Client built by
-// hand: eventstream framing and AWS error classification. Errors report
-// API "converse", as the client's own do.
+// hand: eventstream framing and AWS error classification.
 func ConverseAdapter() converse.Adapter {
 	return converse.Adapter{Events: converseEvents, Error: converseStatus}
 }
 
-func converseEvents(body io.Reader) sse.Source {
-	d := NewEventDecoder(body)
-	d.api = converse.API
+func converseEvents(resp *http.Response) sse.Source {
+	d := newDecoder(resp.Body, converse.API)
+	d.raw = true
 	return d
 }
 
-func converseStatus(se *transport.StatusError) *fantasy.Error {
-	fe := ClassifyStatus(se)
-	fe.API = converse.API
-	return fe
-}
+func converseStatus(se *transport.StatusError) error { return classifyStatus(se, converse.API) }

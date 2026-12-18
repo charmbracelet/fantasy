@@ -113,3 +113,26 @@ func TestSourceFrozen(t *testing.T) {
 		t.Errorf("Source methods %v, want %v: add an optional interface instead", got, want)
 	}
 }
+
+func TestReaderCommentsMidEvent(t *testing.T) {
+	in := ": ping\n\ndata: a\n: mid-event, not a keepalive\ndata: b\n\n:\n\n"
+	for _, comments := range []bool{false, true} {
+		r := NewReader(strings.NewReader(in))
+		r.Comments = comments
+		var got []string
+		for r.Next() {
+			if r.Comment() {
+				got = append(got, "keepalive")
+				continue
+			}
+			got = append(got, string(r.Data()))
+		}
+		want := "a\nb"
+		if comments {
+			want = "keepalive,a\nb,keepalive"
+		}
+		if r.Err() != nil || strings.Join(got, ",") != want {
+			t.Errorf("comments %v: %q %v", comments, got, r.Err())
+		}
+	}
+}

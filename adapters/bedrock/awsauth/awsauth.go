@@ -20,8 +20,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 )
 
-// Options select the region and an optional Bedrock API key.
-type Options struct {
+// Config selects the region and an optional Bedrock API key.
+type Config struct {
 	// Region overrides AWS_REGION and the shared config's region.
 	Region string
 	// APIKey is a Bedrock API key; AWS_BEARER_TOKEN_BEDROCK takes precedence.
@@ -30,7 +30,7 @@ type Options struct {
 
 // Auth authorizes with a Bedrock API key as a bearer token, or with SigV4.
 type Auth struct {
-	// Region is the signing region; use bedrock.BaseURL(Region) as the endpoint.
+	// Region is the signing region; pass it to the bedrock constructors.
 	Region string
 
 	bearer  string
@@ -42,10 +42,11 @@ type Auth struct {
 
 var _ transport.Authorizer = (*Auth)(nil)
 
-// Load resolves credentials in v1's order: AWS_BEARER_TOKEN_BEDROCK, then
-// o.APIKey, then SigV4 with the default AWS chain (env, shared files,
-// profiles, SSO, assume-role, credential_process, IMDS).
-func Load(ctx context.Context, o Options, optFns ...func(*config.LoadOptions) error) (*Auth, error) {
+// Default resolves credentials in v1's order: AWS_BEARER_TOKEN_BEDROCK,
+// then o.APIKey, then SigV4 with the default AWS chain (env, shared files,
+// profiles, SSO, assume-role, credential_process, IMDS). optFns tune how
+// the AWS config is loaded, as for config.LoadDefaultConfig.
+func Default(ctx context.Context, o Config, optFns ...func(*config.LoadOptions) error) (*Auth, error) {
 	if key := cmp.Or(os.Getenv(bedrock.EnvAPIKey), o.APIKey); key != "" {
 		return &Auth{Region: cmp.Or(o.Region, bedrock.Region(), bedrock.DefaultRegion), bearer: key}, nil
 	}
@@ -53,14 +54,14 @@ func Load(ctx context.Context, o Options, optFns ...func(*config.LoadOptions) er
 	if err != nil {
 		return nil, err
 	}
-	return FromConfig(cfg, o)
+	return New(cfg, o)
 }
 
-// FromConfig builds an Auth from an existing aws.Config, with the same
-// precedence as Load. cfg.BearerAuthTokenProvider is ignored: for SSO
+// New builds an Auth from an existing aws.Config, with the same
+// precedence as Default. cfg.BearerAuthTokenProvider is ignored: for SSO
 // profiles it holds the SSO token, which Bedrock rejects ("Invalid API
 // Key format"), so SigV4 must win.
-func FromConfig(cfg aws.Config, o Options) (*Auth, error) {
+func New(cfg aws.Config, o Config) (*Auth, error) {
 	region := cmp.Or(o.Region, cfg.Region, bedrock.DefaultRegion)
 	if key := cmp.Or(os.Getenv(bedrock.EnvAPIKey), o.APIKey); key != "" {
 		return &Auth{Region: region, bearer: key}, nil

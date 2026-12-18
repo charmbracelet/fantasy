@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy/v2/adapters/bedrock"
 	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
+	"charm.land/fantasy/v2/transport"
 )
 
 // TestConverseCache checks cachePoint placement and cache usage on Claude
@@ -28,8 +29,8 @@ func TestConverseCache(t *testing.T) {
 		rt = fantasytest.Replay(t, path)
 	}
 	var sent [][]byte
-	c := bedrock.NewConverse("us-east-1", bedrock.APIKey(key))
-	c.HTTP = &http.Client{Transport: spyBodies{rt, &sent}}
+	c := bedrock.NewConverse("us-east-1", transport.Bearer(key))
+	c.Transport.HTTP = &http.Client{Transport: spyBodies{rt, &sent}}
 	var b strings.Builder
 	for i := range 700 {
 		b.WriteString("Rule ")

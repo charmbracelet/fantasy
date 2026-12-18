@@ -128,7 +128,7 @@ func TestV1Cassettes(t *testing.T) {
 			for i := range is {
 				want := readOracle(t, &is[i])
 				c := New("k")
-				c.HTTP = &http.Client{Transport: cassette.NewReplayer(is[i : i+1])}
+				c.Transport.HTTP = &http.Client{Transport: cassette.NewReplayer(is[i : i+1])}
 				req := fantasy.Request{Model: model, Messages: []fantasy.Message{fantasy.User("hi")}}
 				r, err := fantasy.Generate(t.Context(), checked(t, c), &req)
 				if err != nil {

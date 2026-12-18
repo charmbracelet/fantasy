@@ -30,7 +30,7 @@ func New(endpoint, apiKey string) *chatcompletions.Client {
 // for Chat Completions: Azure serves that API under the same base URL, as
 // OpenAI does, so the client needs no adapter.
 func NewResponses(endpoint, apiKey string) *responses.Client {
-	return &responses.Client{Client: transport.Client{BaseURL: BaseURL(endpoint), Auth: auth(apiKey)}}
+	return &responses.Client{Transport: transport.Client{BaseURL: BaseURL(endpoint), Auth: auth(apiKey)}}
 }
 
 func auth(apiKey string) transport.Authorizer { return transport.Header("Api-Key", apiKey) }

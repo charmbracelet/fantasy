@@ -1,17 +1,21 @@
-// Package bedrock runs models on Amazon Bedrock over two wire APIs:
+// Package bedrock runs models on Amazon Bedrock over four wire APIs:
 //
-//   - New: Anthropic Messages over InvokeModel, for Claude models
+//   - NewMessages: Anthropic Messages over InvokeModel, for Claude models
 //     ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", inference profile
 //     ARNs).
-//   - NewChat: Chat Completions on the OpenAI-compatible endpoint, for
-//     openai.gpt-oss-20b-1:0, openai.gpt-oss-120b-1:0 and qwen.qwen3-32b-v1:0.
+//   - NewConverse: the Converse API, which serves every Bedrock chat model
+//     (Claude, Nova, Llama, Mistral, DeepSeek, ...) with one request shape.
+//   - NewChatCompletions: Chat Completions on the OpenAI-compatible
+//     endpoint, for openai.gpt-oss-20b-1:0, openai.gpt-oss-120b-1:0 and
+//     qwen.qwen3-32b-v1:0.
+//   - NewResponses: the Responses API on the same endpoint, for OpenAI's
+//     GPT models through inference profiles.
 //
-// Other Bedrock models (Llama, Nova, DeepSeek, Mistral) answer only the
-// Converse API, which this package does not speak: the chat endpoint
-// rejects them with ErrNotFound or ErrInvalidRequest.
-//
-// Use APIKey for Bedrock API keys; SigV4 with the AWS credential chain
-// lives in the separate awsauth module and works with both clients.
+// Every constructor takes a transport.Authorizer. A Bedrock API key (the
+// AWS_BEARER_TOKEN_BEDROCK variable) is transport.Bearer(key); SigV4 with
+// the AWS credential chain lives in the separate awsauth module, which
+// also picks up the key. Errors report the wire API ("messages",
+// "converse", ...) in fantasy.Error.API, never "bedrock".
 package bedrock
 
 import (
@@ -32,33 +36,39 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// New returns a Messages client for Bedrock in region (empty means
-// AWS_REGION, AWS_DEFAULT_REGION, then us-east-1). Model ids go in
+// NewMessages returns a Messages client for Bedrock in region (empty
+// means AWS_REGION, AWS_DEFAULT_REGION, then us-east-1). Model ids go in
 // fantasy.Request.Model as Bedrock names them, e.g.
 // "us.anthropic.claude-sonnet-4-5-20250929-v1:0" or an ARN.
-func New(region string, auth transport.Authorizer) *messages.Client {
+func NewMessages(region string, auth transport.Authorizer) *messages.Client {
 	return &messages.Client{
-		Client:  transport.Client{BaseURL: BaseURL(cmp.Or(region, Region())), Auth: auth},
-		Adapter: Adapter(),
+		Transport: transport.Client{BaseURL: BaseURL(cmp.Or(region, Region())), Auth: auth},
+		Adapter:   MessagesAdapter(),
 	}
 }
 
-// Adapter returns the Bedrock hooks, for clients built by hand (another
-// base URL, a custom http.Client).
-func Adapter() messages.Adapter {
-	return messages.Adapter{Prepare: Prepare, Events: events, Error: ClassifyStatus}
+// MessagesAdapter returns the Bedrock hooks for a messages.Client built by
+// hand (another base URL, a custom http.Client): InvokeModel paths and
+// body, eventstream framing and AWS error classification.
+func MessagesAdapter() messages.Adapter {
+	return messages.Adapter{Prepare: prepare, Events: messagesEvents, Error: messagesStatus}
 }
 
-func events(body io.Reader) sse.Source { return NewDecoder(body) }
+func messagesEvents(resp *http.Response) sse.Source {
+	return newDecoder(resp.Body, messages.API)
+}
 
-// Prepare rewrites a Messages request the way Anthropic's Bedrock SDK
+func messagesStatus(se *transport.StatusError) error { return classifyStatus(se, messages.API) }
+
+// prepare rewrites a Messages request the way Anthropic's Bedrock SDK
 // middleware does: the model and stream flag move into the path,
 // anthropic_version and anthropic_beta into the body.
-func Prepare(_ context.Context, _ *fantasy.Request, w *messages.Request, h http.Header) (string, error) {
+func prepare(_ context.Context, c *messages.Call) error {
+	w, h := c.Request, c.Header
 	if w.Model == "" {
-		return "", &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: "model", Message: "a Bedrock model id is required"}
+		return invalid(messages.API, "model", "a Bedrock model id is required")
 	}
-	path := ModelPath(w.Model, w.Stream)
+	c.Path = modelPath(w.Model, w.Stream)
 	w.Model, w.Stream = "", false
 	// Bedrock rejects this member (v1 never sent it there).
 	if w.ToolChoice != nil {
@@ -69,13 +79,13 @@ func Prepare(_ context.Context, _ *fantasy.Request, w *messages.Request, h http.
 		w.Extra = make(map[string]jsontext.Value, 2)
 	}
 	if _, ok := w.Extra["anthropic_version"]; !ok {
-		w.Extra["anthropic_version"] = jsontext.Value(`"` + Version + `"`)
+		w.Extra["anthropic_version"] = jsontext.Value(`"` + anthropicVersion + `"`)
 	}
 	if err := moveBetas(w, h); err != nil {
-		return "", err
+		return err
 	}
 	h.Del("Anthropic-Version")
-	return path, nil
+	return nil
 }
 
 // moveBetas puts anthropic-beta header values into the body, after any
@@ -90,7 +100,9 @@ func moveBetas(w *messages.Request, h http.Header) error {
 	if v, ok := w.Extra["anthropic_beta"]; ok {
 		var err error
 		if betas, err = stringArray(v); err != nil {
-			return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: "anthropic_beta", Message: "anthropic_beta must be an array of strings", Cause: err}
+			fe := invalid(messages.API, "anthropic_beta", "anthropic_beta must be an array of strings")
+			fe.Cause = err
+			return fe
 		}
 	}
 	for _, v := range vals {
@@ -151,4 +163,8 @@ func stringArray(v jsontext.Value) ([]string, error) {
 		return nil, errors.New("trailing data after the array")
 	}
 	return out, nil
+}
+
+func invalid(api, param, msg string) *fantasy.Error {
+	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Param: param, Message: msg}
 }

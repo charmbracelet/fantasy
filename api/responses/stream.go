@@ -95,10 +95,10 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 	case EventCompleted, EventIncomplete:
 		return s.start(yield, e.Response.ID, e.Response.Model) && s.finish(e, yield)
 	case EventFailed:
-		s.err = streamError(&e.Response.Error, s.data, s.resp)
+		s.err = streamError(&e.Response.Error, s.data)
 		return false
 	case EventError:
-		s.err = streamError(&e.Error, s.data, s.resp)
+		s.err = streamError(&e.Error, s.data)
 		return false
 	}
 	return true // content parts, *.done text events, tool progress, future types
@@ -276,9 +276,9 @@ func reasoningText(it *Item) string {
 	return b.String()
 }
 
-// FinishReason maps a terminal response. calls is the number of function
+// finishReason maps a terminal response. calls is the number of function
 // calls in it; refused reports a refusal.
-func FinishReason(r *Response, calls int, refused bool) fantasy.FinishReason {
+func finishReason(r *Response, calls int, refused bool) fantasy.FinishReason {
 	switch r.Status {
 	case "incomplete":
 		switch r.IncompleteDetails.Reason {
@@ -300,8 +300,8 @@ func FinishReason(r *Response, calls int, refused bool) fantasy.FinishReason {
 	return fantasy.FinishUnknown
 }
 
-// MapUsage converts wire usage; zero fields stay zero (not reported).
-func MapUsage(u *Usage) fantasy.Usage {
+// mapUsage converts wire usage; zero fields stay zero (not reported).
+func mapUsage(u *Usage) fantasy.Usage {
 	return fantasy.Usage{
 		InputTokens:      u.InputTokens,
 		CacheReadTokens:  u.InputTokensDetails.CachedTokens,
@@ -322,7 +322,7 @@ func (s *stream) finish(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 			return false
 		}
 	}
-	if u := MapUsage(&r.Usage); u != (fantasy.Usage{}) && !yield(fantasy.Event{Kind: fantasy.EventUsage, Usage: &u}, nil) {
+	if u := mapUsage(&r.Usage); u != (fantasy.Usage{}) && !yield(fantasy.Event{Kind: fantasy.EventUsage, Usage: &u}, nil) {
 		return false
 	}
 	s.done = true
@@ -330,7 +330,7 @@ func (s *stream) finish(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 	if raw == "" {
 		raw = r.Status
 	}
-	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: FinishReason(r, s.calls, s.refused), Info: s.finishInfo(raw)}, nil)
+	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: finishReason(r, s.calls, s.refused), Info: s.finishInfo(raw)}, nil)
 	return false
 }
 
@@ -340,7 +340,14 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 		dec eventDecoder
 		ev  StreamEvent
 	)
+	ka, _ := src.(sse.Commenter)
 	for src.Next() {
+		if ka != nil && ka.Comment() {
+			if !yield(fantasy.Event{Kind: fantasy.EventKeepalive}, nil) {
+				return
+			}
+			continue
+		}
 		data := src.Data()
 		if len(data) == 0 || string(data) == "[DONE]" { // Bedrock ends with [DONE]
 			continue
@@ -364,7 +371,21 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 			s.err = &fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "stream ended before response.completed"}
 		}
 	}
-	yield(fantasy.Event{}, s.err)
+	yield(fantasy.Event{}, s.fail(s.err))
+}
+
+// fail completes an error that ends the stream with the response's
+// headers and request id, as status errors carry them.
+func (s *stream) fail(err error) error {
+	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
+		if fe.Header == nil {
+			fe.Header = s.header
+		}
+		if fe.RequestID == "" {
+			fe.RequestID = transport.RequestID(s.header)
+		}
+	}
+	return err
 }
 
 // replay feeds a whole response through the stream machinery.
@@ -380,7 +401,7 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 	}
 	if !ok {
 		if s.err != nil {
-			yield(fantasy.Event{}, s.err)
+			yield(fantasy.Event{}, s.fail(s.err))
 		}
 		return
 	}
@@ -392,7 +413,7 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 		ev.Type = EventFailed
 	}
 	if !s.handle(&ev, yield) && s.err != nil {
-		yield(fantasy.Event{}, s.err)
+		yield(fantasy.Event{}, s.fail(s.err))
 	}
 }
 

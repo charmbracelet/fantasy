@@ -43,9 +43,9 @@ type stream struct {
 	err      error
 }
 
-// FinishReason maps a stopReason. The malformed_* reasons are FinishUnknown:
+// finishReason maps a stopReason. The malformed_* reasons are FinishUnknown:
 // the turn failed without a cleaner category.
-func FinishReason(stop string) fantasy.FinishReason {
+func finishReason(stop string) fantasy.FinishReason {
 	switch stop {
 	case StopEndTurn, StopSequence:
 		return fantasy.FinishStop
@@ -60,7 +60,8 @@ func FinishReason(stop string) fantasy.FinishReason {
 }
 
 // start emits EventStart once. Converse does not name the served model, so
-// Info.Model is the requested one and Info.ID the AWS request id.
+// Info.Model is the requested one and Info.ID the request id
+// (transport.RequestID: X-Amzn-Requestid on Bedrock).
 func (s *stream) start(yield func(fantasy.Event, error) bool) bool {
 	if s.started {
 		return true
@@ -69,7 +70,7 @@ func (s *stream) start(yield func(fantasy.Event, error) bool) bool {
 	s.producer = fantasy.ProducerOf(API, s.model)
 	info := &fantasy.ResponseInfo{Model: s.model, Header: s.header}
 	if s.header != nil {
-		info.ID = s.header.Get("X-Amzn-Requestid")
+		info.ID = transport.RequestID(s.header)
 	}
 	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: info}, nil)
 }
@@ -116,7 +117,7 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		return s.blockStop(&s.blocks[i], false, yield)
 	case EventMessageStop:
 		s.stop, s.stopped = e.StopReason, true
-		if s.held > 0 && !s.release(FinishReason(s.stop) == fantasy.FinishLength, yield) {
+		if s.held > 0 && !s.release(finishReason(s.stop) == fantasy.FinishLength, yield) {
 			return false
 		}
 		return s.closeAll(yield)
@@ -172,8 +173,8 @@ func (s *stream) delta(e *StreamEvent, yield func(fantasy.Event, error) bool) bo
 	}
 	d := &e.Delta
 	ev := fantasy.Event{}
-	switch d.Kind {
-	case DeltaText:
+	switch d.kind {
+	case deltaText:
 		if d.Text == "" {
 			return true
 		}
@@ -181,12 +182,12 @@ func (s *stream) delta(e *StreamEvent, yield func(fantasy.Event, error) bool) bo
 		if !s.open(b, fantasy.PartText, yield) {
 			return false
 		}
-	case DeltaToolUse:
+	case deltaToolUse:
 		if b.kind != fantasy.PartToolCall || d.ToolUse.Input == "" {
 			return true // input without a toolUse start has no call to attach to
 		}
 		ev.Kind, ev.Delta = fantasy.EventToolInputDelta, d.ToolUse.Input
-	case DeltaReasoning:
+	case deltaReasoning:
 		r := &d.ReasoningContent
 		if r.Text == "" && r.Signature == "" && len(r.RedactedContent) == 0 {
 			return true
@@ -282,7 +283,7 @@ func (s *stream) usage(u *Usage, yield func(fantasy.Event, error) bool) bool {
 // finish emits EventFinish. Converse sends metadata after messageStop, so
 // the stream finishes at its end rather than at messageStop.
 func (s *stream) finish(yield func(fantasy.Event, error) bool) {
-	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: FinishReason(s.stop), Info: s.finishInfo(s.stop)}, nil)
+	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: finishReason(s.stop), Info: s.finishInfo(s.stop)}, nil)
 }
 
 // run decodes src to the end, then finishes or reports what stopped it.
@@ -291,7 +292,14 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 		dec eventDecoder
 		ev  StreamEvent
 	)
+	ka, _ := src.(sse.Commenter)
 	for src.Next() {
+		if ka != nil && ka.Comment() {
+			if !yield(fantasy.Event{Kind: fantasy.EventKeepalive}, nil) {
+				return
+			}
+			continue
+		}
 		typ := eventType(src.Event())
 		if typ == "" {
 			continue
@@ -323,7 +331,21 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 			return
 		}
 	}
-	yield(fantasy.Event{}, s.err)
+	yield(fantasy.Event{}, s.fail(s.err))
+}
+
+// fail completes an error that ends the stream with the response's
+// headers and request id, as status errors carry them.
+func (s *stream) fail(err error) error {
+	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
+		if fe.Header == nil {
+			fe.Header = s.header
+		}
+		if fe.RequestID == "" {
+			fe.RequestID = transport.RequestID(s.header)
+		}
+	}
+	return err
 }
 
 // replay feeds a non-streaming response through the stream machinery so
@@ -334,7 +356,7 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 		ev.Type, ev.ContentBlockIndex = typ, i
 		ok := s.handle(&ev, yield)
 		if !ok && s.err != nil {
-			yield(fantasy.Event{}, s.err)
+			yield(fantasy.Event{}, s.fail(s.err))
 		}
 		ev = StreamEvent{}
 		return ok
@@ -351,15 +373,15 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 			if !emit(EventContentBlockStart, i) {
 				return
 			}
-			ev.Delta = BlockDelta{Kind: DeltaToolUse, ToolUse: ToolUseDelta{Input: string(cb.ToolUse.Input)}}
+			ev.Delta = BlockDelta{kind: deltaToolUse, ToolUse: ToolUseDelta{Input: string(cb.ToolUse.Input)}}
 		case cb.ReasoningContent != nil:
-			ev.Delta.Kind = DeltaReasoning
+			ev.Delta.kind = deltaReasoning
 			if t := cb.ReasoningContent.ReasoningText; t != nil {
 				ev.Delta.ReasoningContent = ReasoningDelta{Text: t.Text, Signature: t.Signature}
 			}
 			ev.Delta.ReasoningContent.RedactedContent = cb.ReasoningContent.RedactedContent
 		case cb.isText():
-			ev.Delta = BlockDelta{Kind: DeltaText, Text: cb.Text}
+			ev.Delta = BlockDelta{kind: deltaText, Text: cb.Text}
 		}
 		if !emit(EventContentBlockDelta, i) || !emit(EventContentBlockStop, i) {
 			return

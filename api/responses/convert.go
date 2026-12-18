@@ -32,10 +32,10 @@ type Options struct {
 	// Effort sets reasoning.effort, overriding Request.Reasoning's level,
 	// for levels fantasy has no name for; it turns reasoning on by itself.
 	Effort string
-	// ReplayReasoningText sends reasoning that has no encrypted content
-	// back as reasoning_text, for servers that accept it (gpt-oss on vLLM,
+	// ReplayReasoning sends reasoning that has no encrypted content back
+	// as reasoning_text, for servers that accept it (gpt-oss on vLLM,
 	// Ollama). OpenAI rejects reasoning items it cannot decrypt or find.
-	ReplayReasoningText bool
+	ReplayReasoning bool
 	// Verbosity sets text.verbosity: low, medium or high.
 	Verbosity string
 	// StrictTools sets strict on every function tool when non-nil.
@@ -45,11 +45,19 @@ type Options struct {
 	// ParallelToolCalls sets parallel_tool_calls when non-nil.
 	ParallelToolCalls *bool
 	// MaxToolCalls caps built-in tool calls in one response.
-	MaxToolCalls     int
-	User             string
+	MaxToolCalls int
+	// User identifies the end user (user); OpenAI now prefers
+	// SafetyIdentifier and PromptCacheKey for its two uses.
+	User string
+	// SafetyIdentifier is a stable id for the end user, for abuse
+	// detection (safety_identifier).
 	SafetyIdentifier string
-	PromptCacheKey   string
-	ServiceTier      string
+	// PromptCacheKey groups requests that share a prefix, improving cache
+	// hits (prompt_cache_key).
+	PromptCacheKey string
+	// ServiceTier picks the processing tier: auto, default, flex or
+	// priority (service_tier).
+	ServiceTier string
 	// Tools are sent verbatim after the request's function tools: built-in
 	// tools such as {Type: "web_search"}.
 	Tools []Tool
@@ -61,12 +69,24 @@ func invalid(param, msg string) *fantasy.Error {
 	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
 }
 
-// NewRequest converts r to a wire request; opts may be nil. Stream is
-// left false; Client sets it.
-func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
-	if opts == nil {
-		opts = &Options{}
+// options returns the request's own *Options, else defaults, else zero
+// Options.
+func options(r *fantasy.Request, defaults *Options) *Options {
+	if o, ok := fantasy.OptionFor[*Options](r); ok && o != nil {
+		return o
 	}
+	if defaults != nil {
+		return defaults
+	}
+	return &Options{}
+}
+
+// NewRequest converts r to a wire request, with r's own *Options or, when
+// it has none, opts (which may be nil). Stream is left false; Client sets
+// it. Messages of the zero Role and parts of the zero PartKind (names this
+// version could not decode) are skipped.
+func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
+	opts = options(r, opts)
 	if len(r.Stop) > 0 {
 		return nil, invalid("stop", "the Responses API has no stop sequences")
 	}
@@ -106,7 +126,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	if err := system(w, r.System, opts.SystemRole); err != nil {
 		return nil, err
 	}
-	c := converter{w: w, model: r.Model, store: store, text: opts.ReplayReasoningText}
+	c := converter{w: w, model: r.Model, store: store, text: opts.ReplayReasoning}
 	for i := range r.Messages {
 		if err := c.message(&r.Messages[i]); err != nil {
 			return nil, err
@@ -156,8 +176,8 @@ func reasoning(w *Request, rc *fantasy.ReasoningConfig, opts *Options, store boo
 	if w.Reasoning.Summary == "" && opts.ReasoningSummary == "" {
 		w.Reasoning.Summary = "auto"
 	}
-	if !store && !hasString(w.Include, IncludeEncryptedReasoning) {
-		w.Include = append(w.Include, IncludeEncryptedReasoning)
+	if !store && !hasString(w.Include, includeEncryptedReasoning) {
+		w.Include = append(w.Include, includeEncryptedReasoning)
 	}
 }
 
@@ -215,6 +235,9 @@ func system(w *Request, parts []fantasy.Part, role string) error {
 	var b strings.Builder
 	for i := range parts {
 		p := &parts[i]
+		if p.Kind == 0 {
+			continue
+		}
 		if p.Kind != fantasy.PartText {
 			return invalid("instructions", "system parts must be text, got "+p.Kind.String())
 		}
@@ -240,7 +263,7 @@ type converter struct {
 	w     *Request
 	model string
 	store bool
-	text  bool            // Options.ReplayReasoningText
+	text  bool            // Options.ReplayReasoning
 	seen  map[string]bool // reasoning item ids already replayed
 	// media holds tool-result files; a user message carrying them follows
 	// the run of function_call_output items.
@@ -257,6 +280,9 @@ func (c *converter) flushMedia() {
 }
 
 func (c *converter) message(m *fantasy.Message) error {
+	if m.Role == 0 {
+		return nil // unknown: never guess it was the user
+	}
 	if m.Role != fantasy.RoleTool {
 		c.flushMedia()
 	}
@@ -268,6 +294,9 @@ func (c *converter) message(m *fantasy.Message) error {
 	case fantasy.RoleTool:
 		for i := range m.Parts {
 			p := &m.Parts[i]
+			if p.Kind == 0 {
+				continue
+			}
 			if p.Kind != fantasy.PartToolResult || p.ToolResult == nil {
 				return invalid("input", "tool messages can only hold tool results, got "+p.Kind.String())
 			}
@@ -301,6 +330,7 @@ func (c *converter) user(m *fantasy.Message) error {
 					return err
 				}
 			}
+		case 0: // unknown kind
 		default:
 			return invalid("input", "user messages cannot hold "+p.Kind.String()+" parts")
 		}
@@ -339,6 +369,7 @@ func (c *converter) assistant(m *fantasy.Message) error {
 			}
 		case fantasy.PartFile:
 			return invalid("input", "assistant messages cannot contain files")
+		case 0: // unknown kind
 		default:
 			return invalid("input", "assistant messages cannot hold "+p.Kind.String()+" parts")
 		}
@@ -421,6 +452,7 @@ func (c *converter) toolResult(tr *fantasy.ToolResult) error {
 			}
 			c.media = append(c.media, fp)
 			files++
+		case 0: // unknown kind
 		default:
 			return invalid("input", "tool results cannot hold "+p.Kind.String()+" parts")
 		}

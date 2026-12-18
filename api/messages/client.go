@@ -24,31 +24,48 @@ const (
 	Version = "2023-06-01"
 )
 
+// Call is one request on its way out, for Adapter.Prepare.
+type Call struct {
+	// Src is the caller's request, for typed options; do not modify it.
+	Src *fantasy.Request
+	// Request is the wire request converted from Src.
+	Request *Request
+	// Header holds every header to be sent, the client's included, under
+	// canonical keys; deleting one keeps it off the wire.
+	Header http.Header
+	// Path is where the body is POSTed, relative to the base URL; it
+	// starts as DefaultPath.
+	Path string
+}
+
 // Adapter retargets the client at a host that speaks this API's payloads
-// with a different path, body or framing (Bedrock, Vertex).
+// with a different path, body, framing or errors (Bedrock, Vertex).
 type Adapter struct {
-	// Prepare edits the wire request w and the request headers before the
-	// body is encoded, and returns the path to POST to; an empty path means
-	// DefaultPath. src is the request w was converted from, for typed
-	// options.
-	Prepare func(ctx context.Context, src *fantasy.Request, w *Request, header http.Header) (path string, err error)
-	// Events reads a 2xx streaming body; nil means SSE. A 2xx body with
-	// Content-Type application/json is always one Response.
-	Events func(body io.Reader) sse.Source
-	// Error classifies a non-2xx response; nil, or a nil result, means
-	// Anthropic's error body.
-	Error func(*transport.StatusError) *fantasy.Error
+	// Prepare may edit the Call before the body is encoded. An error that
+	// is not a *fantasy.Error is reported as ErrInvalidRequest.
+	Prepare func(ctx context.Context, c *Call) error
+	// Events reads a 2xx streaming response; nil means SSE. A 2xx body
+	// with Content-Type application/json is always one Response.
+	Events func(resp *http.Response) sse.Source
+	// Error classifies a non-2xx response. Nil, or a nil result, means
+	// Anthropic's error body; a result that is not a *fantasy.Error
+	// becomes the Cause of that default classification.
+	Error func(se *transport.StatusError) error
 }
 
 // Client is a fantasy.Model for the Messages API.
 type Client struct {
-	transport.Client
-	Adapter Adapter
+	// Transport posts requests: base URL, auth, HTTP client and headers.
+	Transport transport.Client
+	Adapter   Adapter
+	// Options apply when a request carries no *Options of its own. A
+	// request's Options replace these wholesale; fields are not merged.
+	Options Options
 }
 
 // New returns a client for api.anthropic.com authorized with apiKey.
 func New(apiKey string) *Client {
-	return &Client{Client: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Header("x-api-key", apiKey)}}
+	return &Client{Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Header("x-api-key", apiKey)}}
 }
 
 var (
@@ -58,7 +75,7 @@ var (
 
 // Describe implements fantasy.Describer.
 func (c *Client) Describe() fantasy.Description {
-	return fantasy.Description{API: API, BaseURL: c.BaseURL}
+	return fantasy.Description{API: API, BaseURL: c.Transport.BaseURL}
 }
 
 // Stream sends req and streams the reply. Nothing happens until the
@@ -76,14 +93,16 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		case jsonw.IsJSON(resp.Header):
 			r, err := decodeReply(resp.Body)
 			if err != nil {
-				yield(fantasy.Event{}, err)
+				yield(fantasy.Event{}, s.fail(err))
 				return
 			}
 			s.replay(r, yield)
 		case c.Adapter.Events != nil:
-			s.run(c.Adapter.Events(resp.Body), yield)
+			s.run(c.Adapter.Events(resp), yield)
 		default:
-			s.run(sse.NewReader(resp.Body), yield)
+			src := sse.NewReader(resp.Body)
+			src.Comments = true
+			s.run(src, yield)
 		}
 	}
 }
@@ -91,50 +110,67 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 // send converts, encodes and posts req. The transport returns the pooled
 // body buffer once it has stopped reading it.
 func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response, error) {
-	w, err := NewRequest(req)
+	w, err := NewRequest(req, &c.Options)
 	if err != nil {
 		return nil, err
 	}
 	w.Stream = true
 	// Prepare sees the full header set, client-wide ones included, so an
 	// adapter can move or drop any of them.
-	h := make(http.Header, 2+len(c.Header)+len(req.Header))
+	tc := c.Transport
+	h := make(http.Header, 2+len(tc.Header)+len(req.Header))
 	h.Set("Anthropic-Version", Version)
-	for k, v := range c.Header {
-		h[http.CanonicalHeaderKey(k)] = v
-	}
-	if o, ok := fantasy.OptionFor[*Options](req); ok && len(o.Betas) > 0 {
+	transport.MergeHeader(h, tc.Header)
+	if o := options(req, &c.Options); len(o.Betas) > 0 {
 		h.Add("Anthropic-Beta", strings.Join(o.Betas, ","))
 	}
-	for k, v := range req.Header {
-		h[http.CanonicalHeaderKey(k)] = v
-	}
-	path := DefaultPath
+	transport.MergeHeader(h, req.Header)
+	call := Call{Src: req, Request: w, Header: h, Path: DefaultPath}
 	if c.Adapter.Prepare != nil {
-		p, err := c.Adapter.Prepare(ctx, req, w, h)
-		if err != nil {
-			return nil, err
-		}
-		if p != "" {
-			path = p
+		if err := c.Adapter.Prepare(ctx, &call); err != nil {
+			return nil, prepareError(err)
 		}
 	}
-	body, release, err := Encode(w)
+	body, release, err := encode(call.Request)
 	if err != nil {
 		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
 	}
-	tc := c.Client
 	tc.Header = nil // already in h; don't let the transport re-add what Prepare removed
-	resp, err := tc.Post(ctx, API, path, body, h, release)
+	resp, err := tc.Post(ctx, API, call.Path, body, call.Header, release)
 	if err != nil {
-		if se, ok := errors.AsType[*transport.StatusError](err); ok && c.Adapter.Error != nil {
-			if fe := c.Adapter.Error(se); fe != nil {
-				return nil, fe
-			}
-		}
-		return nil, statusError(err)
+		return nil, c.httpError(err)
 	}
 	return resp, nil
+}
+
+// httpError classifies a failed Post, through Adapter.Error when set.
+func (c *Client) httpError(err error) error {
+	se, ok := errors.AsType[*transport.StatusError](err)
+	if !ok {
+		return transport.NetError(API, err)
+	}
+	if c.Adapter.Error != nil {
+		switch e := c.Adapter.Error(se).(type) {
+		case nil:
+		case *fantasy.Error:
+			if e != nil { // a typed nil means the default too
+				return e
+			}
+		default:
+			fe := statusError(se)
+			fe.Cause = e
+			return fe
+		}
+	}
+	return statusError(se)
+}
+
+// prepareError reports a failed Adapter.Prepare.
+func prepareError(err error) error {
+	if _, ok := errors.AsType[*fantasy.Error](err); ok {
+		return err
+	}
+	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "prepare request", Cause: err}
 }
 
 // decodeReply reads a whole non-streamed reply. Anything after the one

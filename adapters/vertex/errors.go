@@ -13,10 +13,10 @@ import (
 // wrapped in an array, for errors it raises before Anthropic sees the
 // request (auth, quota, model access; recorded live). Anthropic's own
 // bodies return nil and go to the messages classifier.
-func anthropicError(se *transport.StatusError) *fantasy.Error {
+func anthropicError(se *transport.StatusError) error {
 	status, msg := googleStatus(se.Body)
 	if status == "" {
-		return nil
+		return nil // an untyped nil: a nil *fantasy.Error here would not read as nil
 	}
 	fe := se.Classify(messages.API, status, msg)
 	switch status {

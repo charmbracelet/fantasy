@@ -58,7 +58,7 @@ func TestSuite(t *testing.T) {
 
 func bedrockRequest(t *testing.T) (*http.Request, []byte) {
 	body := []byte(`{"max_tokens":4000,"messages":[{"content":[{"text":"hi","type":"text"}],"role":"user"}],"anthropic_version":"bedrock-2023-05-31"}`)
-	req, err := http.NewRequest("POST", bedrock.BaseURL("us-west-2")+bedrock.ModelPath("us.anthropic.claude-haiku-4-5-20251001-v1:0", true), strings.NewReader(string(body)))
+	req, err := http.NewRequest("POST", bedrock.BaseURL("us-west-2")+streamPath("us.anthropic.claude-haiku-4-5-20251001-v1:0", true), strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,14 +140,14 @@ func TestLoadEnvCredentials(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
 	t.Setenv("AWS_REGION", "eu-west-1")
-	a, err := Load(context.Background(), Options{})
+	a, err := Default(context.Background(), Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a.Region != "eu-west-1" || a.bearer != "" || a.creds == nil {
 		t.Fatalf("%+v", a)
 	}
-	a, err = Load(context.Background(), Options{Region: "ap-southeast-2"})
+	a, err = Default(context.Background(), Config{Region: "ap-southeast-2"})
 	if err != nil || a.Region != "ap-southeast-2" {
 		t.Fatal(a, err)
 	}
@@ -165,7 +165,7 @@ func TestLoadSharedProfile(t *testing.T) {
 	creds := os.Getenv("AWS_SHARED_CREDENTIALS_FILE")
 	os.WriteFile(creds, []byte("[work]\naws_access_key_id = PROFILEKEY\naws_secret_access_key = s\n"), 0o600)
 	t.Setenv("AWS_PROFILE", "work")
-	a, err := Load(context.Background(), Options{})
+	a, err := Default(context.Background(), Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestBearerEnvWins(t *testing.T) {
 	t.Setenv(bedrock.EnvAPIKey, "bedrock-key")
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
-	a, err := Load(context.Background(), Options{})
+	a, err := Default(context.Background(), Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestSSOBearerIgnored(t *testing.T) {
 		Credentials:             credentials.NewStaticCredentialsProvider("SSOKEY", "s", "tok"),
 		BearerAuthTokenProvider: bearer.StaticTokenProvider{Token: bearer.Token{Value: "sso-access-token"}},
 	}
-	a, err := FromConfig(cfg, Options{})
+	a, err := New(cfg, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestSSOBearerIgnored(t *testing.T) {
 
 func TestNoCredentials(t *testing.T) {
 	isolate(t)
-	if _, err := FromConfig(aws.Config{}, Options{}); err == nil {
+	if _, err := New(aws.Config{}, Config{}); err == nil {
 		t.Fatal("want error")
 	}
 }
@@ -287,7 +287,7 @@ func TestCanonicalPath(t *testing.T) {
 				canon = fmt.Sprint(v[0])
 			})
 		})
-		req, _ := http.NewRequest("POST", bedrock.BaseURL("")+bedrock.ModelPath(id, true), nil)
+		req, _ := http.NewRequest("POST", bedrock.BaseURL("")+streamPath(id, true), nil)
 		req.Header.Set("Traceparent", "00-x-y-01")
 		if err := a.Authorize(context.Background(), req, nil); err != nil {
 			t.Fatal(err)
@@ -308,7 +308,7 @@ func TestLoadPrecedence(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
 	check := func(apiKey, want string) {
 		t.Helper()
-		a, err := Load(context.Background(), Options{APIKey: apiKey})
+		a, err := Default(context.Background(), Config{APIKey: apiKey})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -324,4 +324,19 @@ func TestLoadPrecedence(t *testing.T) {
 	check("opt-key", "Bearer opt-key")
 	t.Setenv(bedrock.EnvAPIKey, "env-key")
 	check("opt-key", "Bearer env-key")
+}
+
+// streamPath is the InvokeModel streaming path for id, escaped as the AWS
+// SDKs escape a path label: every byte but RFC 3986 unreserved ones.
+func streamPath(id string, _ bool) string {
+	var b strings.Builder
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("-._~", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return "/model/" + b.String() + "/invoke-with-response-stream"
 }

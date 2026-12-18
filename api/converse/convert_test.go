@@ -13,9 +13,9 @@ import (
 	"charm.land/fantasy/v2"
 )
 
-func encode(t *testing.T, w *Request) string {
+func mustEncode(t *testing.T, w *Request) string {
 	t.Helper()
-	b, release, err := Encode(w)
+	b, release, err := encode(w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,11 +25,11 @@ func encode(t *testing.T, w *Request) string {
 
 func convert(t *testing.T, r *fantasy.Request) string {
 	t.Helper()
-	w, err := NewRequest(r)
+	w, err := NewRequest(r, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return encode(t, w)
+	return mustEncode(t, w)
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -229,7 +229,7 @@ func TestConvertErrors(t *testing.T) {
 		"budget over max":   {Model: "anthropic.claude", MaxTokens: 1000, Reasoning: &fantasy.ReasoningConfig{Budget: 2000}},
 		"tool result kinds": {Messages: []fantasy.Message{{Role: fantasy.RoleTool, Parts: []fantasy.Part{fantasy.ToolResultPart(fantasy.ToolResult{Parts: []fantasy.Part{{Kind: fantasy.PartReasoning}}})}}}},
 	} {
-		if _, err := NewRequest(&req); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+		if _, err := NewRequest(&req, nil); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -302,7 +302,7 @@ func fullRequest() *Request {
 // the request.
 func TestEncodeRoundTrip(t *testing.T) {
 	r := fullRequest()
-	body := encode(t, r)
+	body := mustEncode(t, r)
 	viaMarshal, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +314,7 @@ func TestEncodeRoundTrip(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &back); err != nil {
 		t.Fatal(err)
 	}
-	again := encode(t, &back)
+	again := mustEncode(t, &back)
 	if again != body {
 		t.Fatalf("round trip differs:\n%s\n%s", again, body)
 	}
@@ -332,7 +332,7 @@ func TestEncodeErrors(t *testing.T) {
 		"bad raw":  {Messages: []Message{{Role: "user", Content: []ContentBlock{{ToolUse: &ToolUseBlock{Input: []byte(`{`)}}}}}},
 		"bad more": {AdditionalModelRequestFields: map[string]jsontext.Value{"a": []byte(`[}`)}},
 	} {
-		if _, _, err := Encode(r); err == nil {
+		if _, _, err := encode(r); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
@@ -341,10 +341,10 @@ func TestEncodeErrors(t *testing.T) {
 func nan() float64 { var z float64; return z / z }
 
 func TestEncodeEmpty(t *testing.T) {
-	if got := encode(t, &Request{}); got != `{"messages":[]}` {
+	if got := mustEncode(t, &Request{}); got != `{"messages":[]}` {
 		t.Fatal(got)
 	}
-	if got := encode(t, &Request{Messages: []Message{{Role: "user", Content: []ContentBlock{{}}}}}); !bytes.Contains([]byte(got), []byte(`{"text":""}`)) {
+	if got := mustEncode(t, &Request{Messages: []Message{{Role: "user", Content: []ContentBlock{{}}}}}); !bytes.Contains([]byte(got), []byte(`{"text":""}`)) {
 		t.Fatal(got)
 	}
 }

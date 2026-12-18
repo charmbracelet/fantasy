@@ -54,10 +54,6 @@ func capsOf(f family) caps {
 	return caps{}
 }
 
-// Generation is the major version in a gemini-N model id (resource
-// prefixes allowed), 0 if none; adapters gate wire quirks on it.
-func Generation(model string) int { return generation(model) }
-
 // generation is the major version in a gemini-N model id, 0 if none.
 func generation(model string) int {
 	m := baseModel(model)

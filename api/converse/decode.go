@@ -73,10 +73,10 @@ func (x *BlockDelta) decode(d *jsontext.Decoder, s *[]byte) error {
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "text":
-			x.Kind = DeltaText
+			x.kind = deltaText
 			x.Text, err = jsonr.String(d, s, API)
 		case "toolUse":
-			x.Kind = DeltaToolUse
+			x.kind = deltaToolUse
 			err = jsonr.Object(d, s, API, func(name []byte) (err error) {
 				if string(name) != "input" {
 					return d.SkipValue()
@@ -85,7 +85,7 @@ func (x *BlockDelta) decode(d *jsontext.Decoder, s *[]byte) error {
 				return err
 			})
 		case "reasoningContent":
-			x.Kind = DeltaReasoning
+			x.kind = deltaReasoning
 			r := &x.ReasoningContent
 			err = jsonr.Object(d, s, API, func(name []byte) (err error) {
 				switch string(name) {

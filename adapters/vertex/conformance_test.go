@@ -46,8 +46,8 @@ func TestConformanceGemini(t *testing.T) {
 		Model: "gemini-3.1-flash-lite",
 		Key:   testenv.LiveKey(t, tokenEnv),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
-			c := vertex.NewGemini(project(), "global", static(key))
-			c.HTTP = &http.Client{Transport: rt}
+			c := vertex.NewGenerateContent(project(), "global", static(key))
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel:  fantasytest.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},
@@ -74,8 +74,8 @@ func TestConformanceExpress(t *testing.T) {
 		Model: "gemini-3.1-flash-lite",
 		Key:   testenv.LiveKey(t, "FANTASY_VERTEX_API_KEY"),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
-			c := vertex.NewGeminiExpress(key)
-			c.HTTP = &http.Client{Transport: rt}
+			c := vertex.NewGenerateContentExpress(key)
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel:  fantasytest.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},
@@ -99,8 +99,8 @@ func TestConformanceAnthropic(t *testing.T) {
 		Model: "claude-haiku-4-5@20251001",
 		Key:   testenv.LiveKey(t, tokenEnv),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
-			c := vertex.NewAnthropic(project(), "global", static(key))
-			c.HTTP = &http.Client{Transport: rt}
+			c := vertex.NewMessages(project(), "global", static(key))
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel:  fantasytest.UnknownModel{Model: "claude-does-not-exist-1", Kind: fantasy.ErrNotFound},

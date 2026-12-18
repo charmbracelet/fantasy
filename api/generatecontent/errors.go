@@ -2,9 +2,8 @@ package generatecontent
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
-	"errors"
-	"net/http"
 	"strings"
 	"time"
 
@@ -13,12 +12,8 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// statusError turns a non-2xx response into a *fantasy.Error.
-func statusError(err error) error {
-	se, ok := errors.AsType[*transport.StatusError](err)
-	if !ok {
-		return transport.NetError(API, err)
-	}
+// statusError classifies a non-2xx response with a google.rpc.Status body.
+func statusError(se *transport.StatusError) *fantasy.Error {
 	st := parseError(se.Body)
 	fe := se.Classify(API, st.Status, st.Message)
 	refine(fe, &st)
@@ -28,14 +23,14 @@ func statusError(err error) error {
 // statusFromBody is an error object received inside a 2xx stream. Its
 // code may be a gRPC code (3, 16), not an HTTP status, so Status stays 0 and the
 // canonical name goes in Code.
-func statusFromBody(st *Status, h http.Header) *fantasy.Error {
-	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Code: st.Status, Message: st.Message, Header: h}
-	if fe.Message == "" {
-		fe.Message = "stream error"
-	}
+func statusFromBody(st *Status) *fantasy.Error {
+	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Code: st.Status, Message: cmp.Or(st.Message, streamErrorMessage)}
 	refine(fe, st)
 	return fe
 }
+
+// streamErrorMessage is the message of an in-stream error that has none.
+const streamErrorMessage = "error in stream"
 
 // refine sets the kind from the canonical status, error details and
 // message, and RetryAfter from a RetryInfo detail.

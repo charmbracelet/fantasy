@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/agent"
 	"charm.land/fantasy/v2/internal/cassette"
+	"charm.land/fantasy/v2/transport"
 )
 
 const chatCassettes = "../../testdata/cassettes/v2/bedrock-chat/"
@@ -49,7 +50,7 @@ func TestChatText(t *testing.T) {
 			t.Run(model+"/"+auth, func(t *testing.T) {
 				is := loadChat(t, "TestLiveChatText/"+model)
 				sp := &spy{next: cassette.NewReplayer(is)}
-				c := NewChat("us-east-1", APIKey("k"))
+				c := NewChatCompletions("us-east-1", transport.Bearer("k"))
 				if auth == "sigv4" {
 					c.Transport.Auth = fakeSigV4()
 				}
@@ -98,7 +99,7 @@ func TestChatTools(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			is := loadChat(t, "TestLiveChatTools/"+model)
 			sp := &spy{next: cassette.NewReplayer(is)}
-			c := NewChat("us-east-1", APIKey("k"))
+			c := NewChatCompletions("us-east-1", transport.Bearer("k"))
 			c.Transport.HTTP = &http.Client{Transport: sp}
 			var got []addIn
 			add := agent.NewTool("add", "Add two integers.", func(_ context.Context, in addIn) (string, error) {
@@ -148,7 +149,7 @@ func TestChatErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			is := loadChat(t, "TestLiveChatErrors/"+tc.name)
-			c := NewChat("us-east-1", APIKey("k"))
+			c := NewChatCompletions("us-east-1", transport.Bearer("k"))
 			c.Transport.HTTP = &http.Client{Transport: cassette.NewReplayer(is)}
 			var model struct {
 				Model string `json:"model"`
@@ -165,10 +166,10 @@ func TestChatErrors(t *testing.T) {
 
 func TestNewChatRegion(t *testing.T) {
 	t.Setenv("AWS_REGION", "eu-central-1")
-	if got := NewChat("", nil).Transport.BaseURL; got != "https://bedrock-runtime.eu-central-1.amazonaws.com/openai/v1" {
+	if got := NewChatCompletions("", nil).Transport.BaseURL; got != "https://bedrock-runtime.eu-central-1.amazonaws.com/openai/v1" {
 		t.Fatal(got)
 	}
-	if got := NewChat("us-west-2", nil).Transport.BaseURL; got != "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1" {
+	if got := NewChatCompletions("us-west-2", nil).Transport.BaseURL; got != "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1" {
 		t.Fatal(got)
 	}
 }

@@ -46,7 +46,7 @@ func BenchmarkEncode(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		body, release, err := Encode(w)
+		body, release, err := encode(w)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func BenchmarkEncode(b *testing.B) {
 func BenchmarkStreamEncode(b *testing.B) {
 	var n int64
 	tiny := string(benchfixture.Tiny(benchfixture.Responses).Body())
-	c := &Client{Client: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{tiny, &n}}}}
+	c := &Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{tiny, &n}}}}
 	req := benchRequest()
 	b.ReportAllocs()
 	for b.Loop() {
@@ -76,7 +76,7 @@ func BenchmarkStreamEncode(b *testing.B) {
 // BenchmarkStreamParse is the whole client path over the long stream.
 func BenchmarkStreamParse(b *testing.B) {
 	spec := benchLong()
-	c := &Client{Client: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
+	c := &Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}
 	b.ReportAllocs()
 	for b.Loop() {

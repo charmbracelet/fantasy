@@ -24,7 +24,7 @@ func TestToolSpecExtra(t *testing.T) {
 		t.Error("the wire request shares the caller's Extra map")
 	}
 	delete(w.Tools[0].Extra, "hook")
-	b, release, err := Encode(w)
+	b, release, err := encode(w)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,7 @@ func TestConformance(t *testing.T) {
 		Key:   testenv.LiveKey(t, "FANTASY_OPENAI_OAUTH_ACCESS_TOKEN"),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
 			c := codex.New(key, account)
-			c.HTTP = &http.Client{Transport: rt}
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel: fantasytest.UnknownModel{Model: "gpt-nope", Kind: fantasy.ErrNotFound}, // 400 model_not_found
@@ -44,7 +44,7 @@ func TestConformance(t *testing.T) {
 		// call 5 s later read 8320 of 8404 tokens (checked live).
 		ReportsCache:  false,
 		CheckRequests: wirecheck.Default,
-		Reasoning:     fantasytest.ReasoningSigned, // reasoning items carry their id in Signature
+		Reasoning:     fantasytest.ReasoningSigned, // reasoning items go back by ID and encrypted content
 		Skip: map[string]string{
 			"thinking_tool":    skipThinking,
 			"thinking_persist": skipThinking,

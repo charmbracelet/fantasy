@@ -8,11 +8,16 @@ import (
 	"charm.land/fantasy/v2"
 )
 
-// Options are generateContent settings for a fantasy.Request.
+// Options are generateContent settings. Put one in fantasy.Request.Options,
+// or set Client.Options as the default.
 type Options struct {
-	// ThinkingLevel (MINIMAL, LOW, MEDIUM, HIGH) and ThinkingBudget
-	// replace what Request.Reasoning derives; at most one may be set.
-	ThinkingLevel  string
+	// ThinkingLevel (MINIMAL, LOW, MEDIUM, HIGH) replaces the level
+	// Request.Reasoning derives; at most one of it and ThinkingBudget may
+	// be set.
+	ThinkingLevel string
+	// ThinkingBudget replaces the token budget Request.Reasoning derives;
+	// -1 asks for a dynamic budget and 0 turns thinking off where the
+	// model allows it.
 	ThinkingBudget *int
 	// HideThoughts leaves includeThoughts off when reasoning is requested:
 	// signatures still come back, summaries do not.
@@ -28,15 +33,30 @@ type Options struct {
 
 func (*Options) API() string { return API }
 
-// NewRequest converts r to a wire request.
-func NewRequest(r *fantasy.Request) (*Request, error) {
-	opts, _ := fantasy.OptionFor[*Options](r)
-	if opts == nil {
-		opts = &Options{}
+// options returns the request's own *Options, else defaults, else zero
+// Options.
+func options(r *fantasy.Request, defaults *Options) *Options {
+	if o, ok := fantasy.OptionFor[*Options](r); ok && o != nil {
+		return o
 	}
+	if defaults != nil {
+		return defaults
+	}
+	return &Options{}
+}
+
+// NewRequest converts r to a wire request, with r's own *Options or, when
+// it has none, opts (which may be nil). Messages of the zero Role and
+// parts of the zero PartKind (names this version could not decode) are
+// skipped.
+func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
+	opts = options(r, opts)
 	w := &Request{Model: r.Model, CachedContent: opts.CachedContent, Extra: maps.Clone(r.Extra)}
 	for i := range r.System {
 		p := &r.System[i]
+		if p.Kind == 0 {
+			continue
+		}
 		if p.Kind != fantasy.PartText {
 			return nil, invalid("systemInstruction", "system parts must be text, got "+p.Kind.String())
 		}
@@ -120,6 +140,9 @@ func (c *converter) messages(w *Request, msgs []fantasy.Message) error {
 	turn := currentTurn(msgs)
 	for i := range msgs {
 		m := &msgs[i]
+		if m.Role == 0 {
+			continue // unknown: never guess it was the user
+		}
 		role := RoleUser
 		if m.Role == fantasy.RoleAssistant {
 			role = RoleModel
@@ -222,7 +245,7 @@ func (c *converter) model(out []Part, in []fantasy.Part, current bool) ([]Part, 
 			c.names[tc.ID] = tc.Name
 			fp := Part{FunctionCall: &FunctionCall{ID: tc.ID, Name: tc.Name, Args: args}}
 			if !signed && sig == nil && current && c.signs {
-				fp.ThoughtSignature = SkipSignatureBytes()
+				fp.ThoughtSignature = skipSignatureBytes()
 			}
 			signed = true
 			attach(fp)
@@ -237,6 +260,7 @@ func (c *converter) model(out []Part, in []fantasy.Part, current bool) ([]Part, 
 			out = append(out, Part{Raw: pv.Data})
 		case fantasy.PartToolResult:
 			return nil, invalid("contents", "assistant messages cannot hold tool results")
+		case 0: // unknown kind
 		default:
 			return nil, invalid("contents", "unsupported part kind "+p.Kind.String())
 		}
@@ -276,7 +300,7 @@ func (c *converter) user(out []Part, in []fantasy.Part) ([]Part, error) {
 			}
 			out = append(out, Part{FunctionResponse: fr})
 			media = append(media, m...)
-		case fantasy.PartReasoning, fantasy.PartProvider:
+		case fantasy.PartReasoning, fantasy.PartProvider, 0:
 		default:
 			return nil, invalid("contents", "unsupported part kind "+p.Kind.String())
 		}
@@ -305,6 +329,7 @@ func (c *converter) functionResponse(res *fantasy.ToolResult) (*FunctionResponse
 				return nil, nil, err
 			}
 			media = append(media, fp)
+		case 0: // unknown kind
 		default:
 			return nil, nil, invalid("contents", "tool results hold text and files, got "+p.Kind.String())
 		}

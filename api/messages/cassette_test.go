@@ -226,7 +226,7 @@ func compareEvents(t *testing.T, got *fantasy.Response, want expected) {
 	if got.Info.ID != want.id || got.Info.Model != want.model {
 		t.Errorf("info = %q %q, want %q %q", got.Info.ID, got.Info.Model, want.id, want.model)
 	}
-	if got.Finish != FinishReason(want.finish) || got.Finish == fantasy.FinishUnknown {
+	if got.Finish != finishReason(want.finish) || got.Finish == fantasy.FinishUnknown {
 		t.Errorf("finish = %v, want %s", got.Finish, want.finish)
 	}
 	if got.Usage != want.usage {
@@ -372,16 +372,16 @@ func replayCassette(t *testing.T, path string, cache bool) {
 	rp := cassette.NewReplayer(is)
 	var paths []string
 	var headers []http.Header
-	c := &Client{Client: transport.Client{
+	c := &Client{Transport: transport.Client{
 		BaseURL: DefaultBaseURL,
 		HTTP:    &http.Client{Transport: headerSpy{rp, &headers}},
 		Auth:    transport.Header("x-api-key", "test"),
 	}}
 	stream := is[0].IsStream()
-	c.Adapter.Prepare = func(_ context.Context, _ *fantasy.Request, r *Request, h http.Header) (string, error) {
-		r.Stream = stream // the non-streaming cassettes exercise the JSON path
-		paths = append(paths, DefaultPath)
-		return "", nil
+	c.Adapter.Prepare = func(_ context.Context, c *Call) error {
+		c.Request.Stream = stream // the non-streaming cassettes exercise the JSON path
+		paths = append(paths, c.Path)
+		return nil
 	}
 
 	var first recorded

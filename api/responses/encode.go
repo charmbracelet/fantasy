@@ -14,10 +14,10 @@ var encodePool sync.Pool
 
 type encodeBuffer struct{ b []byte }
 
-// Encode returns r's JSON in a pooled buffer. Call release when the bytes
+// encode returns r's JSON in a pooled buffer. Call release when the bytes
 // are no longer needed; the slice must not be used after that. Raw values
 // are compacted and canonicalized, so the body equals json.Marshal(r).
-func Encode(r *Request) (body []byte, release func(), err error) {
+func encode(r *Request) (body []byte, release func(), err error) {
 	eb, _ := encodePool.Get().(*encodeBuffer)
 	if eb == nil {
 		eb = new(encodeBuffer)
@@ -191,7 +191,7 @@ func writeTo(je *jsontext.Encoder, f func(*enc)) error {
 	return jsonw.WriteTo(je, &e.Enc)
 }
 
-// MarshalJSONTo writes r with the same rules as Encode.
+// MarshalJSONTo writes r as the client sends it.
 func (r *Request) MarshalJSONTo(je *jsontext.Encoder) error {
 	return writeTo(je, func(e *enc) { e.request(r) })
 }

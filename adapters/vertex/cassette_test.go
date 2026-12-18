@@ -83,12 +83,12 @@ func TestV1Cassettes(t *testing.T) {
 			cp := &capture{next: cassette.NewReplayer(is)}
 			var m fantasy.Model
 			if claude {
-				c := vertex.NewAnthropic(tg.project, tg.location, static("tok"))
-				c.HTTP = &http.Client{Transport: cp}
+				c := vertex.NewMessages(tg.project, tg.location, static("tok"))
+				c.Transport.HTTP = &http.Client{Transport: cp}
 				m = c
 			} else {
-				c := vertex.NewGemini(tg.project, tg.location, static("tok"))
-				c.HTTP = &http.Client{Transport: cp}
+				c := vertex.NewGenerateContent(tg.project, tg.location, static("tok"))
+				c.Transport.HTTP = &http.Client{Transport: cp}
 				m = c
 			}
 			req := firstRequest(t, []byte(is[0].Request.Body), claude)

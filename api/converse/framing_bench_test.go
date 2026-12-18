@@ -26,7 +26,7 @@ func (r replay) RoundTrip(req *http.Request) (*http.Response, error) {
 // stream in eventstream frames, as Bedrock sends it.
 func BenchmarkStreamParseFramed(b *testing.B) {
 	spec := benchfixture.Long(benchfixture.Converse)
-	c := &converse.Client{Client: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: replay{spec.Body()}}}, Adapter: bedrock.ConverseAdapter()}
+	c := &converse.Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: replay{spec.Body()}}}, Adapter: bedrock.ConverseAdapter()}
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}
 	b.ReportAllocs()
 	for b.Loop() {

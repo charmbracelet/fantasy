@@ -124,8 +124,17 @@ type OutputSchema struct {
 	Schema jsontext.Value
 }
 
-// Option is a typed, API-specific request setting. API names the wire
-// API that reads it ("chatcompletions", "messages", ...).
+// Option is a typed, API-specific request setting. Each api package, and
+// each adapter with settings of its own, defines one Options type. A
+// Request may carry several, one per API, so the same request can go to
+// any of those models; an encoder takes its own type with OptionFor and
+// ignores every other Option, including all whose API differs from its
+// own.
+//
+// API is the interface's marker method: it keeps arbitrary values out of
+// Request.Options and names the wire API or adapter that reads the option
+// ("chatcompletions", "messages", "openrouter", ...) for middleware and
+// logging. Encoders do not call it; they match the Go type.
 type Option interface {
 	API() string
 }

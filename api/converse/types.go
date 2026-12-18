@@ -27,15 +27,6 @@ const (
 	EventMetadata          = "metadata"
 )
 
-// In-stream exception types; the eventstream decoder turns them into errors.
-const (
-	ExceptionInternalServer     = "internalServerException"
-	ExceptionModelStreamError   = "modelStreamErrorException"
-	ExceptionValidation         = "validationException"
-	ExceptionThrottling         = "throttlingException"
-	ExceptionServiceUnavailable = "serviceUnavailableException"
-)
-
 // Stop reasons.
 const (
 	StopEndTurn               = "end_turn"
@@ -226,13 +217,11 @@ type ToolInputSchema struct {
 	JSON jsontext.Value `json:"json"`
 }
 
-// Empty is a member whose presence is the value ({}).
-type Empty struct{}
-
 // ToolChoice is the union auto, any or tool. Converse has no "none".
+// Auto and Any are members whose presence is the value, {}.
 type ToolChoice struct {
-	Auto *Empty        `json:"auto,omitzero"`
-	Any  *Empty        `json:"any,omitzero"`
+	Auto *struct{}     `json:"auto,omitzero"`
+	Any  *struct{}     `json:"any,omitzero"`
 	Tool *SpecificTool `json:"tool,omitzero"`
 }
 
@@ -322,18 +311,21 @@ type ToolUseStart struct {
 	Type      string `json:"type,omitzero"`
 }
 
-// Delta kinds, set by the decoder from the member present.
+// deltaKind says which member of a BlockDelta the decoder found.
+type deltaKind uint8
+
 const (
-	DeltaNone uint8 = iota
-	DeltaText
-	DeltaToolUse
-	DeltaReasoning
+	deltaNone deltaKind = iota
+	deltaText
+	deltaToolUse
+	deltaReasoning
 )
 
-// BlockDelta is the delta union. Kind says which member was present, since
-// each may legitimately be empty.
+// BlockDelta is the delta union.
 type BlockDelta struct {
-	Kind             uint8          `json:"-"`
+	// kind says which member was present, since each may legitimately be
+	// empty; only this package's decoder sets it.
+	kind             deltaKind
 	Text             string         `json:"text,omitzero"`
 	ToolUse          ToolUseDelta   `json:"toolUse,omitzero"`
 	ReasoningContent ReasoningDelta `json:"reasoningContent,omitzero"`

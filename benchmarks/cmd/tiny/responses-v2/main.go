@@ -11,7 +11,7 @@ import (
 )
 
 func main() {
-	m := &responses.Client{Client: transport.Client{BaseURL: os.Args[1] + "/v1", Auth: transport.Bearer("x")}}
+	m := &responses.Client{Transport: transport.Client{BaseURL: os.Args[1] + "/v1", Auth: transport.Bearer("x")}}
 	req := &fantasy.Request{Model: "m", MaxTokens: 64, Messages: []fantasy.Message{fantasy.User("hi")}}
 	for ev, err := range m.Stream(context.Background(), req) {
 		if err != nil {

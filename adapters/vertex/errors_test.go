@@ -25,12 +25,13 @@ func TestAnthropicErrorEnvelope(t *testing.T) {
 		{"not json", `<html>Bad Request</html>`, fantasy.ErrUnknown, ""},
 		{"empty", ``, fantasy.ErrUnknown, ""},
 	} {
-		fe := anthropicError(&transport.StatusError{Status: 400, Body: []byte(tc.body)})
+		err := anthropicError(&transport.StatusError{Status: 400, Body: []byte(tc.body)})
+		fe, _ := err.(*fantasy.Error)
 		switch {
-		case tc.kind == fantasy.ErrUnknown && fe != nil:
-			t.Errorf("%s: overrode the default with %v %q", tc.name, fe.Kind, fe.Message)
+		case tc.kind == fantasy.ErrUnknown && err != nil:
+			t.Errorf("%s: overrode the default with %v", tc.name, err)
 		case tc.kind != fantasy.ErrUnknown && (fe == nil || fe.Kind != tc.kind || fe.Message != tc.msg || fe.Status != 400):
-			t.Errorf("%s: %#v", tc.name, fe)
+			t.Errorf("%s: %#v", tc.name, err)
 		}
 	}
 }

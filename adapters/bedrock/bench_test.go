@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/internal/benchfixture"
+	"charm.land/fantasy/v2/transport"
 )
 
 // The streams are internal/benchfixture's long replies tiled from recorded
@@ -52,8 +54,8 @@ func benchStream(b *testing.B, spec benchfixture.Spec, m fantasy.Model, model st
 // machine.
 func BenchmarkConverseStream(b *testing.B) {
 	spec := benchfixture.Long(benchfixture.Converse)
-	c := NewConverse("us-east-1", APIKey("k"))
-	c.HTTP = replayClient(spec.Body())
+	c := NewConverse("us-east-1", transport.Bearer("k"))
+	c.Transport.HTTP = replayClient(spec.Body())
 	benchStream(b, spec, c, "us.anthropic.claude-haiku-4-5-20251001-v1:0")
 }
 
@@ -61,8 +63,8 @@ func BenchmarkConverseStream(b *testing.B) {
 // eventstream and base64 chunk decoder, and the messages event machine.
 func BenchmarkStream(b *testing.B) {
 	spec := benchfixture.Long(benchfixture.Invoke)
-	c := New("us-east-1", APIKey("k"))
-	c.HTTP = replayClient(spec.Body())
+	c := NewMessages("us-east-1", transport.Bearer("k"))
+	c.Transport.HTTP = replayClient(spec.Body())
 	benchStream(b, spec, c, "us.anthropic.claude-haiku-4-5-20251001-v1:0")
 }
 
@@ -77,7 +79,7 @@ func BenchmarkDecoder(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		r.Reset(stream)
-		d := NewDecoder(r)
+		d := newDecoder(r, messages.API)
 		got := 0
 		for d.Next() {
 			got++

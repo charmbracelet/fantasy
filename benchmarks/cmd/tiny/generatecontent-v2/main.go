@@ -11,7 +11,7 @@ import (
 )
 
 func main() {
-	m := &generatecontent.Client{Client: transport.Client{BaseURL: os.Args[1] + "/v1beta", Auth: transport.Header("x-goog-api-key", "x")}}
+	m := &generatecontent.Client{Transport: transport.Client{BaseURL: os.Args[1] + "/v1beta", Auth: transport.Header("x-goog-api-key", "x")}}
 	req := &fantasy.Request{Model: "m", MaxTokens: 64, Messages: []fantasy.Message{fantasy.User("hi")}}
 	for ev, err := range m.Stream(context.Background(), req) {
 		if err != nil {

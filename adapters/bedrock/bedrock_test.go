@@ -143,7 +143,7 @@ func compare(t *testing.T, got *fantasy.Response, w want) {
 	if got.Info.ID != w.id || got.Info.Model != w.model {
 		t.Errorf("info %q %q, want %q %q", got.Info.ID, got.Info.Model, w.id, w.model)
 	}
-	if got.Finish != messages.FinishReason(w.stop) || got.Finish == fantasy.FinishUnknown {
+	if got.Finish != finishOf[w.stop] || got.Finish == fantasy.FinishUnknown {
 		t.Errorf("finish %v, want %s", got.Finish, w.stop)
 	}
 	if got.Usage != w.usage {
@@ -287,18 +287,18 @@ func replay(t *testing.T, path, auth string) {
 		t.Fatal(err)
 	}
 	sp := &spy{next: cassette.NewReplayer(is)}
-	c := New("us-east-1", APIKey("bedrock-key"))
-	c.HTTP = &http.Client{Transport: sp}
+	c := NewMessages("us-east-1", transport.Bearer("bedrock-key"))
+	c.Transport.HTTP = &http.Client{Transport: sp}
 	if auth != "apikey" {
-		c.Auth = fakeSigV4()
+		c.Transport.Auth = fakeSigV4()
 	}
 	if auth == "sigv4+gzip" {
-		c.Compress = &transport.Gzip{}
+		c.Transport.Compress = &transport.Gzip{}
 	}
 	stream := is[0].IsStream()
-	c.Adapter.Prepare = func(ctx context.Context, src *fantasy.Request, r *messages.Request, h http.Header) (string, error) {
-		r.Stream = stream // non-streaming cassettes exercise /invoke
-		return Prepare(ctx, src, r, h)
+	c.Adapter.Prepare = func(ctx context.Context, call *messages.Call) error {
+		call.Request.Stream = stream // non-streaming cassettes exercise /invoke
+		return prepare(ctx, call)
 	}
 
 	u, err := url.Parse(is[0].Request.URL)
@@ -393,9 +393,9 @@ func TestSignedBytesCompressed(t *testing.T) {
 		signed = bytes.Clone(body)
 		return fakeSigV4().Authorize(ctx, req, body)
 	})
-	c := New("eu-west-1", auth)
-	c.HTTP = &http.Client{Transport: sp}
-	c.Compress = &transport.Gzip{}
+	c := NewMessages("eu-west-1", auth)
+	c.Transport.HTTP = &http.Client{Transport: sp}
+	c.Transport.Compress = &transport.Gzip{}
 	req := &fantasy.Request{
 		Model:    "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
 		System:   []fantasy.Part{fantasy.TextPart(strings.Repeat("You are a helpful assistant. ", 200))},
@@ -421,7 +421,7 @@ func TestSignedBytesCompressed(t *testing.T) {
 	if err := json.Unmarshal(plain(t, r, wire), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["anthropic_version"] != Version || body["model"] != nil || body["stream"] != nil ||
+	if body["anthropic_version"] != anthropicVersion || body["model"] != nil || body["stream"] != nil ||
 		!reflect.DeepEqual(body["anthropic_beta"], []any{"context-1m-2025-08-07"}) {
 		t.Errorf("body %v", body)
 	}
@@ -438,9 +438,9 @@ func TestClientWideHeaders(t *testing.T) {
 	sp := &spy{next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
 	})}
-	c := New("us-east-1", APIKey("k"))
-	c.HTTP = &http.Client{Transport: sp}
-	c.Header = http.Header{"Anthropic-Beta": {"client-beta"}, "Anthropic-Version": {"2099-01-01"}, "X-App": {"a"}}
+	c := NewMessages("us-east-1", transport.Bearer("k"))
+	c.Transport.HTTP = &http.Client{Transport: sp}
+	c.Transport.Header = http.Header{"Anthropic-Beta": {"client-beta"}, "Anthropic-Version": {"2099-01-01"}, "X-App": {"a"}}
 	req := &fantasy.Request{
 		Model:    "us.anthropic.claude-haiku-4-5-20251001-v1:0",
 		Messages: []fantasy.Message{fantasy.User("hi")},
@@ -457,9 +457,26 @@ func TestClientWideHeaders(t *testing.T) {
 	if err := json.Unmarshal(sp.wire[0], &body); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(body["anthropic_beta"], []any{"client-beta", "option-beta"}) || body["anthropic_version"] != Version {
+	if !reflect.DeepEqual(body["anthropic_beta"], []any{"client-beta", "option-beta"}) || body["anthropic_version"] != anthropicVersion {
 		t.Errorf("body %v", body)
 	}
+}
+
+// prepareCall runs prepare on w and h as the client would and returns the
+// path it chose.
+func prepareCall(w *messages.Request, h http.Header) (string, error) {
+	c := &messages.Call{Request: w, Header: h, Path: messages.DefaultPath}
+	err := prepare(context.Background(), c)
+	return c.Path, err
+}
+
+// finishOf maps the stop reasons the cassettes hold, written out here so
+// expectations do not come from the code under test.
+var finishOf = map[string]fantasy.FinishReason{
+	"end_turn":      fantasy.FinishStop,
+	"stop_sequence": fantasy.FinishStop,
+	"max_tokens":    fantasy.FinishLength,
+	"tool_use":      fantasy.FinishToolCalls,
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -475,7 +492,7 @@ func TestPrepare(t *testing.T) {
 	}
 	orig := w.Extra
 	h := http.Header{"Anthropic-Version": {"2023-06-01"}, "Anthropic-Beta": {"b, a", "c"}, "User-Agent": {"x"}}
-	path, err := Prepare(t.Context(), nil, w, h)
+	path, err := prepareCall(w, h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,17 +513,17 @@ func TestPrepare(t *testing.T) {
 	}
 
 	w = &messages.Request{Model: "arn:aws:bedrock:us-east-1:1:application-inference-profile/abc"}
-	if path, _ = Prepare(t.Context(), nil, w, http.Header{}); path != "/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Aapplication-inference-profile%2Fabc/invoke" {
+	if path, _ = prepareCall(w, http.Header{}); path != "/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Aapplication-inference-profile%2Fabc/invoke" {
 		t.Fatal(path)
 	}
-	if string(w.Extra["anthropic_version"]) != `"`+Version+`"` || w.Extra["anthropic_beta"] != nil {
+	if string(w.Extra["anthropic_version"]) != `"`+anthropicVersion+`"` || w.Extra["anthropic_beta"] != nil {
 		t.Fatalf("extra %v", w.Extra)
 	}
-	if _, err := Prepare(t.Context(), nil, &messages.Request{}, http.Header{}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+	if _, err := prepareCall(&messages.Request{}, http.Header{}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest || fantasy.KindOf(err) == fantasy.ErrInvalidRequest && err.(*fantasy.Error).API != messages.API {
 		t.Fatal(err)
 	}
 	w = &messages.Request{Model: "m", Extra: map[string]jsontext.Value{"anthropic_beta": jsontext.Value(`"x"`)}}
-	if _, err := Prepare(t.Context(), nil, w, http.Header{"Anthropic-Beta": {"y"}}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+	if _, err := prepareCall(w, http.Header{"Anthropic-Beta": {"y"}}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
 		t.Fatal(err)
 	}
 }
@@ -518,13 +535,13 @@ func TestDisableParallelToolUse(t *testing.T) {
 	sp := &spy{next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
 	})}
-	c := New("", APIKey("k"))
-	c.HTTP = &http.Client{Transport: sp}
+	c := NewMessages("", transport.Bearer("k"))
+	c.Transport.HTTP = &http.Client{Transport: sp}
 	_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{
 		Model:    "us.anthropic.claude-haiku-4-5-20251001-v1:0",
 		Messages: []fantasy.Message{fantasy.User("hi")},
 		Tools:    []fantasy.ToolSpec{{Name: "t", Schema: jsontext.Value(`{"type":"object"}`)}},
-		Options:  []fantasy.Option{&messages.Options{DisableParallelToolUse: true}},
+		Options:  []fantasy.Option{&messages.Options{ParallelToolCalls: new(false)}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -562,8 +579,8 @@ func TestErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := New("us-east-1", APIKey("k"))
-			c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			c := NewMessages("us-east-1", transport.Bearer("k"))
+			c.Transport.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				h := tt.header.Clone()
 				h.Set("X-Amzn-Requestid", "rid")
 				return &http.Response{StatusCode: tt.status, Header: h, Body: io.NopCloser(bytes.NewReader(tt.body)), Request: r}, nil
@@ -584,11 +601,11 @@ func TestErrors(t *testing.T) {
 			if !ok {
 				t.Fatalf("err %T %v", err, err)
 			}
-			if fe.Kind != tt.kind || fe.Code != tt.code || fe.Message != tt.message || fe.API != API || n != tt.events {
+			if fe.Kind != tt.kind || fe.Code != tt.code || fe.Message != tt.message || fe.API != messages.API || n != tt.events {
 				t.Fatalf("got kind %v code %q msg %q api %q after %d events", fe.Kind, fe.Code, fe.Message, fe.API, n)
 			}
-			if tt.status != 200 && (fe.Status != tt.status || fe.RequestID != "rid") {
-				t.Fatalf("status %d rid %q", fe.Status, fe.RequestID)
+			if tt.status != 200 && fe.Status != tt.status || fe.RequestID != "rid" || fe.Header.Get("X-Amzn-Requestid") != "rid" {
+				t.Fatalf("status %d rid %q header %v", fe.Status, fe.RequestID, fe.Header)
 			}
 		})
 	}

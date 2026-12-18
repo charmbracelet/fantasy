@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
+	"charm.land/fantasy/v2/transport"
 )
 
 // TestConformanceChat replays testdata/cassettes/v2/bedrock-chat-*; record
@@ -18,7 +19,7 @@ import (
 func TestConformanceChat(t *testing.T) {
 	testenv.Live(t)
 	newChat := func(key string, rt http.RoundTripper) fantasy.Model {
-		c := bedrock.NewChat("us-east-1", bedrock.APIKey(key))
+		c := bedrock.NewChatCompletions("us-east-1", transport.Bearer(key))
 		c.Transport.HTTP = &http.Client{Transport: rt}
 		return c
 	}

@@ -136,26 +136,27 @@ func hasGoMod(dir string) bool {
 }
 
 // budgets are loaded section bytes allowed above the bare net/http
-// baseline: measured size plus a few percent of headroom. Phase B's
-// Call.Header, Adapter.Error, stream-error request ids, timeout
-// classification, keepalives and usage.cost objects added ~2.6 KiB of
-// chatcompletions/transport text plus its pclntab, which pushed the
-// gateway adapters past 344 KiB.
+// baseline: measured size plus a few percent of headroom. Phase B gave
+// all five api packages one client and adapter shape (Call.Header,
+// Adapter.Error, stream-error request ids, keepalives, typed-nil-safe
+// options), which grew every binary by 1-5 KiB: chatcompletions and the
+// gateways most (+5), core and responses least (+1). Measured with
+// go test ./internal/gates -run Size -v.
 var budgets = map[string]int64{
-	"core":             32 << 10,  // measured 27 KiB
-	"chatcompletions":  320 << 10, // measured 308 KiB with adapter hooks
-	"messages":         304 << 10, // measured 289 KiB
-	"bedrock":          336 << 10, // messages + eventstream + adapter; measured 318 KiB
-	"bedrock-chat":     320 << 10, // chatcompletions + NewChat; measured 310 KiB
-	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse
-	"generatecontent":  336 << 10, // measured 318 KiB
-	"responses":        320 << 10, // measured 303 KiB
-	"vertex-gemini":    344 << 10, // generatecontent + adapter; measured 330 KiB
-	"vertex-anthropic": 312 << 10, // messages + adapter; measured 294 KiB
-	"azure":            320 << 10, // chatcompletions + URL parsing; measured 311 KiB
-	"openrouter":       352 << 10, // chatcompletions + gateway codec + options; measured 348 KiB (Phase B: +4.6 KiB, see above)
+	"core":             32 << 10,  // measured 30 KiB
+	"chatcompletions":  320 << 10, // measured 316 KiB with adapter hooks
+	"messages":         304 << 10, // measured 296 KiB
+	"bedrock":          336 << 10, // messages + eventstream + adapter; measured 325 KiB
+	"bedrock-chat":     320 << 10, // chatcompletions + NewChatCompletions; measured 317 KiB
+	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB
+	"generatecontent":  336 << 10, // measured 333 KiB
+	"responses":        320 << 10, // measured 308 KiB
+	"vertex-gemini":    344 << 10, // generatecontent + adapter; measured 341 KiB
+	"vertex-anthropic": 312 << 10, // messages + adapter; measured 305 KiB
+	"azure":            320 << 10, // chatcompletions + URL parsing; measured 318 KiB
+	"openrouter":       352 << 10, // chatcompletions + gateway codec + options; measured 348 KiB
 	"vercel":           352 << 10, // as openrouter; measured 347 KiB
-	"hyper":            320 << 10, // chatcompletions + adapter + Prism; measured 319 KiB
+	"hyper":            328 << 10, // chatcompletions + adapter + Prism; measured 319 KiB, raised from 320 for the same few percent of headroom
 }
 
 func TestBinarySize(t *testing.T) {

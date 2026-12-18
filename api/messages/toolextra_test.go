@@ -15,7 +15,7 @@ func TestToolSpecExtra(t *testing.T) {
 	extra := map[string]jsontext.Value{"x_tag": jsontext.Value(`{"a":1}`), "description": jsontext.Value(`"override"`)}
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}, MaxTokens: 10,
 		Tools: []fantasy.ToolSpec{{Name: "t", Description: "d", Schema: jsontext.Value(`{"type":"object"}`), Extra: extra}}}
-	w, err := NewRequest(req)
+	w, err := NewRequest(req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestToolSpecExtra(t *testing.T) {
 		t.Error("the wire request shares the caller's Extra map")
 	}
 	delete(w.Tools[0].Extra, "hook")
-	b, release, err := Encode(w)
+	b, release, err := encode(w)
 	if err != nil {
 		t.Fatal(err)
 	}

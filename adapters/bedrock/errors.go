@@ -2,6 +2,7 @@ package bedrock
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"strings"
 	"unicode"
@@ -11,11 +12,11 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// ExceptionKind maps an AWS error or exception type to an ErrorKind. It
+// exceptionKind maps an AWS error or exception type to an ErrorKind. It
 // accepts the eventstream form ("throttlingException"), the HTTP form
 // ("ThrottlingException"), X-Amzn-ErrorType values ("Name:uri") and
 // qualified __type values ("com.amazon#Name").
-func ExceptionKind(code, message string) fantasy.ErrorKind {
+func exceptionKind(code, message string) fantasy.ErrorKind {
 	code, _, _ = strings.Cut(code, ":")
 	if _, name, ok := strings.Cut(code, "#"); ok {
 		code = name
@@ -116,27 +117,32 @@ func looseName(s string) string {
 	return string(out)
 }
 
-func exceptionError(code string, payload []byte) *fantasy.Error {
+// exceptionError is an exception message received mid-stream.
+func exceptionError(api, code string, payload []byte) *fantasy.Error {
 	e := parseAWSError(payload)
 	code = firstNonEmpty(code, e.Code, e.Type)
 	return &fantasy.Error{
-		Kind:    ExceptionKind(code, e.Message),
-		API:     API,
+		Kind:    exceptionKind(code, e.Message),
+		API:     api,
 		Code:    code,
-		Message: e.Message,
+		Message: cmp.Or(e.Message, streamErrorMessage),
 		Body:    bytes.Clone(payload),
 	}
 }
 
-// ClassifyStatus turns a non-2xx Bedrock response into a fantasy.Error.
-// Bedrock names the error in X-Amzn-ErrorType and puts {"message"} in the
-// body rather than Anthropic's error envelope.
-func ClassifyStatus(se *transport.StatusError) *fantasy.Error {
+// streamErrorMessage is the message of an in-stream error that has none,
+// as the api packages word it.
+const streamErrorMessage = "error in stream"
+
+// classifyStatus turns a non-2xx Bedrock response into a fantasy.Error for
+// wire API api. Bedrock names the error in X-Amzn-ErrorType and puts
+// {"message"} in the body rather than the API's own error envelope.
+func classifyStatus(se *transport.StatusError, api string) *fantasy.Error {
 	e := parseAWSError(se.Body)
 	code, _, _ := strings.Cut(se.Header.Get("X-Amzn-Errortype"), ":")
 	code = firstNonEmpty(code, e.Code, e.Type)
-	fe := se.Classify(API, code, e.Message)
-	if k := ExceptionKind(code, e.Message); k != fantasy.ErrUnknown {
+	fe := se.Classify(api, code, e.Message)
+	if k := exceptionKind(code, e.Message); k != fantasy.ErrUnknown {
 		fe.Kind = k
 	}
 	return fe

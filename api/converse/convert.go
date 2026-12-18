@@ -11,13 +11,14 @@ import (
 	"charm.land/fantasy/v2"
 )
 
-// DefaultMaxTokens is sent with Claude thinking when the request sets no
+// defaultMaxTokens is sent with Claude thinking when the request sets no
 // cap, since max_tokens must exceed the thinking budget.
-const DefaultMaxTokens = 4096
+const defaultMaxTokens = 4096
 
 const minThinkingBudget = 1024
 
-// Options are Converse settings for a fantasy.Request.
+// Options are Converse settings. Put one in fantasy.Request.Options, or
+// set Client.Options as the default.
 type Options struct {
 	// AdditionalModelRequestFields are merged into the request's
 	// additionalModelRequestFields, replacing what conversion derived.
@@ -108,15 +109,33 @@ func effortLevel(e fantasy.Effort) string {
 	return "medium"
 }
 
-// NewRequest converts r to a wire request. Reasoning is replayed only to
-// the model that produced it, and only when signed or redacted, since
-// unsigned reasoning is not accepted back.
-func NewRequest(r *fantasy.Request) (*Request, error) {
+// options returns the request's own *Options, else defaults, else zero
+// Options.
+func options(r *fantasy.Request, defaults *Options) *Options {
+	if o, ok := fantasy.OptionFor[*Options](r); ok && o != nil {
+		return o
+	}
+	if defaults != nil {
+		return defaults
+	}
+	return &Options{}
+}
+
+// NewRequest converts r to a wire request, with r's own *Options or, when
+// it has none, opts (which may be nil). Reasoning is replayed only to the
+// model that produced it, and only when signed or redacted, since unsigned
+// reasoning is not accepted back. Messages of the zero Role and parts of
+// the zero PartKind (names this version could not decode) are skipped.
+func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
+	opts = options(r, opts)
 	w := &Request{ModelID: r.Model, Extra: maps.Clone(r.Extra)}
 	fam := familyOf(r.Model)
 	ic := InferenceConfig{MaxTokens: r.MaxTokens, Temperature: r.Temperature, TopP: r.TopP, StopSequences: r.Stop}
 	for i := range r.System {
 		p := &r.System[i]
+		if p.Kind == 0 {
+			continue
+		}
 		if p.Kind != fantasy.PartText {
 			return nil, invalid("system", "system parts must be text, got "+p.Kind.String())
 		}
@@ -141,9 +160,7 @@ func NewRequest(r *fantasy.Request) (*Request, error) {
 	if r.TopK != nil {
 		topK(fields, *r.TopK, fam)
 	}
-	if o, ok := fantasy.OptionFor[*Options](r); ok {
-		maps.Copy(fields, o.AdditionalModelRequestFields)
-	}
+	maps.Copy(fields, opts.AdditionalModelRequestFields)
 	if len(fields) > 0 {
 		w.AdditionalModelRequestFields = fields
 	}
@@ -188,7 +205,7 @@ func reasoning(fields map[string]jsontext.Value, ic *InferenceConfig, r *fantasy
 		}
 		switch {
 		case ic.MaxTokens == 0:
-			ic.MaxTokens = budget + DefaultMaxTokens
+			ic.MaxTokens = budget + defaultMaxTokens
 		case budget >= ic.MaxTokens:
 			return invalid("maxTokens", "maxTokens must exceed the thinking budget")
 		}
@@ -251,7 +268,7 @@ func toolConfig(w *Request, r *fantasy.Request, c *converter) error {
 		// auto is the default; leaving it out keeps models without
 		// toolChoice support working.
 	case fantasy.ToolRequired:
-		tc.ToolChoice = &ToolChoice{Any: &Empty{}}
+		tc.ToolChoice = &ToolChoice{Any: &struct{}{}}
 	case fantasy.ToolNamed:
 		if ch.Name == "" {
 			return invalid("toolChoice", "named tool choice without a name")
@@ -290,6 +307,9 @@ type converter struct {
 func (c *converter) messages(w *Request, msgs []fantasy.Message) error {
 	for i := range msgs {
 		m := &msgs[i]
+		if m.Role == 0 {
+			continue // unknown: never guess it was the user
+		}
 		role := RoleUser
 		if m.Role == fantasy.RoleAssistant {
 			role = RoleAssistant
@@ -359,6 +379,7 @@ func (c *converter) part(blocks []ContentBlock, p *fantasy.Part, role fantasy.Ro
 		}
 	case fantasy.PartProvider:
 		// Converse has no provider-executed blocks to replay.
+	case 0: // unknown kind
 	default:
 		return nil, invalid("messages", "unsupported part kind "+p.Kind.String())
 	}
@@ -408,6 +429,7 @@ func (c *converter) toolResult(res *fantasy.ToolResult) (ContentBlock, error) {
 				return ContentBlock{}, err
 			}
 			tr.Content = append(tr.Content, ToolResultContent{Image: b.Image, Document: b.Document})
+		case 0: // unknown kind
 		default:
 			return ContentBlock{}, invalid("messages", "tool results hold text and files, got "+p.Kind.String())
 		}

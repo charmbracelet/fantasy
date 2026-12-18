@@ -158,6 +158,20 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	return nil, &StatusError{Status: resp.StatusCode, Header: resp.Header, Body: b}
 }
 
+// MergeHeader copies each of srcs into dst in order, a later source's
+// values replacing an earlier one's per key, and returns dst. Keys are
+// canonicalized. Values are clipped to their length because a source is
+// usually a Client.Header shared by concurrent requests: an Add or append
+// on dst must allocate rather than write into the source's backing array.
+func MergeHeader(dst http.Header, srcs ...http.Header) http.Header {
+	for _, src := range srcs {
+		for k, v := range src {
+			dst[http.CanonicalHeaderKey(k)] = v[:len(v):len(v)]
+		}
+	}
+	return dst
+}
+
 // defaultHTTP is http.DefaultClient that stays on the original origin.
 var defaultHTTP = &http.Client{CheckRedirect: sameOrigin}
 

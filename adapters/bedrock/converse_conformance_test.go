@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
+	"charm.land/fantasy/v2/transport"
 )
 
 // Why scenarios are skipped, shared across Converse targets.
@@ -33,8 +34,8 @@ func converseTarget(name, model string, skip map[string]string) fantasytest.Targ
 		API:   converse.API,
 		Model: model,
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
-			c := bedrock.NewConverse("us-east-1", bedrock.APIKey(key))
-			c.HTTP = &http.Client{Transport: rt}
+			c := bedrock.NewConverse("us-east-1", transport.Bearer(key))
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel:  fantasytest.UnknownModel{Model: "us.amazon.does-not-exist-v1:0", Kind: fantasy.ErrInvalidRequest}, // 400 ValidationException "The provided model identifier is invalid."

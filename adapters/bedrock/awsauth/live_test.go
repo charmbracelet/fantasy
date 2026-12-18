@@ -15,6 +15,7 @@ import (
 	"charm.land/fantasy/v2/agent"
 	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/internal/cassette"
+	"charm.land/fantasy/v2/transport"
 )
 
 // Run with: go test -tags live -run Live ./... (needs AWS credentials,
@@ -24,7 +25,7 @@ const liveModel = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 func liveClient(t *testing.T) (*messages.Client, *awsauth.Auth) {
 	t.Helper()
-	auth, err := awsauth.Load(t.Context(), awsauth.Options{Region: "us-east-1"})
+	auth, err := awsauth.Default(t.Context(), awsauth.Config{Region: "us-east-1"})
 	if err != nil {
 		t.Skipf("no AWS credentials: %v", err)
 	}
@@ -32,9 +33,9 @@ func liveClient(t *testing.T) (*messages.Client, *awsauth.Auth) {
 	if err := auth.Authorize(t.Context(), probe, nil); err != nil {
 		t.Skipf("AWS credentials unusable: %v", err)
 	}
-	c := bedrock.New(auth.Region, auth)
+	c := bedrock.NewMessages(auth.Region, auth)
 	rec := &cassette.Recorder{}
-	c.HTTP = &http.Client{Transport: rec}
+	c.Transport.HTTP = &http.Client{Transport: rec}
 	t.Cleanup(func() {
 		if err := rec.Save("../../../testdata/cassettes/v2/bedrock/" + t.Name() + ".json"); err != nil {
 			t.Error(err)
@@ -90,7 +91,7 @@ func TestLiveSigV4ThinkingTools(t *testing.T) {
 }
 
 func TestLiveBadAPIKey(t *testing.T) {
-	c := bedrock.New("us-east-1", bedrock.APIKey("not-a-real-key"))
+	c := bedrock.NewMessages("us-east-1", transport.Bearer("not-a-real-key"))
 	_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{
 		Model: liveModel, MaxTokens: 8, Messages: []fantasy.Message{fantasy.User("hi")},
 	})

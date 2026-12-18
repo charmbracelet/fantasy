@@ -15,6 +15,8 @@ import (
 	"testing/iotest"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/converse"
+	"charm.land/fantasy/v2/api/messages"
 )
 
 type hdr struct {
@@ -58,7 +60,7 @@ func exceptionFrame(typ, payload string) []byte {
 	return frame([]hdr{str(":exception-type", typ), str(":content-type", "application/json"), str(":message-type", "exception")}, []byte(payload))
 }
 
-func drain(d *Decoder) (events, types []string) {
+func drain(d *decoder) (events, types []string) {
 	for d.Next() {
 		events = append(events, string(d.Data()))
 		types = append(types, string(d.Event()))
@@ -83,7 +85,7 @@ func TestDecoderChunks(t *testing.T) {
 		"halves":  iotest.HalfReader(bytes.NewReader(stream)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			d := NewDecoder(r)
+			d := newDecoder(r, messages.API)
 			got, types := drain(d)
 			if err := d.Err(); err != nil {
 				t.Fatal(err)
@@ -102,7 +104,7 @@ func TestDecoderEscapedBase64(t *testing.T) {
 	// Some JSON encoders escape '/' in strings.
 	ev := []byte{0xff, 0xff, 0xfe} // base64 "///+"
 	payload := `{"p":"x","bytes":"\/\/\/+"}`
-	d := NewDecoder(bytes.NewReader(frame([]hdr{str(":message-type", "event"), str(":event-type", "chunk")}, []byte(payload))))
+	d := newMessagesDecoder(bytes.NewReader(frame([]hdr{str(":message-type", "event"), str(":event-type", "chunk")}, []byte(payload))))
 	if !d.Next() || !bytes.Equal(d.Data(), ev) {
 		t.Fatalf("got %q err %v", d.Data(), d.Err())
 	}
@@ -118,7 +120,7 @@ func TestDecoderAllHeaderTypes(t *testing.T) {
 		{"u", typeUUID, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}},
 		str(":message-type", "event"), str(":event-type", "chunk"),
 	}
-	d := NewDecoder(bytes.NewReader(frame(hs, []byte(`{"bytes":"e30="}`))))
+	d := newMessagesDecoder(bytes.NewReader(frame(hs, []byte(`{"bytes":"e30="}`))))
 	if !d.Next() || string(d.Data()) != "{}" {
 		t.Fatalf("got %q err %v", d.Data(), d.Err())
 	}
@@ -133,7 +135,7 @@ func TestDecoderAllHeaderTypes(t *testing.T) {
 func TestDecoderErrors(t *testing.T) {
 	good := chunkFrame(`{"type":"ping"}`)
 	flip := func(i int) []byte { b := bytes.Clone(good); b[i] ^= 1; return b }
-	huge := binary.BigEndian.AppendUint32(nil, MaxMessage+1)
+	huge := binary.BigEndian.AppendUint32(nil, maxMessage+1)
 	huge = binary.BigEndian.AppendUint32(huge, 0)
 	huge = binary.BigEndian.AppendUint32(huge, crc32.ChecksumIEEE(huge))
 	hlenBig := binary.BigEndian.AppendUint32(nil, 20)
@@ -148,31 +150,31 @@ func TestDecoderErrors(t *testing.T) {
 		code  string
 		msg   string
 	}{
-		{"prelude crc", flip(2), fantasy.ErrTransient, ErrPreludeCRC, "", ""},
-		{"message crc", flip(len(good) - 10), fantasy.ErrTransient, ErrMessageCRC, "", ""},
+		{"prelude crc", flip(2), fantasy.ErrTransient, errPreludeCRC, "", ""},
+		{"message crc", flip(len(good) - 10), fantasy.ErrTransient, errMessageCRC, "", ""},
 		{"truncated prelude", good[:7], fantasy.ErrTransient, io.ErrUnexpectedEOF, "", ""},
 		{"truncated body", good[:len(good)-1], fantasy.ErrTransient, io.ErrUnexpectedEOF, "", ""},
-		{"huge length", huge, fantasy.ErrTransient, ErrFrame, "", ""},
-		{"headers longer than message", hlenBig, fantasy.ErrTransient, ErrFrame, "", ""},
+		{"huge length", huge, fantasy.ErrTransient, errFrame, "", ""},
+		{"headers longer than message", hlenBig, fantasy.ErrTransient, errFrame, "", ""},
 		{"too short", rawFrame(nil, nil)[:12], fantasy.ErrTransient, io.ErrUnexpectedEOF, "", ""},
-		{"bad header type", rawFrame([]byte{1, 'x', 42}, nil), fantasy.ErrTransient, ErrFrame, "", ""},
-		{"header overruns", rawFrame([]byte{1, 'x', typeString, 0, 9, 'a'}, nil), fantasy.ErrTransient, ErrFrame, "", ""},
-		{"no message type", frame(nil, []byte("{}")), fantasy.ErrTransient, ErrFrame, "", "eventstream message without :message-type"},
+		{"bad header type", rawFrame([]byte{1, 'x', 42}, nil), fantasy.ErrTransient, errFrame, "", ""},
+		{"header overruns", rawFrame([]byte{1, 'x', typeString, 0, 9, 'a'}, nil), fantasy.ErrTransient, errFrame, "", ""},
+		{"no message type", frame(nil, []byte("{}")), fantasy.ErrTransient, errFrame, "", "eventstream message without :message-type"},
 		{"bad base64", frame([]hdr{str(":message-type", "event"), str(":event-type", "chunk")}, []byte(`{"bytes":"!!"}`)), fantasy.ErrTransient, nil, "", "bad chunk payload"},
-		{"no bytes member", frame([]hdr{str(":message-type", "event"), str(":event-type", "chunk")}, []byte(`{"p":"x"}`)), fantasy.ErrTransient, ErrFrame, "", "bad chunk payload"},
+		{"no bytes member", frame([]hdr{str(":message-type", "event"), str(":event-type", "chunk")}, []byte(`{"p":"x"}`)), fantasy.ErrTransient, errFrame, "", "bad chunk payload"},
 		{"throttling", exceptionFrame("throttlingException", `{"message":"Too many requests, please wait before trying again."}`), fantasy.ErrRateLimit, nil, "throttlingException", "Too many requests, please wait before trying again."},
 		{"model stream error", exceptionFrame("modelStreamErrorException", `{"message":"boom","originalStatusCode":500}`), fantasy.ErrTransient, nil, "modelStreamErrorException", "boom"},
 		{"service unavailable", exceptionFrame("serviceUnavailableException", `{"Message":"try later"}`), fantasy.ErrOverloaded, nil, "serviceUnavailableException", "try later"},
 		{"validation", exceptionFrame("validationException", `{"message":"bad"}`), fantasy.ErrInvalidRequest, nil, "validationException", "bad"},
 		{"too long", exceptionFrame("validationException", `{"message":"Input is too long for requested model."}`), fantasy.ErrContextOverflow, nil, "validationException", "Input is too long for requested model."},
-		{"access denied", exceptionFrame("accessDeniedException", `{}`), fantasy.ErrAuth, nil, "accessDeniedException", ""},
+		{"access denied", exceptionFrame("accessDeniedException", `{}`), fantasy.ErrAuth, nil, "accessDeniedException", "error in stream"},
 		{"type from payload", exceptionFrame("", `{"__type":"ThrottlingException","message":"m"}`), fantasy.ErrRateLimit, nil, "ThrottlingException", "m"},
 		{"error message", frame([]hdr{str(":message-type", "error"), str(":error-code", "InternalFailure"), str(":error-message", "oops")}, nil), fantasy.ErrTransient, nil, "InternalFailure", "oops"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// A good chunk first proves errors arrive after earlier events.
-			d := NewDecoder(bytes.NewReader(append(bytes.Clone(good), tt.in...)))
+			d := newMessagesDecoder(bytes.NewReader(append(bytes.Clone(good), tt.in...)))
 			got, _ := drain(d)
 			if len(got) != 1 {
 				t.Fatalf("got %d events before error", len(got))
@@ -195,7 +197,7 @@ func TestDecoderErrors(t *testing.T) {
 }
 
 func TestDecoderReadError(t *testing.T) {
-	d := NewDecoder(io.MultiReader(bytes.NewReader(chunkFrame(`{}`)), iotest.ErrReader(io.ErrClosedPipe)))
+	d := newMessagesDecoder(io.MultiReader(bytes.NewReader(chunkFrame(`{}`)), iotest.ErrReader(io.ErrClosedPipe)))
 	drain(d)
 	if fantasy.KindOf(d.Err()) != fantasy.ErrTransient || !errors.Is(d.Err(), io.ErrClosedPipe) {
 		t.Fatal(d.Err())
@@ -222,7 +224,7 @@ func TestDecoderCassettes(t *testing.T) {
 			defer gold.Close()
 			want := bufio.NewScanner(gold)
 			want.Buffer(nil, 1<<20)
-			d := NewDecoder(bytes.NewReader(raw))
+			d := newMessagesDecoder(bytes.NewReader(raw))
 			n := 0
 			for d.Next() {
 				if !want.Scan() {
@@ -258,7 +260,7 @@ func FuzzDecoder(f *testing.F) {
 	f.Add(rawFrame(nil, nil))
 	addAWSSeeds(f)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		d := NewDecoder(bytes.NewReader(b))
+		d := newMessagesDecoder(bytes.NewReader(b))
 		n := 0
 		for d.Next() {
 			n += len(d.Data())
@@ -289,7 +291,7 @@ func FuzzFrame(f *testing.F) {
 			return
 		}
 		in := append(rawFrame(h, payload), rawFrame(h, payload)...)
-		d := NewDecoder(bytes.NewReader(in))
+		d := newMessagesDecoder(bytes.NewReader(in))
 		for d.Next() {
 			if len(d.Data()) > len(payload) {
 				t.Fatalf("data %d longer than payload %d", len(d.Data()), len(payload))
@@ -315,7 +317,7 @@ func FuzzChunk(f *testing.F) {
 		if !ok {
 			return
 		}
-		var fast, slow Decoder
+		var fast, slow decoder
 		ferr := fast.decode64(src)
 		// Force the general path by hiding the fast-path prefix shape.
 		serr := slow.chunk(append([]byte(" "), payload...))
@@ -326,4 +328,14 @@ func FuzzChunk(f *testing.F) {
 			t.Fatalf("fast %q, slow %q", fast.data, slow.data)
 		}
 	})
+}
+
+// newMessagesDecoder and newRawDecoder build the decoders the Messages
+// and Converse adapters use.
+func newMessagesDecoder(r io.Reader) *decoder { return newDecoder(r, messages.API) }
+
+func newRawDecoder(r io.Reader) *decoder {
+	d := newDecoder(r, converse.API)
+	d.raw = true
+	return d
 }

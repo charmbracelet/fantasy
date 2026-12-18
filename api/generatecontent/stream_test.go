@@ -143,7 +143,7 @@ func client(t *testing.T, s *server) fantasy.Model {
 		s.status = 200
 	}
 	c := New("secret")
-	c.HTTP = &http.Client{Transport: s}
+	c.Transport.HTTP = &http.Client{Transport: s}
 	return checked(t, c)
 }
 
@@ -204,11 +204,11 @@ func TestStreamSignaturePlacement(t *testing.T) {
 			fantasy.ToolResultPart(fantasy.ToolResult{CallID: r.Message.ToolCalls()[0].ID, Parts: []fantasy.Part{fantasy.TextPart("3")}}),
 			fantasy.ToolResultPart(fantasy.ToolResult{CallID: "c2", Name: "add", IsError: true, Parts: []fantasy.Part{fantasy.TextPart("bad")}}),
 		}}}}
-	w, err := NewRequest(&req)
+	w, err := NewRequest(&req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, release, err := Encode(w)
+	body, release, err := encode(w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestReplayForeignCallsGetSkipSignature(t *testing.T) {
 		"gemini-2.5-flash":         "o1= a= b= c=",
 		"gemma-3-27b-it":           "o1= a= b= c=",
 	} {
-		w, err := NewRequest(&fantasy.Request{Model: model, Messages: msgs})
+		w, err := NewRequest(&fantasy.Request{Model: model, Messages: msgs}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -390,7 +390,7 @@ func TestRequestShape(t *testing.T) {
 		t.Errorf("body\n got %s\nwant %s", s.sent, want)
 	}
 	// json.Marshal goes through MarshalJSONTo and agrees with Encode.
-	w, _ := NewRequest(&req)
+	w, _ := NewRequest(&req, nil)
 	if b, err := json.Marshal(w); err != nil || string(b) != want {
 		t.Errorf("json.Marshal %s %v", b, err)
 	}
@@ -441,7 +441,7 @@ func TestThinkingConfig(t *testing.T) {
 		if tc.opts != nil {
 			req.Options = []fantasy.Option{tc.opts}
 		}
-		w, err := NewRequest(&req)
+		w, err := NewRequest(&req, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -455,7 +455,7 @@ func TestThinkingConfig(t *testing.T) {
 			t.Errorf("%s %+v %+v: %s, want %s", tc.model, tc.rc, tc.opts, got, tc.want)
 		}
 	}
-	_, err := NewRequest(&fantasy.Request{Options: []fantasy.Option{&Options{ThinkingLevel: "LOW", ThinkingBudget: budget(1)}}})
+	_, err := NewRequest(&fantasy.Request{Options: []fantasy.Option{&Options{ThinkingLevel: "LOW", ThinkingBudget: budget(1)}}}, nil)
 	if fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
 		t.Errorf("both level and budget: %v", err)
 	}
@@ -496,8 +496,9 @@ func TestPathAndAdapter(t *testing.T) {
 		t.Error(p)
 	}
 	s := &server{status: 200, body: sseBody(`{"candidates":[{"content":{"parts":[{"functionCall":{"id":"x","name":"f"}}]},"finishReason":"STOP"}]}`)}
-	c := &Client{Client: transport.Client{BaseURL: "https://vertex", HTTP: &http.Client{Transport: s}}}
-	c.Adapter.Prepare = func(_ context.Context, _ *fantasy.Request, r *Request, h http.Header) (string, error) {
+	c := &Client{Transport: transport.Client{BaseURL: "https://vertex", HTTP: &http.Client{Transport: s}}}
+	c.Adapter.Prepare = func(_ context.Context, c *Call) error {
+		r := c.Request
 		for i := range r.Contents {
 			for j := range r.Contents[i].Parts {
 				if f := r.Contents[i].Parts[j].FunctionCall; f != nil {
@@ -505,10 +506,11 @@ func TestPathAndAdapter(t *testing.T) {
 				}
 			}
 		}
-		h.Set("Authorization", "Bearer t")
-		return "/projects/p/locations/l/publishers/google/models/" + r.Model + ":streamGenerateContent?alt=sse", nil
+		c.Header.Set("Authorization", "Bearer t")
+		c.Path = "/projects/p/locations/l/publishers/google/models/" + r.Model + ":streamGenerateContent?alt=sse"
+		return nil
 	}
-	c.Adapter.Events = func(b io.Reader) sse.Source { return sse.NewReader(b) }
+	c.Adapter.Events = func(resp *http.Response) sse.Source { return sse.NewReader(resp.Body) }
 	req := fantasy.Request{Model: "g", Messages: []fantasy.Message{fantasy.User("hi"),
 		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{ID: "x", Name: "f", Input: jsontext.Value(`{}`)})}}}}
 	r, err := generate(t, checked(t, c), &req)
@@ -532,8 +534,8 @@ func TestProviderPartRoundTrip(t *testing.T) {
 	if len(r.Message.Parts) != 3 || r.Message.Parts[0].Provider.Type != "executableCode" || r.Message.Parts[1].Provider.Type != "codeExecutionResult" {
 		t.Fatalf("%+v", r.Message.Parts)
 	}
-	w, _ := NewRequest(&fantasy.Request{Model: "gemini-x", Messages: []fantasy.Message{r.Message}})
-	b, _, _ := Encode(w)
+	w, _ := NewRequest(&fantasy.Request{Model: "gemini-x", Messages: []fantasy.Message{r.Message}}, nil)
+	b, _, _ := encode(w)
 	want := `{"contents":[{"role":"model","parts":[{"thoughtSignature":"` + b64(sigA) + `","executableCode":{"language":"PYTHON","code":"print(1)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"1\n"}},{"text":"1"}]}]}`
 	if string(b) != want {
 		t.Errorf("\n got %s\nwant %s", b, want)
@@ -543,7 +545,7 @@ func TestProviderPartRoundTrip(t *testing.T) {
 func TestBreakClosesBody(t *testing.T) {
 	body := &closeRecorder{Reader: strings.NewReader(sseBody(`{"candidates":[{"content":{"parts":[{"text":"a"}]}}]}`, `{"candidates":[{"content":{"parts":[{"text":"b"}]},"finishReason":"STOP"}]}`))}
 	c := New("k")
-	c.HTTP = &http.Client{Transport: fantasyRT(func(r *http.Request) (*http.Response, error) {
+	c.Transport.HTTP = &http.Client{Transport: fantasyRT(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body, Request: r}, nil
 	})}
 	for range c.Stream(t.Context(), &fantasy.Request{Model: "m"}) {
@@ -601,7 +603,7 @@ func TestStreamExactness(t *testing.T) {
 	}
 	// Gemini 2.5 does not validate signatures: no placeholder.
 	w, _ := NewRequest(&fantasy.Request{Model: "gemini-2.5-flash", Messages: []fantasy.Message{fantasy.User("q"),
-		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{ID: "1", Name: "f", Input: jsontext.Value(`{}`)})}}}})
+		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{ID: "1", Name: "f", Input: jsontext.Value(`{}`)})}}}}, nil)
 	if sig := w.Contents[1].Parts[0].ThoughtSignature; sig != nil {
 		t.Errorf("placeholder sent to 2.5: %q", sig)
 	}
@@ -646,7 +648,7 @@ func TestRoundTripSignatureEdges(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The model turn is current (no user message after it).
-			w, err := NewRequest(&fantasy.Request{Model: "gemini-3-flash", Messages: []fantasy.Message{fantasy.User("q"), r.Message}})
+			w, err := NewRequest(&fantasy.Request{Model: "gemini-3-flash", Messages: []fantasy.Message{fantasy.User("q"), r.Message}}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -664,8 +666,8 @@ func TestRoundTripSignatureEdges(t *testing.T) {
 	w, _ := NewRequest(&fantasy.Request{Model: "gemini-3-flash", Messages: []fantasy.Message{{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
 		{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sigA, Producer: "generatecontent:gemini-3-flash"}},
 		{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: "generatecontent:gemini-3-flash", Type: "executableCode", Data: jsontext.Value(`{"executableCode":{"code":"1"}}`)}},
-	}}}})
-	body, release, _ := Encode(w)
+	}}}}, nil)
+	body, release, _ := encode(w)
 	defer release()
 	if want := `{"contents":[{"role":"model","parts":[{"text":"","thoughtSignature":"` + sig + `"},{"executableCode":{"code":"1"}}]}]}`; string(body) != want {
 		t.Errorf("\n got %s\nwant %s", body, want)

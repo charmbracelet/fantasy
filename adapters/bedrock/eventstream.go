@@ -2,6 +2,7 @@ package bedrock
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json/jsontext"
@@ -14,20 +15,17 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// API is the name reported on Bedrock errors.
-const API = "bedrock"
-
 const (
 	preludeLen = 12 // total length, headers length, prelude CRC
 	minMessage = preludeLen + 4
-	// MaxMessage bounds one eventstream message; Bedrock chunks are a few KiB.
-	MaxMessage = 16 << 20
+	// maxMessage bounds one eventstream message; Bedrock chunks are a few KiB.
+	maxMessage = 16 << 20
 )
 
 var (
-	ErrPreludeCRC = errors.New("eventstream: prelude checksum mismatch")
-	ErrMessageCRC = errors.New("eventstream: message checksum mismatch")
-	ErrFrame      = errors.New("eventstream: malformed frame")
+	errPreludeCRC = errors.New("eventstream: prelude checksum mismatch")
+	errMessageCRC = errors.New("eventstream: message checksum mismatch")
+	errFrame      = errors.New("eventstream: malformed frame")
 )
 
 // Header value types from the eventstream spec.
@@ -77,11 +75,11 @@ func (f *frames) next() bool {
 	total := binary.BigEndian.Uint32(b)
 	hlen := binary.BigEndian.Uint32(b[4:])
 	if crc32.ChecksumIEEE(b[:8]) != binary.BigEndian.Uint32(b[8:]) {
-		f.err = ErrPreludeCRC
+		f.err = errPreludeCRC
 		return false
 	}
-	if total < minMessage || total > MaxMessage || hlen > total-minMessage {
-		f.err = ErrFrame
+	if total < minMessage || total > maxMessage || hlen > total-minMessage {
+		f.err = errFrame
 		return false
 	}
 	if uint32(cap(f.buf)) < total {
@@ -98,7 +96,7 @@ func (f *frames) next() bool {
 		return false
 	}
 	if crc32.ChecksumIEEE(b[:total-4]) != binary.BigEndian.Uint32(b[total-4:]) {
-		f.err = ErrMessageCRC
+		f.err = errMessageCRC
 		return false
 	}
 	end := preludeLen + hlen
@@ -121,7 +119,7 @@ func parseHeaders(dst []header, b []byte) ([]header, error) {
 	for len(b) > 0 {
 		n := int(b[0])
 		if len(b) < 2+n {
-			return dst, ErrFrame
+			return dst, errFrame
 		}
 		h := header{name: b[1 : 1+n], typ: b[1+n]}
 		b = b[2+n:]
@@ -140,14 +138,14 @@ func parseHeaders(dst []header, b []byte) ([]header, error) {
 			size = 16
 		case typeBytes, typeString:
 			if len(b) < 2 {
-				return dst, ErrFrame
+				return dst, errFrame
 			}
 			size = 2 + int(binary.BigEndian.Uint16(b))
 		default:
-			return dst, ErrFrame
+			return dst, errFrame
 		}
 		if len(b) < size {
-			return dst, ErrFrame
+			return dst, errFrame
 		}
 		h.value = b[:size]
 		if h.typ == typeBytes || h.typ == typeString {
@@ -159,11 +157,12 @@ func parseHeaders(dst []header, b []byte) ([]header, error) {
 	return dst, nil
 }
 
-// Decoder reads an InvokeModelWithResponseStream body and yields the
-// Anthropic JSON events inside it, or, from NewEventDecoder, any
-// eventstream body's event payloads as they are. Data and Event are only
-// valid until the next call to Next.
-type Decoder struct {
+// decoder reads an InvokeModelWithResponseStream body and yields the
+// Anthropic JSON events inside it, or, in raw mode, any eventstream body's
+// event payloads as they are (ConverseStream, whose payloads are the
+// events themselves). Data and Event are only valid until the next call to
+// Next.
+type decoder struct {
 	f     frames
 	rd    bytes.Reader
 	dec   jsontext.Decoder
@@ -172,27 +171,22 @@ type Decoder struct {
 	err   error
 	raw   bool   // payloads are the events (Converse), not base64 chunks
 	event []byte // :event-type, in raw mode
-	api   string // reported on errors instead of API; empty means API
+	api   string // the wire API, reported on errors
 }
 
-var _ sse.Source = (*Decoder)(nil)
+var _ sse.Source = (*decoder)(nil)
 
-// NewDecoder returns a Decoder over an application/vnd.amazon.eventstream
-// body. Its signature matches the api packages' Adapter.Events hook.
-func NewDecoder(r io.Reader) *Decoder { return &Decoder{f: frames{r: r}} }
-
-// NewEventDecoder returns a Decoder that yields every event message's
-// payload unchanged, with Event the :event-type header: the framing of
-// ConverseStream, whose payloads are the events themselves.
-func NewEventDecoder(r io.Reader) *Decoder { return &Decoder{f: frames{r: r}, raw: true} }
+// newDecoder returns a decoder over an application/vnd.amazon.eventstream
+// body whose errors report api.
+func newDecoder(r io.Reader, api string) *decoder { return &decoder{f: frames{r: r}, api: api} }
 
 // Data is the current event's JSON.
-func (d *Decoder) Data() []byte { return d.data }
+func (d *decoder) Data() []byte { return d.data }
 
-// Event is the :event-type header from NewEventDecoder. From NewDecoder it
-// is the event's "type" when it leads the object, as Anthropic always
-// sends it, and empty otherwise.
-func (d *Decoder) Event() []byte {
+// Event is the :event-type header in raw mode. Otherwise it is the
+// event's "type" when it leads the object, as Anthropic always sends it,
+// and empty otherwise.
+func (d *decoder) Event() []byte {
 	if d.raw {
 		return d.event
 	}
@@ -209,17 +203,11 @@ func (d *Decoder) Event() []byte {
 
 // Err is the error that stopped Next as a *fantasy.Error, or nil at a
 // clean end of stream.
-func (d *Decoder) Err() error {
-	if fe, ok := d.err.(*fantasy.Error); ok && d.api != "" && fe.API == API {
-		fe.API = d.api
-	}
-	return d.err
-}
+func (d *decoder) Err() error { return d.err }
 
-// Next advances to the next chunk event (every event, from
-// NewEventDecoder). Other event types are skipped; exceptions end the
+// Next advances to the next chunk event (every event, in raw mode). Other event types are skipped; exceptions end the
 // stream with an error.
-func (d *Decoder) Next() bool {
+func (d *decoder) Next() bool {
 	if d.raw {
 		d.data, d.event = nil, nil // they alias the frame buffer
 	} else {
@@ -227,7 +215,7 @@ func (d *Decoder) Next() bool {
 	}
 	for d.err == nil {
 		if !d.f.next() {
-			d.err = frameError(d.f.err)
+			d.err = frameError(d.api, d.f.err)
 			return false
 		}
 		switch string(d.f.header(":message-type")) {
@@ -240,17 +228,17 @@ func (d *Decoder) Next() bool {
 				continue
 			}
 			if err := d.chunk(d.f.payload); err != nil {
-				d.err = &fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "bad chunk payload", Body: bytes.Clone(d.f.payload), Cause: err}
+				d.err = &fantasy.Error{Kind: fantasy.ErrTransient, API: d.api, Message: "bad chunk payload", Body: bytes.Clone(d.f.payload), Cause: err}
 				return false
 			}
 			return true
 		case "exception":
-			d.err = exceptionError(string(d.f.header(":exception-type")), d.f.payload)
+			d.err = exceptionError(d.api, string(d.f.header(":exception-type")), d.f.payload)
 		case "error":
 			code, msg := string(d.f.header(":error-code")), string(d.f.header(":error-message"))
-			d.err = &fantasy.Error{Kind: ExceptionKind(code, msg), API: API, Code: code, Message: msg}
+			d.err = &fantasy.Error{Kind: exceptionKind(code, msg), API: d.api, Code: code, Message: cmp.Or(msg, streamErrorMessage)}
 		default:
-			d.err = &fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "eventstream message without :message-type", Cause: ErrFrame}
+			d.err = &fantasy.Error{Kind: fantasy.ErrTransient, API: d.api, Message: "eventstream message without :message-type", Cause: errFrame}
 		}
 	}
 	return false
@@ -258,7 +246,7 @@ func (d *Decoder) Next() bool {
 
 // chunk base64-decodes the "bytes" member of {"bytes":"...","p":"..."}
 // into d.data; "p" is padding Bedrock adds against length side channels.
-func (d *Decoder) chunk(payload []byte) error {
+func (d *decoder) chunk(payload []byte) error {
 	if src, ok := fastChunk(payload); ok {
 		return d.decode64(src)
 	}
@@ -267,7 +255,7 @@ func (d *Decoder) chunk(payload []byte) error {
 	if tok, err := d.dec.ReadToken(); err != nil {
 		return err
 	} else if tok.Kind() != '{' {
-		return ErrFrame
+		return errFrame
 	}
 	found := false
 	for d.dec.PeekKind() == '"' {
@@ -286,7 +274,7 @@ func (d *Decoder) chunk(payload []byte) error {
 			return err
 		}
 		if len(v) < 2 || v[0] != '"' {
-			return ErrFrame
+			return errFrame
 		}
 		src := v[1 : len(v)-1]
 		if bytes.IndexByte(src, '\\') >= 0 {
@@ -304,12 +292,12 @@ func (d *Decoder) chunk(payload []byte) error {
 		return err
 	}
 	if !found {
-		return ErrFrame
+		return errFrame
 	}
 	return nil
 }
 
-func (d *Decoder) decode64(src []byte) error {
+func (d *decoder) decode64(src []byte) error {
 	n := base64.StdEncoding.DecodedLen(len(src))
 	if cap(d.data) < n {
 		d.data = make([]byte, n)
@@ -349,12 +337,12 @@ func fastChunk(b []byte) ([]byte, bool) {
 
 func alnum(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' }
 
-func frameError(err error) error {
+func frameError(api string, err error) error {
 	if err == nil || errors.Is(err, io.EOF) {
 		return nil
 	}
-	if errors.Is(err, ErrPreludeCRC) || errors.Is(err, ErrMessageCRC) || errors.Is(err, ErrFrame) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return &fantasy.Error{Kind: fantasy.ErrTransient, API: API, Cause: err}
+	if errors.Is(err, errPreludeCRC) || errors.Is(err, errMessageCRC) || errors.Is(err, errFrame) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return &fantasy.Error{Kind: fantasy.ErrTransient, API: api, Cause: err}
 	}
-	return transport.NetError(API, err)
+	return transport.NetError(api, err)
 }

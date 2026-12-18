@@ -32,7 +32,7 @@ func TestConformance(t *testing.T) {
 		Key:   testenv.LiveKey(t, "FANTASY_ANTHROPIC_API_KEY"),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
 			c := messages.New(key)
-			c.HTTP = &http.Client{Transport: rt}
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel:  fantasytest.UnknownModel{Model: "claude-does-not-exist-1", Kind: fantasy.ErrNotFound}, // 404 not_found_error
@@ -76,7 +76,7 @@ func TestWebSearch(t *testing.T) {
 	}
 	sent := &bodies{next: rt}
 	c := messages.New(key)
-	c.HTTP = &http.Client{Transport: sent}
+	c.Transport.HTTP = &http.Client{Transport: sent}
 	a := &agent.Agent{Model: fantasytest.Check(t, messages.API, c), Request: fantasy.Request{
 		Model:     "claude-haiku-4-5-20251001",
 		MaxTokens: 1024,

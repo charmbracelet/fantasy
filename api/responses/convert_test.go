@@ -17,7 +17,7 @@ func encodeJSON(t *testing.T, r *fantasy.Request, opts *Options) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, release, err := Encode(w)
+	b, release, err := encode(w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestConvertStored(t *testing.T) {
 		{"type":"reasoning","id":"rs_1","summary":[]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"a"}]}],
 		"reasoning":{"summary":"auto"},"store":true}`)
 	// Raw reasoning text goes back only when asked, without the id.
-	got := encodeJSON(t, r, &Options{ReplayReasoningText: true})
+	got := encodeJSON(t, r, &Options{ReplayReasoning: true})
 	if !strings.Contains(got, `{"type":"reasoning","content":[{"type":"reasoning_text","text":"sum"}],"summary":[]}`) {
 		t.Errorf("%s", got)
 	}
@@ -190,7 +190,7 @@ func TestReasoningConfig(t *testing.T) {
 		"default level":          {&fantasy.ReasoningConfig{}, Options{}, `"reasoning":{"summary":"auto"},"include":["reasoning.encrypted_content"]`},
 		"summary none":           {&fantasy.ReasoningConfig{}, Options{ReasoningSummary: "none"}, `"reasoning":{},"include":["reasoning.encrypted_content"]`},
 		"stored":                 {nil, Options{Effort: "low", Store: &yes}, `"reasoning":{"effort":"low","summary":"auto"},"store":true`},
-		"include not doubled":    {&fantasy.ReasoningConfig{}, Options{Include: []string{IncludeEncryptedReasoning}}, `"include":["reasoning.encrypted_content"],"store"`},
+		"include not doubled":    {&fantasy.ReasoningConfig{}, Options{Include: []string{includeEncryptedReasoning}}, `"include":["reasoning.encrypted_content"],"store"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := encodeJSON(t, &fantasy.Request{Model: "m", Reasoning: tc.rc}, &tc.opts)

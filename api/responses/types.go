@@ -4,12 +4,13 @@
 // The wire types mirror the API closely enough to encode a request and to
 // decode a streamed or whole reply. Client implements fantasy.Model on top
 // of them; an Adapter retargets it at hosts that reuse the payloads
-// (Azure, Bedrock, the ChatGPT Codex backend).
+// (Bedrock, the ChatGPT Codex backend).
 //
 // History is replayed statelessly: Store defaults to false, reasoning
 // comes back as encrypted_content (requested with include
-// "reasoning.encrypted_content" whenever Request.Reasoning is set), and a
-// reasoning item's id travels in fantasy.Reasoning.Signature.
+// "reasoning.encrypted_content" whenever Request.Reasoning is set) in
+// fantasy.Reasoning.Encrypted, and a reasoning item's id travels in
+// fantasy.Reasoning.ID.
 package responses
 
 import "encoding/json/jsontext"
@@ -66,9 +67,9 @@ const (
 	EventError              = "error"
 )
 
-// IncludeEncryptedReasoning asks for reasoning items' encrypted_content,
+// includeEncryptedReasoning asks for reasoning items' encrypted_content,
 // which stateless (store false) replay needs.
-const IncludeEncryptedReasoning = "reasoning.encrypted_content"
+const includeEncryptedReasoning = "reasoning.encrypted_content"
 
 // Request is the body of POST /responses. Its JSON encoding is
 // hand-written (MarshalJSONTo); decoding uses the struct tags.

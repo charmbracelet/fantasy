@@ -5,9 +5,11 @@
 // The backend is stricter than api.openai.com (checked live, December
 // 2026): it requires stream true and store false, takes input only as a
 // list, and answers 400 "Unsupported parameter" to temperature, top_p,
-// user, safety_identifier and max_tool_calls. Prepare rejects those
-// locally, with Param set, instead of spending a round trip. Instructions
-// are optional; max_output_tokens, reasoning, include, text.format and
+// user, safety_identifier and max_tool_calls. The adapter drops those
+// silently, so one request works against both hosts; a request that asks
+// for store true is rejected locally with Param "store", since dropping it
+// would lose the persistence the caller asked for. Instructions are
+// optional; max_output_tokens, reasoning, include, text.format and
 // web_search work. Errors come as {"detail": "..."}, sometimes with an
 // OpenAI error object beside it; ChatGPT plan limits are 429
 // usage_limit_reached (ErrQuota, RetryAfter until the window resets).
@@ -22,50 +24,47 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// BaseURL is the Codex backend.
-const BaseURL = "https://chatgpt.com/backend-api/codex"
+// Name names this adapter, as Description and logs may want it; errors
+// report the wire API ("responses") instead.
+const Name = "codex"
 
-// Originator identifies the client to the backend, which attributes usage
-// by it.
-const Originator = "fantasy"
+// DefaultBaseURL is the Codex backend.
+const DefaultBaseURL = "https://chatgpt.com/backend-api/codex"
+
+// DefaultOriginator identifies the client to the backend, which
+// attributes usage by it. Replace it with
+// c.Transport.Header.Set("Originator", name).
+const DefaultOriginator = "fantasy"
 
 // New returns a Responses client for the Codex backend authorized with an
-// OAuth access token and the ChatGPT account it belongs to. Access tokens
-// expire; refresh them and swap Auth, or set Auth to a refreshing
+// OAuth access token and the ChatGPT account it belongs to. Unlike the
+// other constructors the credential comes first: the account ID is a
+// routing header that travels with the token. Access tokens expire;
+// refresh them and swap Transport.Auth, or set it to a refreshing
 // transport.Authorizer.
 func New(accessToken, accountID string) *responses.Client {
 	return &responses.Client{
-		Client: transport.Client{
-			BaseURL: BaseURL,
+		Transport: transport.Client{
+			BaseURL: DefaultBaseURL,
 			Auth:    transport.Bearer(accessToken),
-			Header:  http.Header{"Chatgpt-Account-Id": {accountID}, "Originator": {Originator}},
+			Header:  http.Header{"Chatgpt-Account-Id": {accountID}, "Originator": {DefaultOriginator}},
 		},
 		Adapter: Adapter(),
 	}
 }
 
 // Adapter returns the Codex hooks, for clients built by hand.
-func Adapter() responses.Adapter { return responses.Adapter{Prepare: Prepare} }
+func Adapter() responses.Adapter { return responses.Adapter{Prepare: prepare} }
 
-// Prepare rejects request members the backend refuses.
-func Prepare(_ context.Context, _ *fantasy.Request, w *responses.Request, _ http.Header) (string, error) {
-	bad := ""
-	switch {
-	case w.Store != nil && *w.Store:
-		bad = "store"
-	case w.Temperature != nil:
-		bad = "temperature"
-	case w.TopP != nil:
-		bad = "top_p"
-	case w.User != "":
-		bad = "user"
-	case w.SafetyIdentifier != "":
-		bad = "safety_identifier"
-	case w.MaxToolCalls != 0:
-		bad = "max_tool_calls"
+// prepare drops the members the backend refuses and forces store false.
+func prepare(_ context.Context, c *responses.Call) error {
+	w := c.Request
+	if w.Store != nil && *w.Store {
+		return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: responses.API, Param: "store", Message: "the Codex backend does not accept store true"}
 	}
-	if bad != "" {
-		return "", &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: responses.API, Param: bad, Message: "the Codex backend does not accept " + bad}
-	}
-	return "", nil
+	no := false
+	w.Store = &no
+	w.Temperature, w.TopP = nil, nil
+	w.User, w.SafetyIdentifier, w.MaxToolCalls = "", "", 0
+	return nil
 }

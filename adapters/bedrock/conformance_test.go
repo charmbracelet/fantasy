@@ -10,6 +10,7 @@ import (
 	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
+	"charm.land/fantasy/v2/transport"
 )
 
 // TestConformance replays testdata/cassettes/v2/bedrock; record with
@@ -22,8 +23,8 @@ func TestConformance(t *testing.T) {
 		Model: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
 		Key:   testenv.LiveKey(t, "FANTASY_BEDROCK_API_KEY"),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
-			c := bedrock.New("us-east-1", bedrock.APIKey(key))
-			c.HTTP = &http.Client{Transport: rt}
+			c := bedrock.NewMessages("us-east-1", transport.Bearer(key))
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel:  fantasytest.UnknownModel{Model: "us.anthropic.claude-does-not-exist-v1:0", Kind: fantasy.ErrInvalidRequest}, // 400 ValidationException "The provided model identifier is invalid."

@@ -27,11 +27,11 @@ func BenchmarkEncode(b *testing.B) {
 	var n int
 	b.ReportAllocs()
 	for b.Loop() {
-		w, err := NewRequest(req)
+		w, err := NewRequest(req, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
-		body, release, err := Encode(w)
+		body, release, err := encode(w)
 		if err != nil {
 			b.Fatal(err)
 		}

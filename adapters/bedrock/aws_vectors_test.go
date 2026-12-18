@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"charm.land/fantasy/v2/api/messages"
 )
 
 // The vectors in testdata/aws are aws-sdk-go-v2's eventstream test suite
@@ -104,10 +106,10 @@ func TestAWSVectorsPositive(t *testing.T) {
 
 func TestAWSVectorsNegative(t *testing.T) {
 	want := map[string]error{
-		"corrupted_header_len": ErrPreludeCRC,
-		"corrupted_headers":    ErrMessageCRC,
-		"corrupted_length":     ErrPreludeCRC,
-		"corrupted_payload":    ErrMessageCRC,
+		"corrupted_header_len": errPreludeCRC,
+		"corrupted_headers":    errMessageCRC,
+		"corrupted_length":     errPreludeCRC,
+		"corrupted_payload":    errMessageCRC,
 	}
 	for name, sentinel := range want {
 		t.Run(name, func(t *testing.T) {
@@ -117,7 +119,7 @@ func TestAWSVectorsNegative(t *testing.T) {
 			}
 			// The decoded file holds the expected error text.
 			msg, _ := os.ReadFile(filepath.Join("testdata/aws/decoded/negative", name))
-			d := NewDecoder(bytes.NewReader(enc))
+			d := newDecoder(bytes.NewReader(enc), messages.API)
 			if d.Next() {
 				t.Fatal("decoded a corrupt message")
 			}

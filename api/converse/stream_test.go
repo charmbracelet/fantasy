@@ -307,7 +307,7 @@ func TestFinishReason(t *testing.T) {
 		"content_filtered": fantasy.FinishContentFilter, "guardrail_intervened": fantasy.FinishContentFilter,
 		"malformed_tool_use": fantasy.FinishUnknown, "": fantasy.FinishUnknown,
 	} {
-		if got := FinishReason(stop); got != want {
+		if got := finishReason(stop); got != want {
 			t.Errorf("%q: %v, want %v", stop, got, want)
 		}
 	}
@@ -319,7 +319,7 @@ type roundTrip func(*http.Request) (*http.Response, error)
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func jsonClient(status int, header http.Header, body string, got *[]*http.Request) *Client {
-	return &Client{Client: transport.Client{BaseURL: "https://bedrock-runtime.us-east-1.amazonaws.com", HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	return &Client{Transport: transport.Client{BaseURL: "https://bedrock-runtime.us-east-1.amazonaws.com", HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		b, _ := io.ReadAll(r.Body)
 		r.Body.Close()
 		r.Body = io.NopCloser(bytes.NewReader(b))
@@ -364,12 +364,29 @@ func TestHTTPErrors(t *testing.T) {
 		t.Fatalf("%#v", err)
 	}
 	// An Error hook replaces the built-in classification.
-	c.Adapter.Error = func(se *transport.StatusError) *fantasy.Error {
+	c.Adapter.Error = func(se *transport.StatusError) error {
 		return &fantasy.Error{Kind: fantasy.ErrNotFound, API: "hook"}
 	}
 	_, err = fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "nope", Messages: []fantasy.Message{fantasy.User("hi")}})
 	if fantasy.KindOf(err) != fantasy.ErrNotFound {
 		t.Fatal(err)
+	}
+	// A typed nil *fantasy.Error from the hook means the default, not a
+	// nil error that would read as success.
+	c.Adapter.Error = func(se *transport.StatusError) error {
+		var fe *fantasy.Error
+		return fe
+	}
+	_, err = fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "nope", Messages: []fantasy.Message{fantasy.User("hi")}})
+	if fe, ok := errors.AsType[*fantasy.Error](err); !ok || fe == nil || fe.Kind != fantasy.ErrInvalidRequest || fe.API != API {
+		t.Fatalf("typed nil from Error: %#v", err)
+	}
+	// Any other error becomes the Cause of the default classification.
+	hookErr := errors.New("hook")
+	c.Adapter.Error = func(se *transport.StatusError) error { return hookErr }
+	_, err = fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "nope", Messages: []fantasy.Message{fantasy.User("hi")}})
+	if !errors.Is(err, hookErr) || fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+		t.Fatalf("plain error from Error: %#v", err)
 	}
 	if _, err := fantasy.Generate(t.Context(), c, &fantasy.Request{}); fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
 		t.Fatal("empty model accepted", err)
@@ -379,7 +396,7 @@ func TestHTTPErrors(t *testing.T) {
 func TestStreamingPathAndStop(t *testing.T) {
 	var reqs []*http.Request
 	c := jsonClient(200, http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}}, "", &reqs)
-	c.Adapter.Events = func(io.Reader) sse.Source {
+	c.Adapter.Events = func(*http.Response) sse.Source {
 		return &source{evs: []ev{evStart, {EventContentBlockDelta, `{"contentBlockIndex":0,"delta":{"text":"a"}}`},
 			{EventContentBlockDelta, `{"contentBlockIndex":0,"delta":{"text":"b"}}`}}}
 	}

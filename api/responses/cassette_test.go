@@ -321,11 +321,11 @@ func replayCassette(t *testing.T, path string) {
 	rp := cassette.NewReplayer(is)
 	base, _ := strings.CutSuffix(is[0].Request.URL, DefaultPath)
 	var urls []string
-	c := &Client{Client: transport.Client{BaseURL: base, HTTP: &http.Client{Transport: spy{rp, &urls}}, Auth: transport.Bearer("test")}}
+	c := &Client{Transport: transport.Client{BaseURL: base, HTTP: &http.Client{Transport: spy{rp, &urls}}, Auth: transport.Bearer("test")}}
 	stream := is[0].IsStream()
-	c.Adapter.Prepare = func(_ context.Context, _ *fantasy.Request, r *Request, _ http.Header) (string, error) {
-		r.Stream = stream // the non-streaming cassettes exercise the JSON path
-		return "", nil
+	c.Adapter.Prepare = func(_ context.Context, c *Call) error {
+		c.Request.Stream = stream // the non-streaming cassettes exercise the JSON path
+		return nil
 	}
 	req, user := toRequest(t, is[0].Request.Body)
 	msgs := []fantasy.Message{user}

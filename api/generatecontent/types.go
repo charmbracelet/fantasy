@@ -1,9 +1,11 @@
 // Package generatecontent speaks Google's Gemini generateContent API
 // (POST /models/{model}:streamGenerateContent?alt=sse).
 //
-// The wire types are exported and complete enough to decode and encode
-// either side of the API. Client implements fantasy.Model on top of them;
-// an Adapter retargets it at hosts that reuse the payloads (Vertex AI).
+// The wire types are exported. The client's direction is hand-written and
+// tested: Request encodes, Response decodes. The other direction falls
+// back to the struct tags and is not a supported server codec. Client
+// implements fantasy.Model on top of them; an Adapter retargets it at
+// hosts that reuse the payloads (Vertex AI).
 //
 // Thought signatures are opaque bytes the model attaches to any part. A
 // signature on a thought part stays on its reasoning part; one on any other
@@ -59,16 +61,16 @@ const (
 // SkipSignature is the documented placeholder thoughtSignature for function
 // calls the model did not produce (history from another model); it turns
 // off signature validation for that call. It is URL-safe base64, so as a
-// Part.ThoughtSignature it is SkipSignatureBytes(), which the encoder
-// writes back as exactly this string.
+// Part.ThoughtSignature it is these bytes base64url-decoded, which the
+// encoder writes back as exactly this string.
 const SkipSignature = "skip_thought_signature_validator"
 
 // skipStd is SkipSignature in the standard alphabet, as Encode first
 // writes it.
 const skipStd = "skip/thought/signature/validator"
 
-// SkipSignatureBytes returns SkipSignature decoded.
-func SkipSignatureBytes() []byte {
+// skipSignatureBytes returns SkipSignature decoded.
+func skipSignatureBytes() []byte {
 	b, _ := base64.URLEncoding.DecodeString(SkipSignature)
 	return b
 }

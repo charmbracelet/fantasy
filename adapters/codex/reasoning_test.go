@@ -47,7 +47,7 @@ func client(t *testing.T) (*responses.Client, *bodies) {
 	}
 	b := &bodies{rt: rt}
 	c := codex.New(tok, account)
-	c.HTTP = &http.Client{Transport: b}
+	c.Transport.HTTP = &http.Client{Transport: b}
 	return c, b
 }
 
@@ -120,7 +120,7 @@ func TestReasoningReplay(t *testing.T) {
 	if it := w.Input[1]; it["id"] != rs.ID || it["encrypted_content"] != string(rs.Encrypted) {
 		t.Errorf("replayed reasoning %v", it)
 	}
-	if len(w.Include) != 1 || w.Include[0] != responses.IncludeEncryptedReasoning {
+	if len(w.Include) != 1 || w.Include[0] != "reasoning.encrypted_content" {
 		t.Errorf("include %v", w.Include)
 	}
 }

@@ -84,8 +84,8 @@ func TestGeminiRequest(t *testing.T) {
 		{"us-central1", "projects/q/locations/us-central1/endpoints/123", "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/q/locations/us-central1/endpoints/123:streamGenerateContent?alt=sse", false},
 	} {
 		f := &fake{status: 200, body: geminiOK}
-		c := vertex.NewGemini("p", tc.location, static("tok"))
-		c.HTTP = &http.Client{Transport: f}
+		c := vertex.NewGenerateContent("p", tc.location, static("tok"))
+		c.Transport.HTTP = &http.Client{Transport: f}
 		req := fantasy.Request{Model: tc.model, Messages: history(), Extra: map[string]jsontext.Value{"labels": jsontext.Value(`{"team":"x"}`)}}
 		r, err := fantasy.Generate(t.Context(), c, &req)
 		if err != nil {
@@ -123,8 +123,8 @@ func TestGeminiRequest(t *testing.T) {
 
 func TestAnthropicRequest(t *testing.T) {
 	f := &fake{status: 200, body: claudeOK}
-	c := vertex.NewAnthropic("p", "us-east5", static("tok"))
-	c.HTTP = &http.Client{Transport: f}
+	c := vertex.NewMessages("p", "us-east5", static("tok"))
+	c.Transport.HTTP = &http.Client{Transport: f}
 	extra := map[string]jsontext.Value{"metadata": jsontext.Value(`{"user_id":"u"}`)}
 	req := fantasy.Request{Model: "claude-sonnet-4-5@20250929", MaxTokens: 10, Messages: history(), Extra: extra,
 		Options: []fantasy.Option{&messages.Options{Betas: []string{"context-1m-2025-08-07"}}}}
@@ -147,7 +147,7 @@ func TestAnthropicRequest(t *testing.T) {
 	if err := json.Unmarshal(f.sent, &body); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := body["model"]; ok || body["anthropic_version"] != vertex.AnthropicVersion || body["stream"] != true || body["metadata"] == nil {
+	if _, ok := body["model"]; ok || body["anthropic_version"] != "vertex-2023-10-16" || body["stream"] != true || body["metadata"] == nil {
 		t.Errorf("body %s", f.sent)
 	}
 	if len(extra) != 1 {
@@ -160,7 +160,7 @@ func TestAnthropicRequest(t *testing.T) {
 	if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(f.sent, []byte(`"model"`)) || !bytes.Contains(f.sent, []byte(`"anthropic_version":"`+vertex.AnthropicVersion+`"`)) {
+	if bytes.Contains(f.sent, []byte(`"model"`)) || !bytes.Contains(f.sent, []byte(`"anthropic_version":"vertex-2023-10-16"`)) {
 		t.Errorf("body %s", f.sent)
 	}
 	if len(extra) != 1 || string(extra["model"]) != `"claude-x"` {
@@ -188,8 +188,8 @@ func TestExpress(t *testing.T) {
 		{"projects/q/locations/l/endpoints/1", "projects/q/locations/l/cachedContents/c", base + "projects/q/locations/l/endpoints/1:streamGenerateContent?alt=sse", "projects/q/locations/l/cachedContents/c"},
 	} {
 		f := &fake{status: 200, body: geminiOK}
-		c := vertex.NewGeminiExpress("k3y")
-		c.HTTP = &http.Client{Transport: f}
+		c := vertex.NewGenerateContentExpress("k3y")
+		c.Transport.HTTP = &http.Client{Transport: f}
 		req := fantasy.Request{Model: tc.model, Messages: history(), Options: []fantasy.Option{&generatecontent.Options{CachedContent: tc.cache}}}
 		if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
 			t.Fatal(err)
@@ -222,11 +222,11 @@ func TestModelNames(t *testing.T) {
 		{"projects/q/locations/l/endpoints/123", "/projects/q/locations/l/endpoints/123", "/projects/q/locations/l/endpoints/123"},
 	} {
 		g := &fake{status: 200, body: geminiOK}
-		gc := vertex.NewGemini("p", "us-east5", static("tok"))
-		gc.HTTP = &http.Client{Transport: g}
+		gc := vertex.NewGenerateContent("p", "us-east5", static("tok"))
+		gc.Transport.HTTP = &http.Client{Transport: g}
 		a := &fake{status: 200, body: claudeOK}
-		ac := vertex.NewAnthropic("p", "us-east5", static("tok"))
-		ac.HTTP = &http.Client{Transport: a}
+		ac := vertex.NewMessages("p", "us-east5", static("tok"))
+		ac.Transport.HTTP = &http.Client{Transport: a}
 		req := fantasy.Request{Model: tc.model, MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
 		if _, err := fantasy.Generate(t.Context(), gc, &req); err != nil {
 			t.Fatal(err)
@@ -255,8 +255,8 @@ func TestCachedContent(t *testing.T) {
 		"a/b/c": "a/b/c",
 	} {
 		f := &fake{status: 200, body: geminiOK}
-		c := vertex.NewGemini("p", "us-east5", static("tok"))
-		c.HTTP = &http.Client{Transport: f}
+		c := vertex.NewGenerateContent("p", "us-east5", static("tok"))
+		c.Transport.HTTP = &http.Client{Transport: f}
 		opts := &generatecontent.Options{CachedContent: name}
 		req := fantasy.Request{Model: "g", Messages: []fantasy.Message{fantasy.User("hi")}, Options: []fantasy.Option{opts}}
 		if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
@@ -291,10 +291,10 @@ func TestPrepareErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fake{status: 200, body: geminiOK}
-			g := vertex.NewGemini(tc.project, "us-east5", vertex.TokenAuth(tc.auth))
-			g.HTTP = &http.Client{Transport: f}
-			a := vertex.NewAnthropic(tc.project, "us-east5", vertex.TokenAuth(tc.auth))
-			a.HTTP = &http.Client{Transport: f}
+			g := vertex.NewGenerateContent(tc.project, "us-east5", vertex.TokenAuth(tc.auth))
+			g.Transport.HTTP = &http.Client{Transport: f}
+			a := vertex.NewMessages(tc.project, "us-east5", vertex.TokenAuth(tc.auth))
+			a.Transport.HTTP = &http.Client{Transport: f}
 			for _, m := range []fantasy.Model{g, a} {
 				_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: tc.model, MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}})
 				fe, ok := errors.AsType[*fantasy.Error](err)
@@ -346,12 +346,12 @@ func TestErrors(t *testing.T) {
 			f := &fake{status: tc.status, ctype: "application/json", body: tc.body}
 			var m fantasy.Model
 			if tc.claude {
-				c := vertex.NewAnthropic("p", "us-east5", static("tok"))
-				c.HTTP = &http.Client{Transport: f}
+				c := vertex.NewMessages("p", "us-east5", static("tok"))
+				c.Transport.HTTP = &http.Client{Transport: f}
 				m = c
 			} else {
-				c := vertex.NewGemini("p", "us-east5", static("tok"))
-				c.HTTP = &http.Client{Transport: f}
+				c := vertex.NewGenerateContent("p", "us-east5", static("tok"))
+				c.Transport.HTTP = &http.Client{Transport: f}
 				m = c
 			}
 			_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: "x", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}})

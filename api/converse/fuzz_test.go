@@ -39,7 +39,7 @@ func FuzzStreamEvent(f *testing.F) {
 		if err != nil {
 			t.Fatalf("reflective ok, hand decoder failed: %v\n%s", err, data)
 		}
-		got.Type, got.Delta.Kind = "", 0
+		got.Type, got.Delta.kind = "", 0
 		// The hand decoder skips padding and members it does not use.
 		ref.Start.ToolUse.Type = got.Start.ToolUse.Type
 		if !reflect.DeepEqual(got, ref) {

@@ -10,6 +10,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/converse"
+	"charm.land/fantasy/v2/transport"
 )
 
 func converseFrame(typ, payload string) []byte {
@@ -36,7 +37,7 @@ func converseBody(extra ...[]byte) []byte {
 }
 
 func TestEventDecoder(t *testing.T) {
-	d := NewEventDecoder(bytes.NewReader(converseBody()))
+	d := newRawDecoder(bytes.NewReader(converseBody()))
 	var types, data []string
 	for d.Next() {
 		types = append(types, string(d.Event()))
@@ -52,7 +53,7 @@ func TestEventDecoder(t *testing.T) {
 		t.Fatal(data[1])
 	}
 	// The InvokeModel decoder still skips non-chunk events.
-	if d := NewDecoder(bytes.NewReader(converseBody())); d.Next() || d.Err() != nil {
+	if d := newMessagesDecoder(bytes.NewReader(converseBody())); d.Next() || d.Err() != nil {
 		t.Fatalf("chunk decoder yielded %q (%v)", d.Data(), d.Err())
 	}
 }
@@ -60,8 +61,8 @@ func TestEventDecoder(t *testing.T) {
 func TestNewConverse(t *testing.T) {
 	meta := converseFrame("metadata", `{"metrics":{"latencyMs":546},"p":"a","usage":{"inputTokens":2,"outputTokens":20,"serverToolUsage":{},"totalTokens":22}}`)
 	var path string
-	c := NewConverse("eu-west-1", APIKey("k"))
-	c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	c := NewConverse("eu-west-1", transport.Bearer("k"))
+	c.Transport.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		path = r.URL.Host + r.URL.EscapedPath()
 		if r.Header.Get("Authorization") != "Bearer k" {
 			t.Errorf("auth %q", r.Header.Get("Authorization"))
@@ -108,8 +109,8 @@ func TestNewConverseErrors(t *testing.T) {
 			[]byte(`{"Message":"Invalid API Key format"}`), fantasy.ErrAuth},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := NewConverse("us-east-1", APIKey("k"))
-			c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			c := NewConverse("us-east-1", transport.Bearer("k"))
+			c.Transport.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				r.Body.Close()
 				return &http.Response{StatusCode: tc.status, Header: tc.header, Body: io.NopCloser(bytes.NewReader(tc.body)), Request: r}, nil
 			})}
@@ -135,7 +136,7 @@ func FuzzEventDecoder(f *testing.F) {
 	f.Add(converseBody(exceptionFrame("throttlingException", `{"message":"m"}`)))
 	f.Add(rawFrame(nil, nil))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		d := NewEventDecoder(bytes.NewReader(b))
+		d := newRawDecoder(bytes.NewReader(b))
 		n := 0
 		for d.Next() {
 			n += len(d.Data()) + len(d.Event())

@@ -15,11 +15,11 @@ var encodePool sync.Pool
 
 type encodeBuffer struct{ b []byte }
 
-// Encode returns r's JSON in a pooled buffer. Call release when the bytes
+// encode returns r's JSON in a pooled buffer. Call release when the bytes
 // are no longer needed; the slice must not be used after that. Raw values
 // (schemas, args, Extra) are compacted and their strings canonicalized, so
 // the body equals json.Marshal(r) byte for byte.
-func Encode(r *Request) (body []byte, release func(), err error) {
+func encode(r *Request) (body []byte, release func(), err error) {
 	eb, _ := encodePool.Get().(*encodeBuffer)
 	if eb == nil {
 		eb = new(encodeBuffer)
@@ -182,7 +182,7 @@ func (e *enc) part(p *Part) {
 }
 
 // base64 appends b as a JSON string in standard base64, the encoding
-// json.Marshal uses for []byte; SkipSignatureBytes is the one exception.
+// json.Marshal uses for []byte; the SkipSignature bytes are the one exception.
 func (e *enc) base64(b []byte) {
 	e.B = append(e.B, '"')
 	start := len(e.B)
@@ -199,7 +199,7 @@ func writeTo(je *jsontext.Encoder, f func(*enc)) error {
 	return jsonw.WriteTo(je, &e.Enc)
 }
 
-// MarshalJSONTo writes r with the same rules as Encode.
+// MarshalJSONTo writes r with the same rules as the client.
 func (r *Request) MarshalJSONTo(je *jsontext.Encoder) error {
 	return writeTo(je, func(e *enc) { e.request(r) })
 }

@@ -33,9 +33,9 @@ func (f rt) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestAuthorize(t *testing.T) {
 	src := &source{}
-	c := vertex.NewGemini("p", "global", googleauth.New(src))
+	c := vertex.NewGenerateContent("p", "global", googleauth.New(src))
 	var auth []string
-	c.HTTP = &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
+	c.Transport.HTTP = &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
 		auth = append(auth, r.Header.Get("Authorization"))
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Request: r,
 			Body: io.NopCloser(strings.NewReader("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"))}, nil
@@ -52,8 +52,8 @@ func TestAuthorize(t *testing.T) {
 
 func TestTokenError(t *testing.T) {
 	boom := errors.New("refresh failed")
-	c := vertex.NewAnthropic("p", "global", googleauth.New(&source{err: boom}))
-	c.HTTP = &http.Client{Transport: rt(func(*http.Request) (*http.Response, error) { t.Fatal("sent"); return nil, nil })}
+	c := vertex.NewMessages("p", "global", googleauth.New(&source{err: boom}))
+	c.Transport.HTTP = &http.Client{Transport: rt(func(*http.Request) (*http.Response, error) { t.Fatal("sent"); return nil, nil })}
 	_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "claude", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}})
 	if fantasy.KindOf(err) != fantasy.ErrAuth || !errors.Is(err, boom) {
 		t.Errorf("%v", err)

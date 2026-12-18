@@ -15,13 +15,14 @@ import (
 	"charm.land/fantasy/v2/api/chatcompletions"
 	"charm.land/fantasy/v2/internal/cassette"
 	"charm.land/fantasy/v2/internal/testenv"
+	"charm.land/fantasy/v2/transport"
 )
 
 var chatModels = []string{"openai.gpt-oss-20b-1:0", "qwen.qwen3-32b-v1:0"}
 
 func liveChat(t *testing.T, key string) *chatcompletions.Client {
 	t.Helper()
-	c := bedrock.NewChat("us-east-1", bedrock.APIKey(key))
+	c := bedrock.NewChatCompletions("us-east-1", transport.Bearer(key))
 	rec := &cassette.Recorder{}
 	c.Transport.HTTP = &http.Client{Transport: rec}
 	t.Cleanup(func() {

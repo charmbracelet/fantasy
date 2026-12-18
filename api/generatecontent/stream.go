@@ -11,9 +11,9 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// FinishReason maps a finishReason. Tool calls are decided by the stream:
+// finishReason maps a finishReason. Tool calls are decided by the stream:
 // Gemini finishes a function-call turn with STOP.
-func FinishReason(reason string) fantasy.FinishReason {
+func finishReason(reason string) fantasy.FinishReason {
 	switch reason {
 	case FinishStop:
 		return fantasy.FinishStop
@@ -26,11 +26,11 @@ func FinishReason(reason string) fantasy.FinishReason {
 	return fantasy.FinishUnknown
 }
 
-// Usage maps usage metadata. Output includes thoughts: candidates
+// mapUsage maps usage metadata. Output includes thoughts: candidates
 // already counts them on some surfaces (older AI Studio, flipped by
 // preview models) and not on others (Vertex, current AI Studio), so the
 // total decides, defaulting to the documented disjoint sum.
-func Usage(u *UsageMetadata) fantasy.Usage {
+func mapUsage(u *UsageMetadata) fantasy.Usage {
 	in := u.PromptTokenCount + u.ToolUsePromptTokenCount
 	out := u.CandidatesTokenCount
 	if u.ThoughtsTokenCount > 0 && in+out != u.TotalTokenCount {
@@ -88,7 +88,7 @@ func newStream(model string, resp *http.Response) *stream {
 // chunk processes one response and reports whether to keep going.
 func (s *stream) chunk(r *Response, yield func(fantasy.Event, error) bool) bool {
 	if r.Error != nil {
-		s.err = statusFromBody(r.Error, s.header)
+		s.err = statusFromBody(r.Error)
 		return false
 	}
 	if b := r.PromptFeedback.BlockReason; b != "" {
@@ -312,7 +312,7 @@ func (s *stream) end(yield func(fantasy.Event, error) bool) {
 		s.err = &fantasy.Error{Kind: fantasy.ErrReasoningRejected, API: API, Code: s.finish, Message: "the model rejected the request for a missing thought signature"}
 	}
 	if s.err != nil {
-		yield(fantasy.Event{}, s.err)
+		yield(fantasy.Event{}, s.fail(s.err))
 		return
 	}
 	if !s.close(yield) || !s.release(s.finish == FinishMaxTokens, yield) {
@@ -320,13 +320,13 @@ func (s *stream) end(yield func(fantasy.Event, error) bool) {
 	}
 	um, err := parseUsage(s.usage)
 	if err != nil {
-		yield(fantasy.Event{}, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed usageMetadata", Body: clone(s.usage), Cause: err})
+		yield(fantasy.Event{}, s.fail(&fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed usageMetadata", Body: clone(s.usage), Cause: err}))
 		return
 	}
-	if u := Usage(&um); u != (fantasy.Usage{}) && !yield(fantasy.Event{Kind: fantasy.EventUsage, Usage: &u}, nil) {
+	if u := mapUsage(&um); u != (fantasy.Usage{}) && !yield(fantasy.Event{Kind: fantasy.EventUsage, Usage: &u}, nil) {
 		return
 	}
-	f := FinishReason(s.finish)
+	f := finishReason(s.finish)
 	if s.calls && f == fantasy.FinishStop {
 		f = fantasy.FinishToolCalls
 	}
@@ -339,7 +339,14 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 		dec chunkDecoder
 		r   Response
 	)
+	ka, _ := src.(sse.Commenter)
 	for src.Next() {
+		if ka != nil && ka.Comment() {
+			if !yield(fantasy.Event{Kind: fantasy.EventKeepalive}, nil) {
+				return
+			}
+			continue
+		}
 		if err := dec.decode(src.Data(), &r); err != nil {
 			s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed stream chunk", Body: clone(src.Data()), Cause: err}
 			break
@@ -378,6 +385,20 @@ func (s *stream) replay(rs []Response, yield func(fantasy.Event, error) bool) {
 }
 
 func clone(b []byte) []byte { return append([]byte(nil), b...) }
+
+// fail completes an error that ends the stream with the response's
+// headers and request id, as status errors carry them.
+func (s *stream) fail(err error) error {
+	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
+		if fe.Header == nil {
+			fe.Header = s.header
+		}
+		if fe.RequestID == "" {
+			fe.RequestID = transport.RequestID(s.header)
+		}
+	}
+	return err
+}
 
 // finishInfo returns the Info for EventFinish: the raw stop reason and
 // any trailers, or nil when there is neither.

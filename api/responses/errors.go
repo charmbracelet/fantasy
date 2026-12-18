@@ -2,8 +2,6 @@ package responses
 
 import (
 	"bytes"
-	"errors"
-	"net/http"
 	"strings"
 	"time"
 
@@ -78,18 +76,8 @@ func classify(fe *fantasy.Error, e *ErrorBody) {
 	}
 }
 
-// statusError turns a non-2xx response into a *fantasy.Error.
-func statusError(err error) error {
-	se, ok := errors.AsType[*transport.StatusError](err)
-	if !ok {
-		return transport.NetError(API, err)
-	}
-	return ClassifyStatus(se)
-}
-
-// ClassifyStatus maps a non-2xx response with an OpenAI-shaped body, for
-// adapters that wrap this API.
-func ClassifyStatus(se *transport.StatusError) *fantasy.Error {
+// classifyStatus maps a non-2xx response with an OpenAI-shaped body.
+func classifyStatus(se *transport.StatusError) *fantasy.Error {
 	e := parseError(se.Body)
 	msg := e.Message
 	if msg == "" {
@@ -108,29 +96,15 @@ func ClassifyStatus(se *transport.StatusError) *fantasy.Error {
 }
 
 // streamError maps an error event or response.failed received after a
-// 2xx status. A failure the server reports without a known code is
-// transient: response.failed most often means a server-side fault.
-func streamError(e *ErrorBody, data []byte, resp *http.Response) *fantasy.Error {
+// 2xx status. A code this package does not know stays ErrUnknown.
+func streamError(e *ErrorBody, data []byte) *fantasy.Error {
 	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: e.Message, Body: bytes.Clone(data)}
 	classify(fe, e)
-	if fe.Kind == fantasy.ErrUnknown {
-		fe.Kind = fantasy.ErrTransient
-	}
-	if resp != nil {
-		fe.Header = resp.Header
-		fe.RequestID = requestID(resp.Header)
-	}
 	if fe.Message == "" {
-		fe.Message = "error in response stream"
+		fe.Message = streamErrorMessage
 	}
 	return fe
 }
 
-func requestID(h http.Header) string {
-	for _, k := range [...]string{"X-Request-Id", "X-Oai-Request-Id", "X-Amzn-Requestid", "Apim-Request-Id"} {
-		if v := h.Get(k); v != "" {
-			return v
-		}
-	}
-	return ""
-}
+// streamErrorMessage is the message of an in-stream error that has none.
+const streamErrorMessage = "error in stream"

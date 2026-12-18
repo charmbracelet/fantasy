@@ -12,6 +12,7 @@ import (
 	"charm.land/fantasy/v2/api/responses"
 	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
+	"charm.land/fantasy/v2/transport"
 )
 
 // responsesClient records to, or replays, testdata/cassettes/v2/bedrock-responses/<test>.json.
@@ -27,8 +28,8 @@ func responsesClient(t *testing.T) *responses.Client {
 	} else {
 		rt = fantasytest.Replay(t, path)
 	}
-	c := bedrock.NewResponses("us-east-1", bedrock.APIKey(key))
-	c.HTTP = &http.Client{Transport: spyBodies{rt, &sentBodies}}
+	c := bedrock.NewResponses("us-east-1", transport.Bearer(key))
+	c.Transport.HTTP = &http.Client{Transport: spyBodies{rt, &sentBodies}}
 	sentBodies = nil
 	return c
 }
@@ -93,7 +94,7 @@ func TestResponsesReasoningReplay(t *testing.T) {
 	if err := json.Unmarshal(sentBodies[1], &w); err != nil {
 		t.Fatal(err)
 	}
-	if len(w.Include) != 1 || w.Include[0] != responses.IncludeEncryptedReasoning {
+	if len(w.Include) != 1 || w.Include[0] != "reasoning.encrypted_content" {
 		t.Errorf("include %v", w.Include)
 	}
 	var types []string

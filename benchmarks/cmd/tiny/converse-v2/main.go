@@ -17,7 +17,7 @@ import (
 
 func main() {
 	auth := awsauth.NewSigV4(credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "secret", ""), "us-east-1")
-	m := &converse.Client{Client: transport.Client{BaseURL: os.Args[1], Auth: auth}, Adapter: bedrock.ConverseAdapter()}
+	m := &converse.Client{Transport: transport.Client{BaseURL: os.Args[1], Auth: auth}, Adapter: bedrock.ConverseAdapter()}
 	req := &fantasy.Request{Model: "us.anthropic.claude-haiku-4-5-20251001-v1:0", MaxTokens: 64, Messages: []fantasy.Message{fantasy.User("hi")}}
 	for ev, err := range m.Stream(context.Background(), req) {
 		if err != nil {

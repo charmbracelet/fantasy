@@ -166,7 +166,7 @@ func TestStreamErrors(t *testing.T) {
 		"flat error event":   {sseBody(evCreated, `{"type":"error","code":"rate_limit_exceeded","message":"slow down","param":null,"sequence_number":2}`), fantasy.ErrRateLimit, "rate_limit_exceeded"},
 		"nested error event": {sseBody(`{"type":"error","error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"too long"}}`), fantasy.ErrContextOverflow, "context_length_exceeded"},
 		"failed":             {sseBody(evCreated, `{"type":"response.failed","response":{"id":"r","status":"failed","error":{"code":"server_error","message":"boom"}}}`), fantasy.ErrTransient, "server_error"},
-		"failed, no code":    {sseBody(evCreated, `{"type":"response.failed","response":{"id":"r","status":"failed","error":{"message":"?"}}}`), fantasy.ErrTransient, ""},
+		"failed, no code":    {sseBody(evCreated, `{"type":"response.failed","response":{"id":"r","status":"failed","error":{"message":"?"}}}`), fantasy.ErrUnknown, ""},
 		"encrypted rejected": {sseBody(`{"type":"error","code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}`), fantasy.ErrReasoningRejected, "invalid_encrypted_content"},
 		"quota":              {sseBody(`{"type":"error","code":"insufficient_quota","message":"no"}`), fantasy.ErrQuota, "insufficient_quota"},
 		"cut off":            {sseBody(evCreated), fantasy.ErrTransient, ""},
@@ -202,7 +202,7 @@ func TestStatusErrors(t *testing.T) {
 		"html":              {502, `<html>bad gateway</html>`, fantasy.ErrTransient},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fe := ClassifyStatus(&transport.StatusError{Status: tc.status, Header: http.Header{"X-Request-Id": {"req_1"}}, Body: []byte(tc.body)})
+			fe := classifyStatus(&transport.StatusError{Status: tc.status, Header: http.Header{"X-Request-Id": {"req_1"}}, Body: []byte(tc.body)})
 			if fe.Kind != tc.kind || fe.Message == "" || fe.RequestID != "req_1" {
 				t.Fatalf("%#v", fe)
 			}
@@ -247,7 +247,7 @@ func (f fixed) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestBreakClosesBody(t *testing.T) {
 	var closed atomic.Bool
-	c := &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: fixed{body: sseBody(evCreated,
+	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: fixed{body: sseBody(evCreated,
 		`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message"}}`,
 		`{"type":"response.output_text.delta","output_index":0,"delta":"a"}`), closed: &closed}}}}
 	for ev := range c.Stream(t.Context(), &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}) {
@@ -265,7 +265,7 @@ func TestJSONReply(t *testing.T) {
 	body := `{"id":"resp_1","object":"response","model":"m","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},
 	"output":[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"e"},{"id":"fc_1","type":"function_call","status":"incomplete","call_id":"c","name":"n","arguments":"{\"a\""}],
 	"usage":{"input_tokens":1,"output_tokens":2}}`
-	c := &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: fixed{body: body, ct: "application/json", sent: &sent}}}}
+	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: fixed{body: body, ct: "application/json", sent: &sent}}}}
 	r, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}})
 	if err != nil {
 		t.Fatal(err)

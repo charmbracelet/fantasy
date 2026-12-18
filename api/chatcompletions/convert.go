@@ -41,22 +41,33 @@ func (*Options) API() string { return API }
 
 // invalid reports a fantasy.Request the API cannot express; param names
 // the wire member at fault.
-func invalid(param, msg string) error {
+func invalid(param, msg string) *fantasy.Error {
 	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
 }
 
-// NewRequest converts req to a wire request. opts may be nil. Messages of
-// the zero (unknown) Role and parts of the zero PartKind are skipped:
-// fantasy decodes roles and kinds it does not know to zero, and the
-// caller is expected to drop them before replay.
-func NewRequest(req *fantasy.Request, opts *Options) (*Request, error) {
-	return newRequest(req, opts, nil)
+// options returns the request's own *Options, else defaults, else zero
+// Options.
+func options(r *fantasy.Request, defaults *Options) *Options {
+	if o, ok := fantasy.OptionFor[*Options](r); ok && o != nil {
+		return o
+	}
+	if defaults != nil {
+		return defaults
+	}
+	return &Options{}
 }
 
+// NewRequest converts req to a wire request, with req's own *Options or,
+// when it has none, opts (which may be nil). Messages of the zero
+// (unknown) Role and parts of the zero PartKind are skipped: fantasy
+// decodes roles and kinds it does not know to zero, and the caller is
+// expected to drop them before replay.
+func NewRequest(req *fantasy.Request, opts *Options) (*Request, error) {
+	return newRequest(req, options(req, opts), nil)
+}
+
+// newRequest converts req with opts, already resolved by options.
 func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, error) {
-	if opts == nil {
-		opts = &Options{}
-	}
 	r := &Request{
 		Model:             req.Model,
 		Temperature:       req.Temperature,

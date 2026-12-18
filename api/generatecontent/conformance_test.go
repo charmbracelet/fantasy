@@ -25,7 +25,7 @@ func TestConformance(t *testing.T) {
 		Key:   testenv.LiveKey(t, "FANTASY_GEMINI_API_KEY"),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
 			c := generatecontent.New(key)
-			c.HTTP = &http.Client{Transport: rt}
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		UnknownModel:  fantasytest.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},

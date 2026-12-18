@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	c := vertex.NewGemini(os.Getenv("VERTEXAI_PROJECT"), os.Getenv("VERTEXAI_LOCATION"), vertex.TokenAuth(func(context.Context) (string, error) { return os.Getenv("VERTEX_TOKEN"), nil }))
+	c := vertex.NewGenerateContent(os.Getenv("VERTEXAI_PROJECT"), os.Getenv("VERTEXAI_LOCATION"), vertex.TokenAuth(func(context.Context) (string, error) { return os.Getenv("VERTEX_TOKEN"), nil }))
 	r, err := fantasy.Generate(context.Background(), c, &fantasy.Request{Model: os.Args[1], Messages: []fantasy.Message{fantasy.User(os.Args[2])}})
 	if err != nil {
 		os.Exit(int(fantasy.KindOf(err)))

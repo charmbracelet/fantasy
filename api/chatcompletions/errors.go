@@ -171,8 +171,8 @@ func statusError(se *transport.StatusError) *fantasy.Error {
 	return fe
 }
 
-// streamFailed is the Message of an in-stream error that brings none.
-const streamFailed = "error in response stream"
+// streamErrorMessage is the message of an in-stream error that has none.
+const streamErrorMessage = "error in stream"
 
 // chunkError maps an error object sent inside a 200 stream. An unknown
 // code leaves Kind ErrUnknown.
@@ -185,7 +185,7 @@ func chunkError(e *ErrorBody, data []byte) error {
 	}
 	classify(fe, *e)
 	if fe.Message == "" {
-		fe.Message = streamFailed
+		fe.Message = streamErrorMessage
 	}
 	return fe
 }
@@ -197,7 +197,7 @@ func streamError(data []byte) error {
 	}
 	msg := strings.TrimSpace(string(data))
 	if msg == "" {
-		msg = streamFailed
+		msg = streamErrorMessage
 	}
 	return &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: msg, Body: bytes.Clone(data)}
 }

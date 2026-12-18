@@ -21,7 +21,7 @@ import (
 func Lib() libs.Lib {
 	return libs.Lib{Name: "fantasy v2 converse (SigV4)", API: bf.Converse, Role: libs.RoleV2, New: func(base string, hc *http.Client) libs.Client {
 		auth := awsauth.NewSigV4(credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "secret", ""), "us-east-1")
-		return v2.Client{M: &converse.Client{Client: transport.Client{BaseURL: base, HTTP: hc, Auth: auth}, Adapter: bedrock.ConverseAdapter()},
+		return v2.Client{M: &converse.Client{Transport: transport.Client{BaseURL: base, HTTP: hc, Auth: auth}, Adapter: bedrock.ConverseAdapter()},
 			Model: "us.anthropic.claude-haiku-4-5-20251001-v1:0"}
 	}}
 }

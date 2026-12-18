@@ -10,10 +10,12 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/cassette"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
@@ -47,7 +49,7 @@ func client(f *fake) *Client {
 	if f.ctype == "" {
 		f.ctype = "text/event-stream"
 	}
-	return &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: f}}}
+	return &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: f}}}
 }
 
 func sseBody(events ...string) string {
@@ -163,7 +165,7 @@ func TestFinishReasons(t *testing.T) {
 		"tool_use": fantasy.FinishToolCalls, "refusal": fantasy.FinishContentFilter, "pause_turn": fantasy.FinishUnknown,
 		"content_filtered": fantasy.FinishContentFilter, "guardrail_intervened": fantasy.FinishContentFilter, "": fantasy.FinishUnknown,
 	} {
-		if got := FinishReason(stop); got != want {
+		if got := finishReason(stop); got != want {
 			t.Errorf("%q: %v, want %v", stop, got, want)
 		}
 	}
@@ -218,7 +220,7 @@ func TestStreamErrors(t *testing.T) {
 
 func TestBreakClosesBody(t *testing.T) {
 	body := &closeSpy{Reader: strings.NewReader(sseBody(evStart, evStart, evStop))}
-	c := &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body, Request: r}, nil
 	})}}}
 	for range c.Stream(t.Context(), &fantasy.Request{}) {
@@ -253,17 +255,18 @@ func TestAdapterHooks(t *testing.T) {
 	}, "\n")}
 	c := client(f)
 	c.Adapter = Adapter{
-		Prepare: func(_ context.Context, _ *fantasy.Request, r *Request, h http.Header) (string, error) {
-			path := "/model/" + r.Model + "/invoke-with-response-stream"
+		Prepare: func(_ context.Context, c *Call) error {
+			r := c.Request
+			c.Path = "/model/" + r.Model + "/invoke-with-response-stream"
 			r.Model, r.Stream = "", false
 			if r.Extra == nil {
 				r.Extra = map[string]jsontext.Value{}
 			}
 			r.Extra["anthropic_version"] = jsontext.Value(`"bedrock-2023-05-31"`)
-			h.Del("Anthropic-Version") // Bedrock takes the version in the body
-			return path, nil
+			c.Header.Del("Anthropic-Version") // Bedrock takes the version in the body
+			return nil
 		},
-		Events: func(body io.Reader) sse.Source { return &lines{s: bufioLines(body)} },
+		Events: func(resp *http.Response) sse.Source { return &lines{s: bufioLines(resp.Body)} },
 	}
 	r, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "anthropic.claude-x", Options: []fantasy.Option{&Options{Betas: []string{"a", "b"}}}})
 	if err != nil {
@@ -291,8 +294,8 @@ func TestAdapterHooks(t *testing.T) {
 func TestAdapterErrorAndJSON(t *testing.T) {
 	f := &fake{status: 429, ctype: "application/json", body: `{"message":"slow down"}`}
 	c := client(f)
-	c.Adapter.Events = func(io.Reader) sse.Source { t.Fatal("Events on a JSON body"); return nil }
-	c.Adapter.Error = func(se *transport.StatusError) *fantasy.Error {
+	c.Adapter.Events = func(*http.Response) sse.Source { t.Fatal("Events on a JSON body"); return nil }
+	c.Adapter.Error = func(se *transport.StatusError) error {
 		return &fantasy.Error{Kind: fantasy.ErrQuota, API: "host", Status: se.Status, Body: se.Body}
 	}
 	_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "m"})
@@ -356,11 +359,11 @@ func TestSignatureRoundTrip(t *testing.T) {
 		if got := back.Parts[0].Reasoning.Signature; string(got) != sig {
 			t.Fatalf("persisted %q, want %q", got, sig)
 		}
-		w, err := NewRequest(&fantasy.Request{Messages: []fantasy.Message{fantasy.User("q"), back}})
+		w, err := NewRequest(&fantasy.Request{Messages: []fantasy.Message{fantasy.User("q"), back}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, release, _ := Encode(w)
+		body, release, _ := encode(w)
 		var req struct {
 			Messages []struct {
 				Content []struct {
@@ -389,7 +392,7 @@ func TestSignatureRoundTrip(t *testing.T) {
 	if !bytes.Equal(back.Parts[0].Reasoning.Signature, []byte{0, 0xff, 0xfe, 'x'}) {
 		t.Fatalf("persisted %q", back.Parts[0].Reasoning.Signature)
 	}
-	if _, err := NewRequest(&fantasy.Request{Messages: []fantasy.Message{back}}); fantasy.KindOf(err) != fantasy.ErrReasoningRejected {
+	if _, err := NewRequest(&fantasy.Request{Messages: []fantasy.Message{back}}, nil); fantasy.KindOf(err) != fantasy.ErrReasoningRejected {
 		t.Fatalf("err %v", err)
 	}
 }
@@ -512,7 +515,7 @@ func TestBufferNotReusedWhileHeld(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := &holdBody{status: c.status, body: c.body}
-			cl := &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: h}}}
+			cl := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: h}}}
 			for range cl.Stream(t.Context(), &fantasy.Request{Model: "first", Messages: []fantasy.Message{fantasy.User(big)}}) {
 				if c.brk {
 					break
@@ -584,5 +587,25 @@ func TestMaxTokensInsideToolCall(t *testing.T) {
 		if a.Invalid || string(a.Input) != `{"q":1}` || !reflect.DeepEqual(*b, wantB) {
 			t.Errorf("%s: a %+v %s, b %+v %s", stop, a, a.Input, b, b.Input)
 		}
+	}
+}
+
+// TestKeepalive checks that SSE comments and Anthropic pings surface as
+// bare EventKeepalive, which the contract allows anywhere before the end.
+func TestKeepalive(t *testing.T) {
+	f := &fake{body: ": hi\n\n" + sseBody(evStart, `{"type":"ping"}`, evStop)}
+	evs, err := collect(t, fantasytest.Check(t, API, client(f)).Stream(t.Context(), &fantasy.Request{Model: "m"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []fantasy.EventKind
+	for _, ev := range evs {
+		if ev.Kind == fantasy.EventKeepalive || ev.Kind == fantasy.EventStart || ev.Kind == fantasy.EventFinish {
+			kinds = append(kinds, ev.Kind)
+		}
+	}
+	want := []fantasy.EventKind{fantasy.EventKeepalive, fantasy.EventStart, fantasy.EventKeepalive, fantasy.EventFinish}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("kinds %v", kinds)
 	}
 }

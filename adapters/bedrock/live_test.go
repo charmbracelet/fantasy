@@ -25,9 +25,9 @@ const liveModel = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 func liveClient(t *testing.T) *messages.Client {
 	t.Helper()
-	c := bedrock.New("us-east-1", bedrock.APIKey(testenv.Key(t, "FANTASY_BEDROCK_API_KEY")))
+	c := bedrock.NewMessages("us-east-1", transport.Bearer(testenv.Key(t, "FANTASY_BEDROCK_API_KEY")))
 	rec := &cassette.Recorder{}
-	c.HTTP = &http.Client{Transport: rec}
+	c.Transport.HTTP = &http.Client{Transport: rec}
 	t.Cleanup(func() {
 		if err := rec.Save("../../testdata/cassettes/v2/bedrock/" + t.Name() + ".json"); err != nil {
 			t.Error(err)
@@ -57,7 +57,7 @@ func TestLiveText(t *testing.T) {
 // Bedrock gained support and compression can be turned on.
 func TestLiveGzipRejected(t *testing.T) {
 	c := liveClient(t)
-	c.Compress = &transport.Gzip{}
+	c.Transport.Compress = &transport.Gzip{}
 	_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{
 		Model:     liveModel,
 		MaxTokens: 64,

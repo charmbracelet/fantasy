@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/converse"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -22,9 +23,9 @@ func TestModelPath(t *testing.T) {
 		{"a b+c?d#e%f", false, "/model/a%20b%2Bc%3Fd%23e%25f/invoke"},
 	}
 	for _, tt := range tests {
-		got := ModelPath(tt.id, tt.stream)
+		got := modelPath(tt.id, tt.stream)
 		if got != tt.want {
-			t.Errorf("ModelPath(%q) = %q, want %q", tt.id, got, tt.want)
+			t.Errorf("modelPath(%q) = %q, want %q", tt.id, got, tt.want)
 		}
 		// The escaped path must survive net/http untouched, or SigV4 breaks.
 		req, err := http.NewRequest("POST", BaseURL("us-east-1")+got, nil)
@@ -37,7 +38,7 @@ func TestModelPath(t *testing.T) {
 	}
 	// Matches the URL v1 recorded.
 	const recorded = "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-haiku-4-5-20251001-v1%3A0/invoke-with-response-stream"
-	if got := BaseURL("") + ModelPath("us.anthropic.claude-haiku-4-5-20251001-v1:0", true); got != recorded {
+	if got := BaseURL("") + modelPath("us.anthropic.claude-haiku-4-5-20251001-v1:0", true); got != recorded {
 		t.Errorf("got %s", got)
 	}
 }
@@ -98,7 +99,7 @@ func TestProfileID(t *testing.T) {
 
 func TestAPIKey(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://x", nil)
-	if err := APIKey("k").Authorize(context.Background(), req, nil); err != nil {
+	if err := transport.Bearer("k").Authorize(context.Background(), req, nil); err != nil {
 		t.Fatal(err)
 	}
 	if req.Header.Get("Authorization") != "Bearer k" {
@@ -129,8 +130,8 @@ func TestClassifyStatus(t *testing.T) {
 			h.Set("X-Amzn-ErrorType", tt.header)
 		}
 		h.Set("X-Amzn-RequestId", "rid")
-		fe := ClassifyStatus(&transport.StatusError{Status: tt.status, Header: h, Body: []byte(tt.body)})
-		if fe.Kind != tt.kind || fe.Code != tt.code || fe.Message != tt.msg || fe.RequestID != "rid" || fe.API != API {
+		fe := classifyStatus(&transport.StatusError{Status: tt.status, Header: h, Body: []byte(tt.body)}, converse.API)
+		if fe.Kind != tt.kind || fe.Code != tt.code || fe.Message != tt.msg || fe.RequestID != "rid" || fe.API != converse.API {
 			t.Errorf("%d %s: got kind %v code %q msg %q rid %q", tt.status, tt.header, fe.Kind, fe.Code, fe.Message, fe.RequestID)
 		}
 	}

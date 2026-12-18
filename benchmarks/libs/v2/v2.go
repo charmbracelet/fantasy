@@ -43,29 +43,29 @@ func Chat() libs.Lib {
 // Messages is api/messages.
 func Messages() libs.Lib {
 	return lib("messages", bf.Messages, func(base string, hc *http.Client) fantasy.Model {
-		return &messages.Client{Client: transport.Client{BaseURL: base, HTTP: hc, Auth: transport.Header("x-api-key", "x")}}
+		return &messages.Client{Transport: transport.Client{BaseURL: base, HTTP: hc, Auth: transport.Header("x-api-key", "x")}}
 	})
 }
 
 // Responses is api/responses.
 func Responses() libs.Lib {
 	return lib("responses", bf.Responses, func(base string, hc *http.Client) fantasy.Model {
-		return &responses.Client{Client: transport.Client{BaseURL: base + "/v1", HTTP: hc, Auth: transport.Bearer("x")}}
+		return &responses.Client{Transport: transport.Client{BaseURL: base + "/v1", HTTP: hc, Auth: transport.Bearer("x")}}
 	})
 }
 
 // GenerateContent is api/generatecontent.
 func GenerateContent() libs.Lib {
 	return lib("generatecontent", bf.GenerateContent, func(base string, hc *http.Client) fantasy.Model {
-		return &generatecontent.Client{Client: transport.Client{BaseURL: base + "/v1beta", HTTP: hc, Auth: transport.Header("x-goog-api-key", "x")}}
+		return &generatecontent.Client{Transport: transport.Client{BaseURL: base + "/v1beta", HTTP: hc, Auth: transport.Header("x-goog-api-key", "x")}}
 	})
 }
 
-// Invoke is adapters/bedrock.New: Messages over InvokeModel with a
+// Invoke is adapters/bedrock.NewMessages: Messages over InvokeModel with a
 // Bedrock API key, the wire fantasy v1's bedrock provider speaks.
 func Invoke() libs.Lib {
 	return lib("bedrock (invoke)", bf.Invoke, func(base string, hc *http.Client) fantasy.Model {
-		return &messages.Client{Client: transport.Client{BaseURL: base, HTTP: hc, Auth: transport.Bearer("x")}, Adapter: bedrock.Adapter()}
+		return &messages.Client{Transport: transport.Client{BaseURL: base, HTTP: hc, Auth: transport.Bearer("x")}, Adapter: bedrock.MessagesAdapter()}
 	})
 }
 

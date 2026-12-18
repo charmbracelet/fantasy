@@ -1,8 +1,7 @@
 package messages
 
 import (
-	"errors"
-	"net/http"
+	"cmp"
 	"strings"
 
 	"charm.land/fantasy/v2"
@@ -44,12 +43,8 @@ func errorKind(kind fantasy.ErrorKind, typ, msg string) fantasy.ErrorKind {
 	return kind
 }
 
-// statusError turns a non-2xx response into a *fantasy.Error.
-func statusError(err error) error {
-	se, ok := errors.AsType[*transport.StatusError](err)
-	if !ok {
-		return transport.NetError(API, err)
-	}
+// statusError classifies a non-2xx response with Anthropic's error body.
+func statusError(se *transport.StatusError) *fantasy.Error {
 	body := parseError(se.Body)
 	fe := se.Classify(API, body.Error.Type, body.Error.Message)
 	fe.Kind = errorKind(fe.Kind, body.Error.Type, body.Error.Message)
@@ -60,22 +55,18 @@ func statusError(err error) error {
 }
 
 // streamError is an error event received mid-stream, after a 2xx status.
-func streamError(d *ErrorDetail, resp *http.Response) *fantasy.Error {
-	fe := &fantasy.Error{
+// A type this package does not know stays ErrUnknown.
+func streamError(d *ErrorDetail) *fantasy.Error {
+	return &fantasy.Error{
 		Kind:    errorKind(fantasy.ErrUnknown, d.Type, d.Message),
 		API:     API,
 		Code:    d.Type,
-		Message: d.Message,
+		Message: cmp.Or(d.Message, streamErrorMessage),
 	}
-	if resp != nil {
-		fe.RequestID = resp.Header.Get("Request-Id")
-		fe.Header = resp.Header
-	}
-	if fe.Message == "" {
-		fe.Message = "stream error"
-	}
-	return fe
 }
+
+// streamErrorMessage is the message of an in-stream error that has none.
+const streamErrorMessage = "error in stream"
 
 func invalid(param, msg string) *fantasy.Error {
 	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}

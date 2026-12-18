@@ -11,26 +11,29 @@ import (
 	"charm.land/fantasy/v2"
 )
 
-// DefaultMaxTokens is sent when fantasy.Request.MaxTokens is zero; the API
+// defaultMaxTokens is sent when fantasy.Request.MaxTokens is zero; the API
 // requires max_tokens.
-const DefaultMaxTokens = 4096
+const defaultMaxTokens = 4096
 
 // minThinkingBudget is the smallest budget_tokens the API accepts.
 const minThinkingBudget = 1024
 
-// Options are Messages API settings for a fantasy.Request.
+// Options are Messages API settings. Put one in fantasy.Request.Options,
+// or set Client.Options as the default.
 type Options struct {
 	// Betas are sent in the anthropic-beta header.
 	Betas []string
-	// DisableParallelToolUse limits the model to one tool call per turn.
-	DisableParallelToolUse bool
+	// ParallelToolCalls false sends disable_parallel_tool_use, limiting
+	// the model to one tool call per turn; nil and true leave the API
+	// default, which allows several.
+	ParallelToolCalls *bool
 	// AdaptiveThinking sends thinking type "adaptive" with
 	// output_config.effort instead of a token budget; newer models require it.
 	AdaptiveThinking bool
 	// ThinkingDisplay is "summarized" or "omitted"; empty is the model default.
 	ThinkingDisplay string
-	// UserID is sent as metadata.user_id.
-	UserID string
+	// User identifies the end user, sent as metadata.user_id.
+	User string
 	// Tools are sent verbatim after the request's tools: server tools such
 	// as {"type":"web_search_20250305","name":"web_search"}.
 	Tools []Tool
@@ -87,14 +90,26 @@ func cacheControl(h *fantasy.CacheHint) *CacheControl {
 	return &CacheControl{Type: "ephemeral", TTL: "1h"}
 }
 
-// NewRequest converts r to a wire request. Stream is left false; Client
-// sets it. Reasoning is replayed only when another Messages model produced
-// it, since the API rejects thinking blocks without a valid signature.
-func NewRequest(r *fantasy.Request) (*Request, error) {
-	opts, _ := fantasy.OptionFor[*Options](r)
-	if opts == nil {
-		opts = &Options{}
+// options returns the request's own *Options, else defaults, else zero
+// Options.
+func options(r *fantasy.Request, defaults *Options) *Options {
+	if o, ok := fantasy.OptionFor[*Options](r); ok && o != nil {
+		return o
 	}
+	if defaults != nil {
+		return defaults
+	}
+	return &Options{}
+}
+
+// NewRequest converts r to a wire request, with r's own *Options or, when
+// it has none, opts (which may be nil). Stream is left false; Client sets
+// it. Reasoning is replayed only when another Messages model produced it,
+// since the API rejects thinking blocks without a valid signature.
+// Messages of the zero Role and parts of the zero PartKind (names this
+// version could not decode) are skipped.
+func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
+	opts = options(r, opts)
 	w := &Request{
 		Model:         r.Model,
 		MaxTokens:     r.MaxTokens,
@@ -104,11 +119,14 @@ func NewRequest(r *fantasy.Request) (*Request, error) {
 		StopSequences: r.Stop,
 		Extra:         maps.Clone(r.Extra),
 	}
-	if opts.UserID != "" {
-		w.Metadata = &Metadata{UserID: opts.UserID}
+	if opts.User != "" {
+		w.Metadata = &Metadata{UserID: opts.User}
 	}
 	for i := range r.System {
 		p := &r.System[i]
+		if p.Kind == 0 {
+			continue
+		}
 		if p.Kind != fantasy.PartText {
 			return nil, invalid("system", "system parts must be text, got "+p.Kind.String())
 		}
@@ -160,7 +178,7 @@ func toolChoice(w *Request, c fantasy.ToolChoice, opts *Options) error {
 	default:
 		return invalid("tool_choice", "unknown tool choice mode")
 	}
-	tc.DisableParallelToolUse = opts.DisableParallelToolUse
+	tc.DisableParallelToolUse = opts.ParallelToolCalls != nil && !*opts.ParallelToolCalls
 	w.ToolChoice = &tc
 	return nil
 }
@@ -171,7 +189,7 @@ func toolChoice(w *Request, c fantasy.ToolChoice, opts *Options) error {
 func thinking(w *Request, r *fantasy.Request, opts *Options) error {
 	rc := r.Reasoning
 	if w.MaxTokens == 0 {
-		w.MaxTokens = DefaultMaxTokens
+		w.MaxTokens = defaultMaxTokens
 	}
 	if rc == nil {
 		return nil
@@ -197,7 +215,7 @@ func thinking(w *Request, r *fantasy.Request, opts *Options) error {
 	}
 	switch {
 	case r.MaxTokens == 0 && budget >= w.MaxTokens:
-		w.MaxTokens = budget + DefaultMaxTokens
+		w.MaxTokens = budget + defaultMaxTokens
 	case budget >= w.MaxTokens:
 		return invalid("max_tokens", "max_tokens must exceed the thinking budget")
 	}
@@ -211,6 +229,9 @@ func thinking(w *Request, r *fantasy.Request, opts *Options) error {
 func convertMessages(w *Request, msgs []fantasy.Message, model string) error {
 	for i := range msgs {
 		m := &msgs[i]
+		if m.Role == 0 {
+			continue // unknown: never guess it was the user
+		}
 		role := "user"
 		if m.Role == fantasy.RoleAssistant {
 			role = "assistant"
@@ -240,6 +261,8 @@ func convertMessages(w *Request, msgs []fantasy.Message, model string) error {
 func appendPart(blocks Content, p *fantasy.Part, role fantasy.Role, model string) (Content, error) {
 	cc := cacheControl(p.Cache)
 	switch p.Kind {
+	case 0:
+		return blocks, nil // unknown kind
 	case fantasy.PartText:
 		if p.Text == "" {
 			return blocks, nil // the API rejects empty text blocks

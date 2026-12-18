@@ -26,9 +26,9 @@ type Call struct {
 	// Request is the wire request converted from Src, before encoding.
 	Request *Request
 	// Header holds every header the request will carry except
-	// Content-Type and what Transport.Auth adds: Transport.Header, then
-	// Src.Header, then Accept, with canonical keys. Prepare may set or
-	// delete any of them.
+	// Content-Type and what Transport.Auth adds: Accept, then
+	// Transport.Header, then Src.Header, each replacing the one before per
+	// key, with canonical keys. Prepare may set or delete any of them.
 	Header http.Header
 	// Path is where the body is POSTed, relative to the base URL. It starts
 	// as DefaultPath.
@@ -110,10 +110,7 @@ func (c *Client) Describe() fantasy.Description {
 // the returned sequence is ranged over.
 func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 	return func(yield func(fantasy.Event, error) bool) {
-		opts, ok := fantasy.OptionFor[*Options](req)
-		if !ok {
-			opts = &c.Options
-		}
+		opts := options(req, &c.Options)
 		var h Hooks
 		if c.Adapter.Hooks != nil {
 			h = c.Adapter.Hooks(req)
@@ -142,11 +139,11 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		tc.Header = nil // already in call.Header; Prepare may have removed some
 		resp, err := tc.Post(ctx, API, call.Path, body.Bytes(), call.Header, body.Release)
 		if err != nil {
-			yield(fantasy.Event{}, c.postError(err))
+			yield(fantasy.Event{}, c.httpError(err))
 			return
 		}
 		defer resp.Body.Close()
-		s := newStream(wire.Model, resp.Header, yield)
+		s := newStream(req.Model, resp.Header, yield)
 		s.dec.Member = h.Member
 		if h.Producer != "" {
 			s.producer = h.Producer
@@ -172,42 +169,36 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 	}
 }
 
-// header merges the client's and the request's headers for Call.Header.
-// Values are clipped so an append in Prepare cannot write into the
-// caller's slices.
+// header builds Call.Header. Accept goes first so a caller's own wins.
 func (c *Client) header(req *fantasy.Request) http.Header {
-	h := make(http.Header, len(c.Transport.Header)+len(req.Header)+1)
-	for _, src := range [...]http.Header{c.Transport.Header, req.Header} {
-		for k, v := range src {
-			h[http.CanonicalHeaderKey(k)] = v[:len(v):len(v)]
-		}
-	}
+	h := make(http.Header, 1+len(c.Transport.Header)+len(req.Header))
 	h.Set("Accept", "text/event-stream")
-	return h
+	return transport.MergeHeader(h, c.Transport.Header, req.Header)
 }
 
-// postError classifies a failed Post, consulting Adapter.Error for a
-// non-2xx status.
-func (c *Client) postError(err error) error {
+// httpError classifies a failed Post, through Adapter.Error when set.
+func (c *Client) httpError(err error) error {
 	se, ok := errors.AsType[*transport.StatusError](err)
 	if !ok {
 		return netError(err)
 	}
-	var custom error
 	if c.Adapter.Error != nil {
-		custom = c.Adapter.Error(se)
-		if fe, ok := custom.(*fantasy.Error); ok {
-			if fe != nil {
-				return fe
+		switch e := c.Adapter.Error(se).(type) {
+		case nil:
+		case *fantasy.Error:
+			if e != nil { // a typed nil means the default too
+				return e
 			}
-			custom = nil // a typed nil counts as nil
+		default:
+			fe := statusError(se)
+			fe.Cause = e
+			return fe
 		}
 	}
-	fe := statusError(se)
-	fe.Cause = custom
-	return fe
+	return statusError(se)
 }
 
+// prepareError reports a failed Adapter.Prepare.
 func prepareError(err error) error {
 	if _, ok := errors.AsType[*fantasy.Error](err); ok {
 		return err

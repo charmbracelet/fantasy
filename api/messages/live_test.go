@@ -27,7 +27,7 @@ func liveClient(t *testing.T) *messages.Client {
 	t.Helper()
 	c := messages.New(testenv.Key(t, "FANTASY_ANTHROPIC_API_KEY"))
 	rec := &cassette.Recorder{}
-	c.HTTP = &http.Client{Transport: rec}
+	c.Transport.HTTP = &http.Client{Transport: rec}
 	t.Cleanup(func() {
 		if err := rec.Save("../../testdata/cassettes/v2/messages/" + t.Name() + ".json"); err != nil {
 			t.Error(err)
@@ -126,7 +126,7 @@ func TestLiveAuthError(t *testing.T) {
 	testenv.Key(t, "FANTASY_ANTHROPIC_API_KEY") // only run alongside the other live tests
 	c := messages.New("sk-ant-invalid")
 	rec := &cassette.Recorder{}
-	c.HTTP = &http.Client{Transport: rec}
+	c.Transport.HTTP = &http.Client{Transport: rec}
 	_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{
 		Model: liveModel, MaxTokens: 8, Messages: []fantasy.Message{fantasy.User("hi")},
 	})

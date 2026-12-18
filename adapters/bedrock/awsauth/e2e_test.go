@@ -25,7 +25,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// TestEndToEndGzip signs through bedrock.New with gzip on, then re-signs
+// TestEndToEndGzip signs through bedrock.NewMessages with gzip on, then re-signs
 // the request as received, the way the service verifies it.
 func TestEndToEndGzip(t *testing.T) {
 	raw, err := os.ReadFile("../testdata/TestBedrockBasicAuth_simple_streaming_0.eventstream")
@@ -36,9 +36,9 @@ func TestEndToEndGzip(t *testing.T) {
 	creds := aws.Credentials{AccessKeyID: "AKID", SecretAccessKey: "SECRET", SessionToken: "SESSION"}
 	a := NewSigV4(credentials.StaticCredentialsProvider{Value: creds}, "us-west-2")
 	a.now = func() time.Time { return now }
-	c := bedrock.New(a.Region, a)
-	c.Compress = &transport.Gzip{}
-	c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	c := bedrock.NewMessages(a.Region, a)
+	c.Transport.Compress = &transport.Gzip{}
+	c.Transport.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		wire, _ := io.ReadAll(r.Body)
 		if r.Header.Get("Content-Encoding") != "gzip" {
 			t.Errorf("not compressed")
@@ -85,7 +85,7 @@ func TestChatSigV4(t *testing.T) {
 	creds := aws.Credentials{AccessKeyID: "AKID", SecretAccessKey: "SECRET"}
 	a := NewSigV4(credentials.StaticCredentialsProvider{Value: creds}, "us-east-1")
 	a.now = func() time.Time { return now }
-	c := bedrock.NewChat(a.Region, a)
+	c := bedrock.NewChatCompletions(a.Region, a)
 	replay := cassette.NewReplayer(is)
 	c.Transport.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		wire, _ := io.ReadAll(r.Body)

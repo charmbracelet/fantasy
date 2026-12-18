@@ -45,9 +45,9 @@ type stream struct {
 	err      error
 }
 
-// FinishReason maps a stop_reason. pause_turn (a server tool loop paused
+// finishReason maps a stop_reason. pause_turn (a server tool loop paused
 // mid-turn) is FinishUnknown: the turn is incomplete but nothing failed.
-func FinishReason(stop string) fantasy.FinishReason {
+func finishReason(stop string) fantasy.FinishReason {
 	switch stop {
 	case "end_turn", "stop_sequence":
 		return fantasy.FinishStop
@@ -137,13 +137,15 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 			}
 		}
 		s.done = true
-		yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: FinishReason(s.stop), Info: s.finishInfo(s.stop)}, nil)
+		yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: finishReason(s.stop), Info: s.finishInfo(s.stop)}, nil)
 		return false
 	case EventError:
-		s.err = streamError(&e.Error, s.resp)
+		s.err = streamError(&e.Error)
 		return false
+	case EventPing:
+		return yield(fantasy.Event{Kind: fantasy.EventKeepalive}, nil)
 	}
-	return true // ping and future event types
+	return true // future event types
 }
 
 func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) bool) bool {
@@ -280,7 +282,14 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 		dec eventDecoder
 		ev  StreamEvent
 	)
+	ka, _ := src.(sse.Commenter)
 	for src.Next() {
+		if ka != nil && ka.Comment() {
+			if !yield(fantasy.Event{Kind: fantasy.EventKeepalive}, nil) {
+				return
+			}
+			continue
+		}
 		if err := dec.decode(src.Data(), &ev); err != nil {
 			s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed stream event", Body: clone(src.Data()), Cause: err}
 			break
@@ -302,7 +311,21 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 			s.err = &fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "stream ended before message_stop"}
 		}
 	}
-	yield(fantasy.Event{}, s.err)
+	yield(fantasy.Event{}, s.fail(s.err))
+}
+
+// fail completes an error that ends the stream with the response's
+// headers and request id, as status errors carry them.
+func (s *stream) fail(err error) error {
+	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
+		if fe.Header == nil {
+			fe.Header = s.header
+		}
+		if fe.RequestID == "" {
+			fe.RequestID = transport.RequestID(s.header)
+		}
+	}
+	return err
 }
 
 // replay feeds a non-streaming response through the stream machinery so
@@ -313,7 +336,7 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 		ev.Type, ev.Index = typ, i
 		ok := s.handle(&ev, yield)
 		if !ok && s.err != nil {
-			yield(fantasy.Event{}, s.err)
+			yield(fantasy.Event{}, s.fail(s.err))
 		}
 		ev = StreamEvent{}
 		return ok

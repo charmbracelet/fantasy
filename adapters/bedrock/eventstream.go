@@ -160,8 +160,9 @@ func parseHeaders(dst []header, b []byte) ([]header, error) {
 }
 
 // Decoder reads an InvokeModelWithResponseStream body and yields the
-// Anthropic JSON events inside it. Data and Event are only valid until the
-// next call to Next.
+// Anthropic JSON events inside it, or, from NewEventDecoder, any
+// eventstream body's event payloads as they are. Data and Event are only
+// valid until the next call to Next.
 type Decoder struct {
 	f     frames
 	rd    bytes.Reader
@@ -169,6 +170,8 @@ type Decoder struct {
 	quote []byte
 	data  []byte
 	err   error
+	raw   bool   // payloads are the events (Converse), not base64 chunks
+	event []byte // :event-type, in raw mode
 }
 
 var _ sse.Source = (*Decoder)(nil)
@@ -177,12 +180,21 @@ var _ sse.Source = (*Decoder)(nil)
 // body. Its signature matches the api packages' Adapter.Events hook.
 func NewDecoder(r io.Reader) *Decoder { return &Decoder{f: frames{r: r}} }
 
-// Data is the current Anthropic event's JSON.
+// NewEventDecoder returns a Decoder that yields every event message's
+// payload unchanged, with Event the :event-type header: the framing of
+// ConverseStream, whose payloads are the events themselves.
+func NewEventDecoder(r io.Reader) *Decoder { return &Decoder{f: frames{r: r}, raw: true} }
+
+// Data is the current event's JSON.
 func (d *Decoder) Data() []byte { return d.data }
 
-// Event is the current event's "type" when it leads the object, as
-// Anthropic always sends it, and empty otherwise.
+// Event is the :event-type header from NewEventDecoder. From NewDecoder it
+// is the event's "type" when it leads the object, as Anthropic always
+// sends it, and empty otherwise.
 func (d *Decoder) Event() []byte {
+	if d.raw {
+		return d.event
+	}
 	const prefix = `{"type":"`
 	if !bytes.HasPrefix(d.data, []byte(prefix)) {
 		return nil
@@ -198,10 +210,15 @@ func (d *Decoder) Event() []byte {
 // clean end of stream.
 func (d *Decoder) Err() error { return d.err }
 
-// Next advances to the next chunk event. Other event types are skipped;
-// exceptions end the stream with an error.
+// Next advances to the next chunk event (every event, from
+// NewEventDecoder). Other event types are skipped; exceptions end the
+// stream with an error.
 func (d *Decoder) Next() bool {
-	d.data = d.data[:0]
+	if d.raw {
+		d.data, d.event = nil, nil // they alias the frame buffer
+	} else {
+		d.data = d.data[:0]
+	}
 	for d.err == nil {
 		if !d.f.next() {
 			d.err = frameError(d.f.err)
@@ -209,6 +226,10 @@ func (d *Decoder) Next() bool {
 		}
 		switch string(d.f.header(":message-type")) {
 		case "event":
+			if d.raw {
+				d.data, d.event = d.f.payload, d.f.header(":event-type")
+				return true
+			}
 			if string(d.f.header(":event-type")) != "chunk" {
 				continue
 			}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -59,6 +60,8 @@ func TestBinaryBodies(t *testing.T) {
 	}
 }
 
+var awsKey = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/])(?:AKIA|ASIA)[0-9A-Z]{16}(?:$|[^A-Za-z0-9+/])|ABSK[A-Za-z0-9+/=]{40,}`)
+
 // TestNoSecrets fails if a recorded cassette contains something that looks
 // like a credential.
 func TestNoSecrets(t *testing.T) {
@@ -70,10 +73,15 @@ func TestNoSecrets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, needle := range []string{"sk-ant-api", "sk-proj-", "AKIA", "ABSK", `"Authorization"`, `"X-Api-Key"`, "Bearer "} {
+		for _, needle := range []string{"sk-ant-api", "sk-proj-", `"Authorization"`, `"X-Api-Key"`, "Bearer "} {
 			if bytes.Contains(b, []byte(needle)) {
 				t.Errorf("%s contains %q", f, needle)
 			}
+		}
+		// AWS key ids and Bedrock API keys; anchored so base64 payloads that
+		// happen to contain "AKIA" don't trip it.
+		if m := awsKey.Find(b); m != nil {
+			t.Errorf("%s contains an AWS credential %.8s…", f, m)
 		}
 	}
 }

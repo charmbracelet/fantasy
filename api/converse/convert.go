@@ -1,0 +1,468 @@
+package converse
+
+import (
+	"encoding/json/jsontext"
+	"maps"
+	"strconv"
+	"strings"
+	"time"
+
+	"charm.land/fantasy/v2"
+)
+
+// DefaultMaxTokens is sent with Claude thinking when the request sets no
+// cap, since max_tokens must exceed the thinking budget.
+const DefaultMaxTokens = 4096
+
+const minThinkingBudget = 1024
+
+// Options are Converse settings for a fantasy.Request.
+type Options struct {
+	// AdditionalModelRequestFields are merged into the request's
+	// additionalModelRequestFields, replacing what conversion derived.
+	AdditionalModelRequestFields map[string]jsontext.Value
+	// AdditionalModelResponseFieldPaths are JSON pointers to model-specific
+	// response fields.
+	AdditionalModelResponseFieldPaths []string
+}
+
+func (*Options) API() string { return API }
+
+// family is the model vendor, which decides the model-specific fields.
+type family uint8
+
+const (
+	familyOther family = iota
+	familyAnthropic
+	familyNova
+	familyNova2
+	familyMistral
+	familyGPTOSS
+)
+
+// familyOf reads the vendor from a model id, inference profile id or ARN
+// ("us.anthropic.claude-...", "arn:...:inference-profile/us.amazon.nova-...").
+func familyOf(model string) family {
+	if i := strings.LastIndexByte(model, '/'); i >= 0 {
+		model = model[i+1:]
+	}
+	switch {
+	case strings.Contains(model, "anthropic."):
+		return familyAnthropic
+	case strings.Contains(model, "amazon.nova-2"):
+		return familyNova2
+	case strings.Contains(model, "amazon.nova"):
+		return familyNova
+	case strings.Contains(model, "mistral."):
+		return familyMistral
+	case strings.Contains(model, "openai.gpt-oss"):
+		return familyGPTOSS
+	}
+	return familyOther
+}
+
+// effortBudget turns an Effort into Claude thinking tokens.
+func effortBudget(e fantasy.Effort) int {
+	switch e {
+	case fantasy.EffortMinimal:
+		return minThinkingBudget
+	case fantasy.EffortLow:
+		return 2048
+	case fantasy.EffortHigh:
+		return 16384
+	case fantasy.EffortMax:
+		return 32768
+	}
+	return 8192
+}
+
+// effortLevel maps an Effort to the low/medium/high scale Nova 2 and
+// gpt-oss take.
+func effortLevel(e fantasy.Effort) string {
+	switch e {
+	case fantasy.EffortMinimal, fantasy.EffortLow:
+		return "low"
+	case fantasy.EffortHigh, fantasy.EffortMax:
+		return "high"
+	}
+	return "medium"
+}
+
+// NewRequest converts r to a wire request. Reasoning is replayed only to
+// the model that produced it, and only when signed or redacted, since
+// unsigned reasoning is not accepted back.
+func NewRequest(r *fantasy.Request) (*Request, error) {
+	w := &Request{ModelID: r.Model, Extra: maps.Clone(r.Extra)}
+	fam := familyOf(r.Model)
+	ic := InferenceConfig{MaxTokens: r.MaxTokens, Temperature: r.Temperature, TopP: r.TopP, StopSequences: r.Stop}
+	for i := range r.System {
+		p := &r.System[i]
+		if p.Kind != fantasy.PartText {
+			return nil, invalid("system", "system parts must be text, got "+p.Kind.String())
+		}
+		if p.Text != "" {
+			w.System = append(w.System, SystemBlock{Text: p.Text})
+		}
+		if cp := cachePoint(p.Cache); cp != nil && len(w.System) > 0 {
+			w.System = append(w.System, SystemBlock{CachePoint: cp})
+		}
+	}
+	c := converter{model: r.Model}
+	if err := c.messages(w, r.Messages); err != nil {
+		return nil, err
+	}
+	if err := toolConfig(w, r, c.toolBlocks); err != nil {
+		return nil, err
+	}
+	fields := map[string]jsontext.Value{}
+	if err := reasoning(fields, &ic, r, fam); err != nil {
+		return nil, err
+	}
+	if r.TopK != nil {
+		topK(fields, *r.TopK, fam)
+	}
+	if o, ok := fantasy.OptionFor[*Options](r); ok {
+		maps.Copy(fields, o.AdditionalModelRequestFields)
+		w.AdditionalModelResponseFieldPaths = o.AdditionalModelResponseFieldPaths
+	}
+	if len(fields) > 0 {
+		w.AdditionalModelRequestFields = fields
+	}
+	if ic.MaxTokens != 0 || ic.Temperature != nil || ic.TopP != nil || len(ic.StopSequences) > 0 {
+		w.InferenceConfig = &ic
+	}
+	if o := r.Output; o != nil {
+		w.OutputConfig = &OutputConfig{TextFormat: &OutputFormat{
+			Type:      "json_schema",
+			Structure: OutputStructure{JSONSchema: JSONSchema{Schema: string(o.Schema), Name: o.Name}},
+		}}
+	}
+	return w, nil
+}
+
+// reasoning sets the model-specific reasoning fields. Families without a
+// documented switch get nothing: DeepSeek R1 and Kimi K2 Thinking reason
+// unasked, and the rest do not reason.
+//
+//	anthropic  thinking {type enabled, budget_tokens}; max_tokens > budget
+//	nova-2     reasoningConfig {type enabled, maxReasoningEffort low|medium|high}
+//	gpt-oss    reasoning_effort low|medium|high
+func reasoning(fields map[string]jsontext.Value, ic *InferenceConfig, r *fantasy.Request, fam family) error {
+	rc := r.Reasoning
+	if rc == nil {
+		return nil
+	}
+	if rc.Effort == fantasy.EffortNone {
+		if fam == familyAnthropic {
+			fields["thinking"] = jsontext.Value(`{"type":"disabled"}`)
+		}
+		return nil
+	}
+	switch fam {
+	case familyAnthropic:
+		budget := rc.Budget
+		if budget == 0 {
+			budget = effortBudget(rc.Effort)
+			if r.MaxTokens != 0 && budget >= r.MaxTokens {
+				budget = max(r.MaxTokens-1, minThinkingBudget)
+			}
+		}
+		switch {
+		case ic.MaxTokens == 0:
+			ic.MaxTokens = budget + DefaultMaxTokens
+		case budget >= ic.MaxTokens:
+			return invalid("maxTokens", "maxTokens must exceed the thinking budget")
+		}
+		// Claude rejects sampling parameters with thinking on, as on Messages.
+		ic.Temperature, ic.TopP = nil, nil
+		fields["thinking"] = jsontext.Value(`{"type":"enabled","budget_tokens":` + strconv.Itoa(budget) + `}`)
+	case familyNova2:
+		fields["reasoningConfig"] = jsontext.Value(`{"type":"enabled","maxReasoningEffort":"` + effortLevel(rc.Effort) + `"}`)
+	case familyGPTOSS:
+		fields["reasoning_effort"] = jsontext.Value(`"` + effortLevel(rc.Effort) + `"`)
+	}
+	return nil
+}
+
+// topK puts top_k where each family reads it; Nova nests it, and families
+// not known to take it drop it rather than fail the request.
+func topK(fields map[string]jsontext.Value, k int, fam family) {
+	v := jsontext.Value(strconv.Itoa(k))
+	switch fam {
+	case familyAnthropic, familyMistral:
+		fields["top_k"] = v
+	case familyNova, familyNova2:
+		fields["inferenceConfig"] = jsontext.Value(`{"topK":` + string(v) + `}`)
+	}
+}
+
+// toolConfig sets tools and tool choice. Converse has no "none": the tools
+// are left out instead, unless the history holds tool blocks, which the
+// API refuses without a toolConfig.
+func toolConfig(w *Request, r *fantasy.Request, historyTools bool) error {
+	if len(r.Tools) == 0 || (r.ToolChoice.Mode == fantasy.ToolNone && !historyTools) {
+		return nil
+	}
+	tc := &ToolConfig{}
+	for i := range r.Tools {
+		t := &r.Tools[i]
+		tc.Tools = append(tc.Tools, Tool{ToolSpec: &ToolSpec{Name: t.Name, Description: t.Description, InputSchema: ToolInputSchema{JSON: t.Schema}}})
+		if cp := cachePoint(t.Cache); cp != nil {
+			tc.Tools = append(tc.Tools, Tool{CachePoint: cp})
+		}
+	}
+	switch c := r.ToolChoice; c.Mode {
+	case fantasy.ToolAuto, fantasy.ToolNone:
+		// auto is the default; leaving it out keeps models without
+		// toolChoice support working.
+	case fantasy.ToolRequired:
+		tc.ToolChoice = &ToolChoice{Any: &Empty{}}
+	case fantasy.ToolNamed:
+		if c.Name == "" {
+			return invalid("toolChoice", "named tool choice without a name")
+		}
+		tc.ToolChoice = &ToolChoice{Tool: &SpecificTool{Name: c.Name}}
+	default:
+		return invalid("toolChoice", "unknown tool choice mode")
+	}
+	w.ToolConfig = tc
+	return nil
+}
+
+// cachePoint maps a cache hint; TTLs round up to the API's 5m or 1h.
+func cachePoint(h *fantasy.CacheHint) *CachePoint {
+	switch {
+	case h == nil:
+		return nil
+	case h.TTL == 0:
+		return &CachePoint{Type: CachePointDefault}
+	case h.TTL <= 5*time.Minute:
+		return &CachePoint{Type: CachePointDefault, TTL: "5m"}
+	}
+	return &CachePoint{Type: CachePointDefault, TTL: "1h"}
+}
+
+type converter struct {
+	model      string
+	toolBlocks bool // the history has toolUse or toolResult blocks
+	docs       int
+}
+
+// messages appends msgs to w, merging consecutive messages with the same
+// wire role, as Converse requires alternation; tool results are user
+// content.
+func (c *converter) messages(w *Request, msgs []fantasy.Message) error {
+	for i := range msgs {
+		m := &msgs[i]
+		role := RoleUser
+		if m.Role == fantasy.RoleAssistant {
+			role = RoleAssistant
+		}
+		var blocks []ContentBlock
+		n := len(w.Messages)
+		if n > 0 && w.Messages[n-1].Role == role {
+			blocks = w.Messages[n-1].Content
+		}
+		before := len(blocks)
+		for j := range m.Parts {
+			var err error
+			if blocks, err = c.part(blocks, &m.Parts[j], m.Role); err != nil {
+				return err
+			}
+		}
+		switch {
+		case len(blocks) == before:
+		case before > 0:
+			w.Messages[n-1].Content = blocks
+		default:
+			w.Messages = append(w.Messages, Message{Role: role, Content: blocks})
+		}
+	}
+	return nil
+}
+
+func (c *converter) part(blocks []ContentBlock, p *fantasy.Part, role fantasy.Role) ([]ContentBlock, error) {
+	n := len(blocks)
+	switch p.Kind {
+	case fantasy.PartText:
+		if p.Text != "" { // the API rejects blank text blocks
+			blocks = append(blocks, ContentBlock{Text: p.Text})
+		}
+	case fantasy.PartFile:
+		if role == fantasy.RoleAssistant {
+			return nil, invalid("messages", "assistant messages cannot contain files")
+		}
+		b, err := c.file(p.File)
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, b)
+	case fantasy.PartReasoning:
+		if role == fantasy.RoleAssistant && p.Reasoning != nil {
+			if b, ok := c.reasoning(p.Reasoning); ok {
+				blocks = append(blocks, b)
+			}
+		}
+	case fantasy.PartToolCall:
+		if tc := p.ToolCall; tc != nil {
+			input := tc.Input
+			if tc.Invalid || input.Kind() != '{' || !input.IsValid() {
+				input = jsontext.Value("{}") // keeps the call paired with its result
+			}
+			c.toolBlocks = true
+			blocks = append(blocks, ContentBlock{ToolUse: &ToolUseBlock{ToolUseID: tc.ID, Name: tc.Name, Input: input}})
+		}
+	case fantasy.PartToolResult:
+		if res := p.ToolResult; res != nil {
+			b, err := c.toolResult(res)
+			if err != nil {
+				return nil, err
+			}
+			c.toolBlocks = true
+			blocks = append(blocks, b)
+		}
+	case fantasy.PartProvider:
+		// Converse has no provider-executed blocks to replay.
+	default:
+		return nil, invalid("messages", "unsupported part kind "+p.Kind.String())
+	}
+	if cp := cachePoint(p.Cache); cp != nil && len(blocks) > n {
+		blocks = append(blocks, ContentBlock{CachePoint: cp})
+	}
+	return blocks, nil
+}
+
+func (c *converter) reasoning(r *fantasy.Reasoning) (ContentBlock, bool) {
+	if !r.From(API, c.model) {
+		return ContentBlock{}, false
+	}
+	switch {
+	case len(r.Encrypted) > 0:
+		return ContentBlock{ReasoningContent: &ReasoningContentBlock{RedactedContent: r.Encrypted}}, true
+	case len(r.Signature) > 0:
+		return ContentBlock{ReasoningContent: &ReasoningContentBlock{ReasoningText: &ReasoningText{Text: r.Text, Signature: string(r.Signature)}}}, true
+	}
+	return ContentBlock{}, false
+}
+
+func (c *converter) toolResult(res *fantasy.ToolResult) (ContentBlock, error) {
+	tr := &ToolResultBlock{ToolUseID: res.CallID, Content: []ToolResultContent{}}
+	if res.IsError {
+		tr.Status = ToolResultError
+	}
+	for i := range res.Parts {
+		p := &res.Parts[i]
+		switch p.Kind {
+		case fantasy.PartText:
+			if p.Text != "" {
+				tr.Content = append(tr.Content, ToolResultContent{Text: p.Text})
+			}
+		case fantasy.PartFile:
+			b, err := c.file(p.File)
+			if err != nil {
+				return ContentBlock{}, err
+			}
+			tr.Content = append(tr.Content, ToolResultContent{Image: b.Image, Document: b.Document})
+		default:
+			return ContentBlock{}, invalid("messages", "tool results hold text and files, got "+p.Kind.String())
+		}
+	}
+	if len(tr.Content) == 0 {
+		// Blank text is rejected, and so is an empty list on some models.
+		tr.Content = append(tr.Content, ToolResultContent{Text: "(no output)"})
+	}
+	return ContentBlock{ToolResult: tr}, nil
+}
+
+// imageFormat and documentFormat map media types to Converse formats.
+// Switches, not maps: a package-level map is built at startup.
+func imageFormat(mt string) string {
+	switch mt {
+	case "image/png":
+		return "png"
+	case "image/jpeg", "image/jpg":
+		return "jpeg"
+	case "image/gif":
+		return "gif"
+	case "image/webp":
+		return "webp"
+	}
+	return ""
+}
+
+func documentFormat(mt string) string {
+	switch mt {
+	case "application/pdf":
+		return "pdf"
+	case "text/csv":
+		return "csv"
+	case "text/plain":
+		return "txt"
+	case "text/markdown":
+		return "md"
+	case "text/html":
+		return "html"
+	case "application/msword":
+		return "doc"
+	case "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+		return "docx"
+	case "application/vnd.ms-excel":
+		return "xls"
+	case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+		return "xlsx"
+	}
+	return ""
+}
+
+func (c *converter) file(f *fantasy.File) (ContentBlock, error) {
+	if f == nil {
+		return ContentBlock{}, invalid("messages", "file part without a file")
+	}
+	mt, _, _ := strings.Cut(f.MediaType, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	var loc *S3Location
+	if f.URL != "" {
+		if !strings.HasPrefix(f.URL, "s3://") {
+			return ContentBlock{}, invalid("messages", "Converse reads files inline or from s3:// URLs, got "+f.URL)
+		}
+		loc = &S3Location{URI: f.URL}
+	}
+	if format := imageFormat(mt); format != "" {
+		return ContentBlock{Image: &ImageBlock{Format: format, Source: ImageSource{Bytes: f.Data, S3Location: loc}}}, nil
+	}
+	if format := documentFormat(mt); format != "" {
+		c.docs++
+		return ContentBlock{Document: &DocumentBlock{Format: format, Name: documentName(f.Name, c.docs), Source: DocumentSource{Bytes: f.Data, S3Location: loc}}}, nil
+	}
+	return ContentBlock{}, invalid("messages", "unsupported media type "+f.MediaType)
+}
+
+// documentName fits name to the API's rules (alphanumerics, single
+// spaces, hyphens, parentheses, square brackets), numbering unnamed
+// documents so names stay unique.
+func documentName(name string, n int) string {
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		name = name[:i]
+	}
+	var b strings.Builder
+	space := false
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '(', r == ')', r == '[', r == ']':
+			b.WriteRune(r)
+			space = false
+		case !space && b.Len() > 0:
+			b.WriteByte(' ')
+			space = true
+		}
+	}
+	if s := strings.TrimSpace(b.String()); s != "" {
+		return s
+	}
+	return "document-" + strconv.Itoa(n)
+}
+
+func invalid(param, msg string) *fantasy.Error {
+	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
+}

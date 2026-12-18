@@ -16,6 +16,7 @@ import (
 var secretHeaders = [...]string{
 	"Authorization", "X-Api-Key", "Api-Key", "X-Amz-Security-Token",
 	"Cookie", "Set-Cookie", "Anthropic-Organization-Id", "Openai-Organization",
+	"X-Goog-Api-Key", "Chatgpt-Account-Id",
 }
 
 // Recorder is an http.RoundTripper that forwards requests and records

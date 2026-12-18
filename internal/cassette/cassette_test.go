@@ -60,7 +60,7 @@ func TestBinaryBodies(t *testing.T) {
 	}
 }
 
-var awsKey = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/])(?:AKIA|ASIA)[0-9A-Z]{16}(?:$|[^A-Za-z0-9+/])|ABSK[A-Za-z0-9+/=]{40,}`)
+var awsKey = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/])(?:AKIA|ASIA)[0-9A-Z]{16}(?:$|[^A-Za-z0-9+/])|ABSK[A-Za-z0-9+/=]{40,}|AIza[0-9A-Za-z_-]{35}`)
 
 // TestNoSecrets fails if a recorded cassette contains something that looks
 // like a credential.
@@ -73,7 +73,7 @@ func TestNoSecrets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, needle := range []string{"sk-ant-api", "sk-proj-", `"Authorization"`, `"X-Api-Key"`, "Bearer "} {
+		for _, needle := range []string{"sk-ant-api", "sk-proj-", `"Authorization"`, `"X-Api-Key"`, `"X-Goog-Api-Key"`, `"Chatgpt-Account-Id"`, "Bearer "} {
 			if bytes.Contains(b, []byte(needle)) {
 				t.Errorf("%s contains %q", f, needle)
 			}

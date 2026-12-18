@@ -45,9 +45,10 @@ type ToolInputDelta struct {
 	Delta  string
 }
 
-// ResponseDone carries a finished model response, after it is recorded in
-// State and before any Policy or tool runs: the point to persist it or
-// inspect the whole batch. Calls will be dispatched; Rejected were
+// ResponseDone carries a snapshot of a finished model response, after it
+// is recorded in State and before any Policy or tool runs: the point to
+// persist it or inspect the whole batch. Editing it does not edit State or
+// the next request. Calls will be dispatched; Rejected were
 // answered without running because the response was truncated. Breaking
 // out of Run here answers Calls as canceled; nothing runs.
 type ResponseDone struct {
@@ -83,9 +84,11 @@ type ToolRunning struct {
 	CallID string
 }
 
-// ToolDone carries a call's result. Call holds the input the tool ran
-// with. Err is the error behind an error result (ErrDenied, ErrHalt, a
-// context error, the tool's own); Meta is the tool's Result.Meta.
+// ToolDone carries a snapshot of a call's result. Call holds the input
+// the tool ran with. Err is the error behind an error result (ErrDenied,
+// ErrHalt, ErrPanic, a context error, the tool's own); Meta is the tool's
+// Result.Meta. Editing Result or Call does not edit State or the next
+// request.
 type ToolDone struct {
 	Call   fantasy.ToolCall
 	Result fantasy.ToolResult
@@ -98,9 +101,11 @@ type ToolDone struct {
 // the message, finish reason and the step's usage, even when its tools
 // were canceled; it is nil when the step only finished calls left pending
 // by an earlier run. Pending lists the calls still awaiting an answer.
+// Halt reports whether a tool or Policy halted the run.
 type StepDone struct {
 	Response *fantasy.Response
 	Pending  []fantasy.ToolCall
+	Halt     bool
 }
 
 func (ResponseStart) agentEvent()  {}

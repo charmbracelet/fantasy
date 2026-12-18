@@ -9,8 +9,8 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"iter"
-	"slices"
 
 	"charm.land/fantasy/v2"
 )
@@ -19,22 +19,29 @@ import (
 // steps (at StepDone), never during one.
 type Agent struct {
 	Model fantasy.Model
-	// Request is the base of every model call. Messages come from State;
-	// the specs of Tools are appended to Request.Tools. A required or named
-	// ToolChoice applies until the model emits a tool call in the current
-	// turn (since the last user message); later steps use auto, unless
-	// KeepToolChoice is set. NextRequest returns the request a step sends.
-	// Unless Request.EncodeCache is set, each State keeps its own, so a
-	// step encodes only the history the last step did not send.
+	// Request is a template for every model call: treat it as read-only
+	// during runs. Messages come from State; the specs of Tools are
+	// appended to Request.Tools. Each call clones Header, Extra and Options,
+	// so a model or middleware editing its request does not touch the
+	// template or another run. A required or named ToolChoice applies until
+	// the model emits a tool call in the current turn (since the last user
+	// message); later steps use auto, unless KeepToolChoice is set.
+	// NextRequest returns the request a step sends. Unless Request.EncodeCache
+	// is set, each State keeps its own, so a step encodes only the history
+	// the last step did not send.
 	Request fantasy.Request
 	Tools   []Tool
 	// Repair, when set, may fix a call with Invalid input or an unknown
 	// tool name, once, before Policy and in the call's goroutine. The fix
 	// keeps the call's ID, must name a tool and carry a JSON object, and
 	// replaces the call in history; otherwise the original error stands.
-	// Calls from a truncated response are never repaired.
+	// Calls from a truncated response are never repaired. A panic in Repair
+	// is recovered into an error result wrapping ErrPanic.
 	Repair func(ctx context.Context, call fantasy.ToolCall, err error) (fantasy.ToolCall, bool)
-	// Policy decides each call before it runs, in the call's goroutine.
+	// Policy decides each call before it runs, in the call's goroutine. A
+	// panic in Policy is recovered into an error result wrapping ErrPanic.
+	// A Decision.Input rewrite replaces the call input and is recorded in
+	// history when the batch is applied to State.
 	Policy func(ctx context.Context, call fantasy.ToolCall) Decision
 	// Confirm backs agent.Confirm inside tools, in the tool's goroutine.
 	// When nil, a confirmer from the context (WithConfirmer, or an outer
@@ -49,12 +56,16 @@ type Agent struct {
 }
 
 // Run drives steps until the model stops calling tools, a call stays
-// pending, a tool halts, ctx ends, or the caller breaks. Each step yields
-// ResponseStart, ToolInputStart and the deltas, ResponseDone, the tool
-// events, then
-// StepDone. Breaking or canceling answers every outstanding call as
-// canceled. Calls still pending when Run starts go through RunTools (and
-// Policy) again first.
+// pending, a tool or Policy halts, ctx ends, or the caller breaks. Each
+// step yields ResponseStart, ToolInputStart and the deltas, ResponseDone,
+// the tool events, then StepDone. Breaking or canceling answers every
+// outstanding call as canceled. Calls still pending when Run starts go
+// through RunTools (and Policy) again first.
+//
+// A nil error with s.Pending non-empty means the run paused: a later Run
+// re-runs Policy for those pending calls before they run or stay pending
+// again. StepDone.Halt reports whether a tool or Policy halted the run.
+// State is used by one Run at a time; a concurrent Run yields ErrBusy.
 //
 // A model error ends Run with nothing of that response committed (see
 // Step); State.Usage still counts the attempt. Retrying is the caller's
@@ -62,6 +73,15 @@ type Agent struct {
 // Model, which retries only before output.
 func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
+		if !s.acquire() {
+			yield(nil, ErrBusy)
+			return
+		}
+		defer s.release()
+		if err := a.validateTools(); err != nil {
+			yield(nil, err)
+			return
+		}
 		stopped := false
 		emit := func(e Event) bool {
 			if !stopped && !yield(e, nil) {
@@ -81,21 +101,21 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 					yield(nil, err)
 					return
 				}
-				if !yield(StepDone{Response: resp, Pending: slices.Clone(s.Pending)}, nil) {
+				if !yield(StepDone{Response: cloneResponse(resp), Pending: cloneToolCalls(s.Pending), Halt: b.Halt}, nil) {
 					return
 				}
 				if err := ctx.Err(); err != nil {
-					yield(nil, err)
+					yield(nil, contextError(err))
 					return
 				}
 				if b.Halt || len(s.Pending) > 0 {
 					return
 				}
 			} else if resp != nil {
-				yield(StepDone{Response: resp}, nil)
+				yield(StepDone{Response: cloneResponse(resp)}, nil)
 				return
 			}
-			rd, err := a.Step(ctx, s, emit)
+			rd, err := a.step(ctx, s, emit)
 			if stopped {
 				return
 			}
@@ -103,7 +123,7 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 				yield(nil, err)
 				return
 			}
-			resp = rd.Response
+			resp = cloneResponse(rd.Response)
 			if !emit(rd) {
 				_ = s.cancelPending()
 				return
@@ -116,4 +136,27 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 			}
 		}
 	}
+}
+
+// validateTools rejects tools whose names would make dispatch ambiguous:
+// an empty name, a duplicate within Tools, or a name also in Request.Tools.
+func (a *Agent) validateTools() error {
+	inRequest := make(map[string]struct{}, len(a.Request.Tools))
+	for _, t := range a.Request.Tools {
+		inRequest[t.Name] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(a.Tools))
+	for i, t := range a.Tools {
+		if t.Name == "" {
+			return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Message: fmt.Sprintf("tool %d has an empty name", i)}
+		}
+		if _, dup := seen[t.Name]; dup {
+			return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Message: fmt.Sprintf("duplicate tool name %q", t.Name)}
+		}
+		if _, shadow := inRequest[t.Name]; shadow {
+			return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Message: fmt.Sprintf("tool name %q is also in Request.Tools", t.Name)}
+		}
+		seen[t.Name] = struct{}{}
+	}
+	return nil
 }

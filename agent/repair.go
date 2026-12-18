@@ -38,7 +38,7 @@ func (b *batch) repair(ctx context.Context, i int) (*Tool, error) {
 	}
 	b.calls[i] = fixed
 	b.repaired[i] = &fixed
-	b.send(ToolRepaired{Original: orig, Repaired: fixed})
+	b.send(ToolRepaired{Original: cloneToolCall(orig), Repaired: cloneToolCall(fixed)})
 	return t, nil
 }
 
@@ -60,7 +60,34 @@ func (s *State) recordRepairs(calls []fantasy.ToolCall) error {
 		if j < 0 {
 			return fmt.Errorf("agent: repaired call %q is not in the assistant message", c.ID)
 		}
-		parts[j].ToolCall = &c
+		cc := cloneToolCall(c)
+		parts[j].ToolCall = &cc
+	}
+	s.Messages[ai].Parts = parts
+	return nil
+}
+
+// recordRewrites rewrites calls whose input Policy changed in the last
+// assistant message, so history shows what ran. Parts are copied: earlier
+// responses keep theirs.
+func (s *State) recordRewrites(calls []fantasy.ToolCall) error {
+	if len(calls) == 0 {
+		return nil
+	}
+	ai := s.lastAssistant()
+	if ai < 0 {
+		return fmt.Errorf("agent: rewritten calls but no assistant message")
+	}
+	parts := slices.Clone(s.Messages[ai].Parts)
+	for _, c := range calls {
+		j := slices.IndexFunc(parts, func(p fantasy.Part) bool {
+			return p.Kind == fantasy.PartToolCall && p.ToolCall.ID == c.ID
+		})
+		if j < 0 {
+			return fmt.Errorf("agent: rewritten call %q is not in the assistant message", c.ID)
+		}
+		cc := cloneToolCall(c)
+		parts[j].ToolCall = &cc
 	}
 	s.Messages[ai].Parts = parts
 	return nil

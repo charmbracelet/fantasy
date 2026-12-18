@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -25,6 +26,19 @@ import (
 // its response itself (a second EventStart) makes Step start over too,
 // with a new ResponseStart, keeping only the last attempt's output.
 func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (ResponseDone, error) {
+	if !s.acquire() {
+		return ResponseDone{}, ErrBusy
+	}
+	defer s.release()
+	return a.step(ctx, s, yield)
+}
+
+// step is Step without the busy guard, for Run which holds it for the whole
+// run.
+func (a *Agent) step(ctx context.Context, s *State, yield func(Event) bool) (ResponseDone, error) {
+	if err := a.validateTools(); err != nil {
+		return ResponseDone{}, err
+	}
 	if yield == nil {
 		yield = func(Event) bool { return true }
 	}
@@ -46,7 +60,7 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 	}
 	for ev, err := range a.Model.Stream(ctx, req) {
 		if err != nil {
-			return ResponseDone{Response: s.addUsage(&acc)}, err
+			return ResponseDone{Response: s.addUsage(&acc)}, contextError(err)
 		}
 		ok := true
 		switch ev.Kind {
@@ -112,28 +126,30 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 // when every call is complete; anything else may be cut off. Invalid calls
 // of a runnable response go to RunTools, which answers or repairs them.
 func (s *State) commit(resp *fantasy.Response, closed bool) ResponseDone {
-	s.Messages = append(s.Messages, resp.Message)
+	// State owns a deep copy of the assistant message; resp and the events
+	// built from it own another, so editing an event never edits history.
+	s.Messages = append(s.Messages, cloneMessage(resp.Message))
 	rd := ResponseDone{Response: resp}
 	var calls []fantasy.ToolCall
 	for _, p := range resp.Message.Parts {
 		if p.Kind == fantasy.PartToolCall {
-			calls = append(calls, *p.ToolCall)
+			calls = append(calls, cloneToolCall(*p.ToolCall))
 		}
 	}
 	if len(calls) == 0 {
 		return rd
 	}
-	s.Pending = calls
+	s.Pending = cloneToolCalls(calls)
 	invalid := slices.ContainsFunc(calls, func(c fantasy.ToolCall) bool { return c.Invalid })
 	if closed && (resp.Finish == fantasy.FinishToolCalls || resp.Finish == fantasy.FinishStop && !invalid) {
-		rd.Calls = slices.Clone(calls)
+		rd.Calls = calls
 		return rd
 	}
 	err := fmt.Errorf("%w (finish reason %s)", ErrTruncated, resp.Finish)
 	results := make([]fantasy.ToolResult, len(calls))
 	for i, c := range calls {
 		results[i] = toolResult(c, Result{}, err)
-		rd.Rejected = append(rd.Rejected, ToolDone{Call: c, Result: results[i], Err: err})
+		rd.Rejected = append(rd.Rejected, ToolDone{Call: cloneToolCall(c), Result: cloneToolResult(results[i]), Err: err})
 	}
 	_ = s.answer(results) // every call is pending
 	return rd
@@ -161,13 +177,17 @@ func (s *State) addUsage(acc *fantasy.Accumulator) *fantasy.Response {
 // NextRequest returns the request the next Step on s would send: the
 // base Request with s's messages, the tools' specs appended and the
 // ToolChoice rule applied. Cache warmers and token counters use it to
-// send exactly the prefix the agent will. It shares slices and maps with
-// a.Request and s; Clone it before editing those. Only Step's own request
-// carries s's EncodeCache, so NextRequest leaves s untouched.
+// send exactly the prefix the agent will. Header, Extra and Options are
+// fresh copies per call; Messages shares s and System/Tools may share
+// a.Request, so Clone the result before editing those. Only Step's own
+// request carries s's EncodeCache, so NextRequest leaves s untouched.
 func (a *Agent) NextRequest(s *State) *fantasy.Request { return a.request(s.Messages) }
 
 func (a *Agent) request(msgs []fantasy.Message) *fantasy.Request {
 	req := a.Request
+	req.Header = req.Header.Clone()
+	req.Extra = maps.Clone(req.Extra)
+	req.Options = slices.Clone(req.Options)
 	req.Messages = slices.Clip(msgs)
 	if m := req.ToolChoice.Mode; (m == fantasy.ToolRequired || m == fantasy.ToolNamed) && !a.KeepToolChoice && calledThisTurn(msgs) {
 		req.ToolChoice = fantasy.ToolChoice{}

@@ -1,12 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/schema"
@@ -25,11 +27,53 @@ var (
 	ErrPending = errors.New("agent: tool calls are still pending")
 	// ErrStopped means the caller's yield returned false.
 	ErrStopped = errors.New("agent: stopped by caller")
+	// ErrPanic is wrapped by the error result of a tool, Policy or Repair
+	// that panicked. The result is a *PanicError carrying the tool name
+	// and the panic value; the run keeps going.
+	ErrPanic = errors.New("agent: panic")
+	// ErrBusy means Run or Step was called on a State that is already in
+	// use: State is used by one Run at a time.
+	ErrBusy = errors.New("agent: State is used by one Run at a time")
 
 	errNoConfirmer  = &denial{reason: "permission denied: nobody is available to approve this"}
 	errInvalidInput = errors.New("invalid tool input: not valid JSON")
 	errNotObject    = errors.New("invalid tool input: not a JSON object")
 )
+
+// PanicError is the error result for a panic in a tool, Policy or Repair.
+// It wraps ErrPanic and carries the tool name and the recovered value.
+type PanicError struct {
+	// Stage is what panicked: "tool", "policy" or "repair".
+	Stage string
+	Tool  string
+	Value any
+}
+
+func (e *PanicError) Error() string {
+	what := e.Stage + " " + e.Tool
+	if e.Stage == "repair" {
+		what = "repair of " + e.Tool
+	}
+	return fmt.Sprintf("%s panicked: %v", what, e.Value)
+}
+
+func (e *PanicError) Unwrap() error { return ErrPanic }
+
+// contextError turns a context cancellation into a typed fantasy error so
+// errors.Is(err, fantasy.ErrCanceled) and fantasy.KindOf agree. Other
+// errors pass through unchanged.
+func contextError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if e, ok := errors.AsType[*fantasy.Error](err); ok && e.Kind == fantasy.ErrCanceled {
+			return err
+		}
+		return &fantasy.Error{Kind: fantasy.ErrCanceled, Cause: err}
+	}
+	return err
+}
 
 // Result is what a tool returns. Parts (text and file parts) go to the
 // model; Meta stays with the app and is never sent.
@@ -42,7 +86,9 @@ type Result struct {
 func Text(s string) Result { return Result{Parts: []fantasy.Part{fantasy.TextPart(s)}} }
 
 // RunFunc runs a tool call. A returned error reaches the model as an error
-// result: err.Error(), or the returned Parts when there are any.
+// result: err.Error(), or the returned Parts when there are any. A panic
+// is recovered and answered as an error result wrapping ErrPanic, carrying
+// the tool name and panic value, so a buggy tool cannot crash the run.
 type RunFunc func(ctx context.Context, call fantasy.ToolCall) (Result, error)
 
 // Middleware wraps a tool's Run, like net/http handler middleware.
@@ -71,7 +117,13 @@ func (t Tool) Spec() fantasy.ToolSpec {
 }
 
 // With returns a copy of t with mw applied; the first wraps outermost.
+// If t.Run is nil (a tool whose calls stay pending for State.Resolve), With
+// returns t unchanged: there is no function to wrap, and wrapping nil would
+// turn a pending call into a panicking one.
 func (t Tool) With(mw ...Middleware) Tool {
+	if t.Run == nil || len(mw) == 0 {
+		return t
+	}
 	for i := len(mw) - 1; i >= 0; i-- {
 		t.Run = mw[i](t.Run)
 	}
@@ -80,18 +132,23 @@ func (t Tool) With(mw ...Middleware) Tool {
 
 // NewTool builds a tool from a typed function. Its schema is generated
 // from In, the call input is decoded into In, and a string output becomes
-// a text result. It panics if In is not a struct or string-keyed map, since
-// tool inputs are JSON objects, or if In cannot be described (see schema.For).
+// a text result. Decoding is strict: the input must be a JSON object, null
+// and non-objects are rejected, unknown members are rejected naming the
+// member, and an empty input means the zero value only when In has no
+// required fields. Errors become the tool's error result so the model can
+// correct itself. It panics if In is not a struct or string-keyed map,
+// since tool inputs are JSON objects, or if In cannot be described (see
+// schema.For).
 func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context.Context, in In) (Out, error)) Tool {
 	if !objectType(reflect.TypeFor[In]()) {
 		panic(fmt.Sprintf("agent.NewTool %q: input type %v is not a JSON object", name, reflect.TypeFor[In]()))
 	}
-	return Tool{Name: name, Description: desc, Schema: schema.For[In](), Run: func(ctx context.Context, c fantasy.ToolCall) (Result, error) {
+	sch := schema.For[In]()
+	required := requiredFields(sch)
+	return Tool{Name: name, Description: desc, Schema: sch, Run: func(ctx context.Context, c fantasy.ToolCall) (Result, error) {
 		var in In
-		if len(c.Input) > 0 {
-			if err := json.Unmarshal(c.Input, &in); err != nil {
-				return Result{}, fmt.Errorf("invalid input: %w", err)
-			}
+		if err := decodeToolInput(c.Input, required, &in); err != nil {
+			return Result{}, err
 		}
 		out, err := fn(ctx, in)
 		switch v := any(out).(type) {
@@ -105,6 +162,57 @@ func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context
 		}
 		panic("unreachable")
 	}}
+}
+
+// requiredFields returns the root required member names of schema.
+func requiredFields(sch jsontext.Value) []string {
+	var root struct {
+		Required []string `json:"required"`
+	}
+	if err := json.Unmarshal(sch, &root); err != nil {
+		return nil
+	}
+	return root.Required
+}
+
+// decodeToolInput strictly decodes one tool input object into out. Empty or
+// absent input is {} (the zero value) only when the schema requires nothing;
+// null, non-objects, unknown members and missing required members are errors
+// so a model typo never runs the tool on zero values.
+func decodeToolInput(raw jsontext.Value, required []string, out any) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		raw = jsontext.Value("{}")
+	}
+	if !raw.IsValid() {
+		return errors.New("invalid input: not valid JSON")
+	}
+	switch raw.Kind() {
+	case jsontext.KindBeginObject:
+	case jsontext.KindNull:
+		return errors.New("invalid input: null is not a JSON object")
+	default:
+		return fmt.Errorf("invalid input: expected a JSON object, got %s", raw.Kind())
+	}
+	if len(required) > 0 {
+		var members map[string]jsontext.Value
+		if err := json.Unmarshal(raw, &members); err != nil {
+			return fmt.Errorf("invalid input: %w", err)
+		}
+		var missing []string
+		for _, name := range required {
+			if _, ok := members[name]; !ok {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("invalid input: missing required member(s) %s", strings.Join(missing, ", "))
+		}
+	}
+	if err := json.Unmarshal(raw, out, json.RejectUnknownMembers(true)); err != nil {
+		return fmt.Errorf("invalid input: %w", err)
+	}
+	return nil
 }
 
 // Verdict is a Policy's answer.
@@ -121,8 +229,12 @@ type Decision struct {
 	Verdict Verdict
 	Reason  string
 	// Input, when non-nil, replaces the call input before the tool runs.
+	// The rewrite is recorded in history, like a Repair, when the batch is
+	// applied to State.
 	Input jsontext.Value
-	// Halt with Deny ends the run after this step.
+	// Halt ends the run after this step, whatever the verdict: an allowed
+	// call still runs, a deferred call stays pending, a denied call sees
+	// Reason. Run reports it on StepDone.Halt.
 	Halt bool
 }
 

@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -20,8 +20,12 @@ type Batch struct {
 	// Repaired holds the calls Agent.Repair fixed, as they now read;
 	// State.Apply records them in the assistant message.
 	Repaired []fantasy.ToolCall
-	// Halt is set when a tool or Policy asked to end the run (ErrHalt).
+	// Halt is set when a tool or Policy asked to end the run (ErrHalt or
+	// Decision.Halt).
 	Halt bool
+	// rewritten holds calls whose input Policy changed, as RunTools ran
+	// them; State.Apply records them in the assistant message.
+	rewritten []fantasy.ToolCall
 }
 
 // eventBuffer bounds how far tools may run ahead of the consumer.
@@ -36,13 +40,14 @@ const (
 // batch is the shared state of one RunTools call. Each worker writes only
 // its own slot; the dispatcher reads slots after every worker returned.
 type batch struct {
-	a        *Agent
-	calls    []fantasy.ToolCall // as dispatched, after repair and Policy rewrites
-	repaired []*fantasy.ToolCall
-	results  []fantasy.ToolResult
-	slots    []uint8
-	halt     atomic.Bool
-	confirm  confirmFunc // the caller's confirmer, if any
+	a         *Agent
+	calls     []fantasy.ToolCall // as dispatched, after repair and Policy rewrites
+	repaired  []*fantasy.ToolCall
+	rewritten []*fantasy.ToolCall
+	results   []fantasy.ToolResult
+	slots     []uint8
+	halt      atomic.Bool
+	confirm   confirmFunc // the caller's confirmer, if any
 
 	events chan Event
 	quit   chan struct{} // closed when the consumer stops reading
@@ -58,13 +63,18 @@ func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield fu
 	if yield == nil {
 		yield = func(Event) bool { return true }
 	}
+	return a.runToolsMany(ctx, calls, yield)
+}
+
+func (a *Agent) runToolsMany(ctx context.Context, calls []fantasy.ToolCall, yield func(Event) bool) Batch {
 	b := &batch{a: a, calls: make([]fantasy.ToolCall, 0, len(calls))}
 	b.calls = append(b.calls, calls...)
 	b.results = make([]fantasy.ToolResult, len(b.calls))
 	b.repaired = make([]*fantasy.ToolCall, len(b.calls))
+	b.rewritten = make([]*fantasy.ToolCall, len(b.calls))
 	b.slots = make([]uint8, len(b.calls))
 	for _, c := range b.calls {
-		if !yield(ToolStart{Call: c}) {
+		if !yield(ToolStart{Call: cloneToolCall(c)}) {
 			return b.collect(true)
 		}
 	}
@@ -140,7 +150,7 @@ func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield fu
 	// never run on resume.
 	if err := parent.Err(); err != nil {
 		for i, s := range b.slots {
-			if s == slotPending && !yield(b.settle(i, Result{}, err)) {
+			if s == slotPending && !yield(b.settle(i, Result{}, contextError(err))) {
 				return b.collect(true)
 			}
 		}
@@ -155,38 +165,45 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 		// only after this one has settled, even on panic.
 		defer func() { gate(ctx, wait); close(mine) }()
 	}
-	stage := "tool " + b.calls[i].Name
+	stage, name := "tool", b.calls[i].Name
 	defer func() {
 		if p := recover(); p != nil && b.slots[i] == slotOpen {
-			b.finish(i, Result{}, fmt.Errorf("%s panicked: %v", stage, p))
+			b.finish(i, Result{}, &PanicError{Stage: stage, Tool: name, Value: p})
 		}
 	}()
 	c := &b.calls[i]
 	if err := ctx.Err(); err != nil {
-		b.finish(i, Result{}, err)
+		b.finish(i, Result{}, contextError(err))
 		return
 	}
 	if t == nil {
-		stage = "repair of " + c.Name
+		stage = "repair"
 		var err error
 		if t, err = b.repair(ctx, i); err != nil {
 			b.finish(i, Result{}, err)
 			return
 		}
-		stage = "tool " + c.Name
+		stage, name = "tool", c.Name
 	}
 	if p := b.a.Policy; p != nil {
+		stage = "policy"
 		d := p(ctx, *c)
+		stage, name = "tool", c.Name
 		if err := ctx.Err(); err != nil {
-			b.finish(i, Result{}, err)
+			b.finish(i, Result{}, contextError(err))
 			return
+		}
+		if d.Halt {
+			b.halt.Store(true)
 		}
 		if d.Input != nil {
 			if !d.Input.IsValid() || d.Input.Kind() != '{' {
 				b.finish(i, Result{}, errors.New("invalid tool input from policy: not a JSON object"))
 				return
 			}
-			c.Input = d.Input
+			c.Input = slices.Clone(d.Input)
+			rew := *c
+			b.rewritten[i] = &rew
 		}
 		switch d.Verdict {
 		case Deny:
@@ -211,7 +228,7 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		b.finish(i, Result{}, err)
+		b.finish(i, Result{}, contextError(err))
 		return
 	}
 	cctx := ctx
@@ -258,7 +275,7 @@ func (b *batch) settle(i int, r Result, err error) ToolDone {
 	c := b.calls[i]
 	b.results[i] = toolResult(c, r, err)
 	b.slots[i] = slotDone
-	return ToolDone{Call: c, Result: b.results[i], Meta: r.Meta, Err: err}
+	return ToolDone{Call: cloneToolCall(c), Result: cloneToolResult(b.results[i]), Meta: r.Meta, Err: err}
 }
 
 func (b *batch) finish(i int, r Result, err error) { b.send(b.settle(i, r, err)) }
@@ -276,7 +293,10 @@ func (b *batch) collect(canceled bool) Batch {
 	out := Batch{Results: make([]fantasy.ToolResult, 0, len(b.calls)), Halt: b.halt.Load()}
 	for i, c := range b.calls {
 		if r := b.repaired[i]; r != nil {
-			out.Repaired = append(out.Repaired, *r)
+			out.Repaired = append(out.Repaired, cloneToolCall(*r))
+		}
+		if r := b.rewritten[i]; r != nil {
+			out.rewritten = append(out.rewritten, cloneToolCall(*r))
 		}
 		switch {
 		case b.slots[i] == slotDone:
@@ -284,7 +304,7 @@ func (b *batch) collect(canceled bool) Batch {
 		case b.slots[i] == slotPending && !canceled:
 			out.Pending = append(out.Pending, c)
 		default:
-			out.Results = append(out.Results, toolResult(c, Result{}, context.Canceled))
+			out.Results = append(out.Results, toolResult(c, Result{}, contextError(context.Canceled)))
 		}
 	}
 	return out

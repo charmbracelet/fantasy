@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 
 	"charm.land/fantasy/v2"
 )
 
 // State is a conversation in progress. It is plain data: persist it as
 // JSON, edit it at step boundaries, and resume it with another Run.
+// State is used by one Run at a time; a concurrent Run or Step returns
+// ErrBusy.
 //
 // While calls are outstanding (Pending is not empty) the app may append
 // messages, but must not edit or remove the assistant message that made
@@ -30,7 +33,16 @@ type State struct {
 	// previous step sent (see fantasy.EncodeCache). It is not persisted;
 	// copies of a State share it, which is safe, merely slower.
 	encode *fantasy.EncodeCache
+	// busy guards against two Runs or Steps on one State at once. It is
+	// not persisted.
+	busy uint32
 }
+
+// acquire marks s busy for one Run or Step, reporting false when another
+// already holds it.
+func (s *State) acquire() bool { return atomic.CompareAndSwapUint32(&s.busy, 0, 1) }
+
+func (s *State) release() { atomic.StoreUint32(&s.busy, 0) }
 
 // encodeCache returns s's encode cache bound to m, or nil when m's
 // encoder cannot use one.
@@ -65,6 +77,9 @@ func (s *State) Apply(b Batch) error {
 	if err := s.recordRepairs(b.Repaired); err != nil {
 		return err
 	}
+	if err := s.recordRewrites(b.rewritten); err != nil {
+		return err
+	}
 	return s.settle(b.Results, slices.Clone(b.Pending))
 }
 
@@ -72,7 +87,7 @@ func (s *State) Apply(b Batch) error {
 func (s *State) cancelPending() error {
 	results := make([]fantasy.ToolResult, len(s.Pending))
 	for i, c := range s.Pending {
-		results[i] = toolResult(c, Result{}, context.Canceled)
+		results[i] = toolResult(c, Result{}, contextError(context.Canceled))
 	}
 	return s.answer(results)
 }
@@ -106,8 +121,11 @@ func (s *State) checkPending(results []fantasy.ToolResult, pending []fantasy.Too
 }
 
 // settle stores results, makes remaining the pending set, and writes the
-// tool message once nothing is pending.
+// tool message once nothing is pending. It stores deep copies so the
+// caller and its events own separate data from State.
 func (s *State) settle(results []fantasy.ToolResult, remaining []fantasy.ToolCall) error {
+	results = cloneToolResults(results)
+	remaining = cloneToolCalls(remaining)
 	switch {
 	case len(remaining) == 0 && len(s.Resolved) == 0 &&
 		slices.EqualFunc(results, s.Pending, func(r fantasy.ToolResult, c fantasy.ToolCall) bool { return r.CallID == c.ID }):

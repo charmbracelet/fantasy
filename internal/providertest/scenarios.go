@@ -426,10 +426,11 @@ func maxTokensToolScenario(e *Env) {
 	if ran != 0 || len(rd.Rejected) != 1 || len(rd.Calls) != 0 || !errors.Is(rd.Rejected[0].Err, agent.ErrTruncated) {
 		e.T.Fatalf("ran %d, calls %v, rejected %+v", ran, rd.Calls, rd.Rejected)
 	}
-	// Anthropic sends no partial input for a cut-off call and never closes
-	// its block, so it can arrive as a valid {}: only Finish says it is cut.
-	if c := rd.Rejected[0].Call; !c.Invalid {
-		e.T.Logf("truncated call arrived as valid input %s", c.Input)
+	// A cut-off call must say so itself, not only through Finish: Anthropic
+	// sends no partial input and never closes the block, which must not
+	// surface as a valid {} call. Input is the partial text as a string.
+	if c := rd.Rejected[0].Call; !c.Invalid || c.Input.Kind() != '"' {
+		e.T.Errorf("truncated call: invalid=%v input %s, want invalid with a JSON string", c.Invalid, c.Input)
 	}
 	last := s.Messages[len(s.Messages)-1]
 	if last.Role != fantasy.RoleTool || !last.Parts[0].ToolResult.IsError || len(s.Pending) != 0 {

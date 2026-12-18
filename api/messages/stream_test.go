@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/cassette"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -106,7 +107,9 @@ func TestStreamBlocks(t *testing.T) {
 		{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: "messages:req-model", Type: "server_tool_use",
 			Data: jsontext.Value(`{"type":"server_tool_use","id":"s","name":"web_search","input":{"q":"x"}}`)}},
 		fantasy.TextPart(`a"b`),
-		fantasy.ToolCallPart(fantasy.ToolCall{ID: "t1", Name: "read", Input: jsontext.Value(`{"p":1}`)}),
+		// Never closed by content_block_stop: cut off even though the
+		// arguments happen to parse.
+		fantasy.ToolCallPart(fantasy.ToolCall{ID: "t1", Name: "read", Input: jsontext.Value(`"{\"p\":1}"`), Invalid: true}),
 	}
 	if !reflect.DeepEqual(r.Message.Parts, want) {
 		t.Fatalf("parts:\n got %s\nwant %s", mustJSON(r.Message.Parts), mustJSON(want))
@@ -541,6 +544,42 @@ func TestReplyTrailingData(t *testing.T) {
 		}
 		if err != nil && body != reply[:40] && fantasy.KindOf(err) != fantasy.ErrUnknown {
 			t.Errorf("trailing data: kind %v", fantasy.KindOf(err))
+		}
+	}
+}
+
+func TestMaxTokensInsideToolCall(t *testing.T) {
+	// Recorded live: max_tokens hit inside a tool_use block, which then got
+	// an empty partial_json and no content_block_stop.
+	is, err := cassette.Load("../../testdata/cassettes/v2/anthropic/max_tokens_tool.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fake{body: string(is[0].ResponseBody())}
+	r, err := fantasy.Generate(t.Context(), client(f), &fantasy.Request{Model: "claude-haiku-4-5-20251001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := r.Message.Parts[0].ToolCall
+	if r.Finish != fantasy.FinishLength || c == nil || !c.Invalid || string(c.Input) != `""` || c.Name != "save_note" {
+		t.Fatalf("finish %v, call %+v input %s", r.Finish, c, c.Input)
+	}
+
+	// The non-streamed reply has no stop events to go by: a max_tokens stop
+	// with a trailing tool_use marks that call cut, and only that one.
+	reply := `{"id":"m","type":"message","role":"assistant","model":"x","stop_reason":"%s","usage":{"output_tokens":40},"content":[` +
+		`{"type":"tool_use","id":"a","name":"n","input":{"q":1}},{"type":"tool_use","id":"b","name":"n","input":{}}]}`
+	for stop, wantB := range map[string]fantasy.ToolCall{
+		"max_tokens": {ID: "b", Name: "n", Input: jsontext.Value(`"{}"`), Invalid: true},
+		"tool_use":   {ID: "b", Name: "n", Input: jsontext.Value(`{}`)},
+	} {
+		r, err := fantasy.Generate(t.Context(), client(&fake{ctype: "application/json", body: fmt.Sprintf(reply, stop)}), &fantasy.Request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, b := r.Message.Parts[0].ToolCall, r.Message.Parts[1].ToolCall
+		if a.Invalid || string(a.Input) != `{"q":1}` || !reflect.DeepEqual(*b, wantB) {
+			t.Errorf("%s: a %+v %s, b %+v %s", stop, a, a.Input, b, b.Input)
 		}
 	}
 }

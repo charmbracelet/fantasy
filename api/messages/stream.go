@@ -114,7 +114,7 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		if e.Index < 0 || e.Index >= len(s.blocks) {
 			return true
 		}
-		return s.blockStop(e.Index, yield)
+		return s.blockStop(e.Index, yield, true)
 	case EventMessageDelta:
 		if e.Delta.StopReason != "" {
 			s.stop = e.Delta.StopReason
@@ -126,8 +126,10 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		if !s.start(yield, "", "") {
 			return false
 		}
+		// A block still open here never got its content_block_stop: the
+		// API cut it off (max_tokens inside a tool call sends no stop).
 		for i := range s.blocks {
-			if s.blocks[i].open && !s.blockStop(i, yield) {
+			if s.blocks[i].open && !s.blockStop(i, yield, false) {
 				return false
 			}
 		}
@@ -225,7 +227,9 @@ func (s *stream) blockDelta(e *StreamEvent, yield func(fantasy.Event, error) boo
 	return yield(ev, nil)
 }
 
-func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool) bool {
+// blockStop closes block i. complete is false when message_stop closed it
+// rather than its own content_block_stop.
+func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool, complete bool) bool {
 	b := &s.blocks[i]
 	if !b.open {
 		return true
@@ -250,12 +254,13 @@ func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool) bool {
 	case fantasy.PartToolCall:
 		p.ToolCall = &fantasy.ToolCall{ID: b.id, Name: b.name, Input: b.text}
 		switch {
-		case len(b.text) == 0:
-			p.ToolCall.Input = jsontext.Value("{}")
-		case !jsontext.Value(b.text).IsValid():
-			// Truncated or malformed arguments are kept as a JSON string.
+		case !complete || !jsontext.Value(b.text).IsValid() && len(b.text) > 0:
+			// Cut off or malformed: the arguments as a JSON string, so a
+			// truncated call never looks like a valid {} call.
 			p.ToolCall.Input, _ = jsontext.AppendQuote(nil, b.text)
 			p.ToolCall.Invalid = true
+		case len(b.text) == 0:
+			p.ToolCall.Input = jsontext.Value("{}")
 		}
 	case fantasy.PartProvider:
 		data := jsontext.Value(b.raw)
@@ -332,7 +337,17 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 		case BlockToolUse:
 			ev.Delta.Type, ev.Delta.PartialJSON = DeltaInputJSON, string(cb.Input)
 		}
-		if !emit(EventContentBlockDelta, i) || !emit(EventContentBlockStop, i) {
+		if !emit(EventContentBlockDelta, i) {
+			return
+		}
+		// A finished tool call ends the turn with stop_reason tool_use, so a
+		// max_tokens reply ending in tool_use was cut inside it: leave the
+		// block open for message_stop to close as incomplete, as the stream
+		// does.
+		if cb.Type == BlockToolUse && i == len(r.Content)-1 && r.StopReason == "max_tokens" {
+			continue
+		}
+		if !emit(EventContentBlockStop, i) {
 			return
 		}
 	}

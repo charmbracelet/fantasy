@@ -180,7 +180,13 @@ func (l *languageModel) Generate(ctx context.Context, call fantasy.Call) (*fanta
 	choice := response.Choices[0]
 	var content []fantasy.Content
 	if choice.Message != nil {
-		content = make([]fantasy.Content, 0, 1+len(choice.Message.ToolCalls))
+		content = make([]fantasy.Content, 0, 2+len(choice.Message.ToolCalls))
+	}
+
+	if choice.Message != nil && choice.Message.Reasoning != "" {
+		content = append(content, fantasy.ReasoningContent{
+			Text: choice.Message.Reasoning,
+		})
 	}
 
 	if choice.Message != nil && choice.Message.Content != "" {

@@ -9,7 +9,8 @@ import (
 
 // Model is anything that can answer a Request with a stream of events.
 //
-// The stream follows these rules, which fantasytest checks:
+// The stream follows these rules; fantasytest.CheckStream lists the full
+// contract and checks it:
 //   - An error before any output is the first item, with a zero Event.
 //   - Every EventPartStart is matched by an EventPartEnd carrying the
 //     complete part, before EventFinish.

@@ -1,5 +1,5 @@
 //go:build !live
 
-package providertest
+package testenv
 
 const liveTag = false

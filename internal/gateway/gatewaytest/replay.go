@@ -15,9 +15,9 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
+	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/cassette"
 	"charm.land/fantasy/v2/internal/gateway"
-	"charm.land/fantasy/v2/internal/providertest"
 )
 
 // Target is the adapter under test.
@@ -63,7 +63,7 @@ func Run(t *testing.T, tg Target) {
 				if tg.Header != nil {
 					rt = headerCheck{t, rp, tg.Header}
 				}
-				m := providertest.Check(t, api, tg.New(strings.TrimSuffix(is[0].Request.URL, chatcompletions.DefaultPath), rt))
+				m := fantasytest.Check(t, api, tg.New(strings.TrimSuffix(is[0].Request.URL, chatcompletions.DefaultPath), rt))
 				req, caching := FirstTurn(t, is[0].Request.Body)
 				for n := range is {
 					applyCache(req, caching)

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/providertest"
+	"charm.land/fantasy/v2/internal/cassette"
 )
 
 func encodeJSON(t *testing.T, r *fantasy.Request, opts *Options) string {
@@ -31,7 +31,7 @@ func encodeJSON(t *testing.T, r *fantasy.Request, opts *Options) string {
 
 func sameJSON(t *testing.T, got, want string) {
 	t.Helper()
-	for _, d := range providertest.BodyDiff([]byte(got), []byte(want)) {
+	for _, d := range cassette.BodyDiff([]byte(got), []byte(want)) {
 		t.Error(d)
 	}
 }

@@ -3,9 +3,7 @@ package codex_test
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,8 +12,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/codex"
 	"charm.land/fantasy/v2/api/responses"
-	"charm.land/fantasy/v2/internal/cassette"
-	"charm.land/fantasy/v2/internal/providertest"
+	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
 )
 
@@ -37,28 +34,16 @@ func (b *bodies) RoundTrip(r *http.Request) (*http.Response, error) {
 // client records to, or replays, testdata/cassettes/v2/codex/<test>.json.
 func client(t *testing.T) (*responses.Client, *bodies) {
 	t.Helper()
+	testenv.Live(t)
 	path := "../../testdata/cassettes/v2/codex/" + t.Name() + ".json"
 	tok, account := "replay-key", "replay-account"
 	var rt http.RoundTripper
-	if providertest.Recording() {
+	if fantasytest.Recording() {
 		tok = testenv.Key(t, "FANTASY_OPENAI_OAUTH_ACCESS_TOKEN")
 		account = testenv.Key(t, "FANTASY_OPENAI_OAUTH_ACCOUNT_ID")
-		rec := &cassette.Recorder{}
-		t.Cleanup(func() {
-			if err := rec.Save(path); err != nil {
-				t.Error(err)
-			}
-		})
-		rt = rec
+		rt = fantasytest.Record(t, path, nil)
 	} else {
-		is, err := cassette.Load(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			t.Skipf("no cassette %s; record with -tags live", path)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		rt = cassette.NewReplayer(is)
+		rt = fantasytest.Replay(t, path)
 	}
 	b := &bodies{rt: rt}
 	c := codex.New(tok, account)

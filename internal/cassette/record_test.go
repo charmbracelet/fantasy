@@ -57,6 +57,25 @@ func TestScrub(t *testing.T) {
 	if len(got) != 1 || got["Originator"] == nil {
 		t.Errorf("scrubbed %v", got)
 	}
+	keep := []string{"Anthropic-Ratelimit-Tokens-Remaining", "Www-Authenticate", "X-Amzn-Requestid", "Content-Type",
+		"X-Amzn-Bedrock-Input-Token-Count", "X-Ratelimit-Token-Limit", "X-Ratelimit-Remaining-Tokens", "Idempotency-Key", "X-Error-Code"}
+	drop := []string{"X-Custom-Token", "Foo-Api-Key", "X-Auth", "x-session-id", "X-Amz-Date", "Proxy-Authorization-Signature",
+		"X-Apitoken", "Accesskey", "X-Sessiontoken", "X-Usertoken", "X-Appkey", "X-Privatekey", "X-Licensekey", "X-Refresh-Tokens"}
+	h = http.Header{}
+	for _, k := range append(keep, drop...) {
+		h[k] = []string{"v"}
+	}
+	got = Scrub(h)
+	for _, k := range keep {
+		if got[k] == nil {
+			t.Errorf("dropped %s", k)
+		}
+	}
+	for _, k := range drop {
+		if got[k] != nil {
+			t.Errorf("kept %s", k)
+		}
+	}
 }
 
 func TestRedact(t *testing.T) {
@@ -91,7 +110,7 @@ func TestRecorderRedacts(t *testing.T) {
 	live, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	in := rec.interactions[0]
-	if in.Response.Body != `{"safety_identifier":"redacted"}` || in.Request.Body != `{"safety_identifier":"mine"}` || string(live) != `{"safety_identifier":"user-secret"}` {
+	if in.Response.Body != `{"safety_identifier":"redacted"}` || in.Request.Body != `{"safety_identifier":"redacted"}` || string(live) != `{"safety_identifier":"user-secret"}` {
 		t.Errorf("recorded %q / %q, live %q", in.Response.Body, in.Request.Body, live)
 	}
 }
@@ -141,4 +160,57 @@ func FuzzRedact(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestScrubURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://u:p@h/v1/m:gen?alt=sse&key=K&api-key=A&sig=S": "https://h/v1/m:gen?alt=sse&key=redacted&api-key=redacted&sig=redacted",
+		"https://h/v1?beta=true&X-Amz-Signature=x":             "https://h/v1?beta=true&X-Amz-Signature=redacted",
+		"https://h/v1/models/a%2Fb?access_token=t":             "https://h/v1/models/a%2Fb?access_token=redacted",
+		"https://h/v1?limit=10&token_count=3":                  "https://h/v1?limit=10&token_count=3",
+		"https://h/cb?code=C&state=s&sessiontoken=T":           "https://h/cb?code=redacted&state=s&sessiontoken=redacted",
+	} {
+		if got := ScrubURL(in); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", in, got, want)
+		}
+	}
+}
+
+func TestScrubURLRedact(t *testing.T) {
+	if got := ScrubURL("https://h/v1?tenant=T&x=1", "tenant"); got != "https://h/v1?tenant=redacted&x=1" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestRedactBodyForm(t *testing.T) {
+	if got := RedactBody([]byte(`{"code":"keep","password":"p","api_key":"k"}`), "application/json", DefaultRedact[:]); string(got) != `{"code":"keep","password":"redacted","api_key":"redacted"}` {
+		t.Errorf("JSON: %s", got)
+	}
+	if got := RedactBody([]byte("code=C&state=s"), "", DefaultRedact[:]); string(got) != "code=redacted&state=s" {
+		t.Errorf("form code: %s", got)
+	}
+	if got := RedactBody([]byte("grant_type=refresh_token&refresh_token=R"), "", DefaultRedact[:]); string(got) != "grant_type=refresh_token&refresh_token=redacted" {
+		t.Errorf("form without a content type: %s", got)
+	}
+	if got := RedactBody([]byte("data: {\"a\":1}&refresh_token=x\n"), "", DefaultRedact[:]); string(got) != "data: {\"a\":1}&refresh_token=x\n" {
+		t.Errorf("SSE taken for a form: %s", got)
+	}
+	got := RedactBody([]byte("grant_type=refresh_token&refresh_token=R&client%5Fsecret=C&scope=a+b"), "application/x-www-form-urlencoded; charset=utf-8", DefaultRedact[:])
+	if want := "grant_type=refresh_token&refresh_token=redacted&client%5Fsecret=redacted&scope=a+b"; string(got) != want {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestBodyDiffIgnore(t *testing.T) {
+	got := []byte(`{"a":{"b":1,"c":2},"l":[{"id":"x","v":1},{"id":"y","v":2}],"n":[1,2]}`)
+	want := []byte(`{"a":{"b":9,"c":2},"l":[{"id":"p","v":1},{"id":"q","v":2}],"n":[1,3]}`)
+	if d := BodyDiff(got, want); len(d) != 4 {
+		t.Errorf("diffs %q", d)
+	}
+	if d := BodyDiff(got, want, "a.b", "$.l[*].id", "n[1]"); len(d) != 0 {
+		t.Errorf("ignored diffs %q", d)
+	}
+	if d := BodyDiff(got, want, "a.*", "l[0].id"); len(d) != 2 {
+		t.Errorf("partly ignored diffs %q", d)
+	}
 }

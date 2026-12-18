@@ -1,7 +1,7 @@
 // Package gatewaytest replays v1's recorded chat-completions cassettes
 // through an adapter's client and checks the result three ways: against an
 // oracle computed from the raw response body with generic JSON decoding,
-// against the stream contract (providertest.Check), and the sent request
+// against the stream contract (fantasytest.Check), and the sent request
 // against the recorded one.
 package gatewaytest
 

@@ -1,6 +1,7 @@
-// Package cassette replays HTTP interactions recorded by fantasy v1's
-// provider tests. The JSON files under testdata/cassettes were converted
-// from v1's VCR yaml.
+// Package cassette records and replays HTTP interactions as JSON files.
+// It is the storage under fantasytest.Record and Replay; tests that read
+// recordings field by field use it directly. The files under
+// testdata/cassettes were partly converted from fantasy v1's VCR yaml.
 package cassette
 
 import (
@@ -8,8 +9,12 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -99,4 +104,121 @@ func (i *Interaction) ResponseBody() []byte {
 		return i.Response.Body64
 	}
 	return []byte(i.Response.Body)
+}
+
+// BodyDiff lists the differences between two JSON documents by path;
+// bodies that are not JSON are compared byte for byte. Values at the
+// ignore paths are left out on both sides (see Prune for the syntax).
+func BodyDiff(got, want []byte, ignore ...string) []string {
+	var g, w any
+	if json.Unmarshal(got, &g) != nil || json.Unmarshal(want, &w) != nil {
+		if !bytes.Equal(got, want) {
+			return []string{fmt.Sprintf("got %q, want %q", got, want)}
+		}
+		return nil
+	}
+	for _, p := range ignore {
+		g, w = Prune(g, p), Prune(w, p)
+	}
+	var diffs []string
+	var walk func(path string, a, b any)
+	walk = func(path string, a, b any) {
+		switch bv := b.(type) {
+		case map[string]any:
+			av, ok := a.(map[string]any)
+			if !ok {
+				diffs = append(diffs, fmt.Sprintf("%s: got %s, want an object", path, short(a)))
+				return
+			}
+			keys := slices.Sorted(maps.Keys(av))
+			for k := range maps.Keys(bv) {
+				if _, ok := av[k]; !ok {
+					keys = append(keys, k)
+				}
+			}
+			for _, k := range keys {
+				walk(path+"."+k, av[k], bv[k])
+			}
+		case []any:
+			av, ok := a.([]any)
+			if !ok || len(av) != len(bv) {
+				diffs = append(diffs, fmt.Sprintf("%s: got %s, want %s", path, short(a), short(b)))
+				return
+			}
+			for i := range bv {
+				walk(fmt.Sprintf("%s[%d]", path, i), av[i], bv[i])
+			}
+		default:
+			if !reflect.DeepEqual(a, b) {
+				diffs = append(diffs, fmt.Sprintf("%s: got %s, want %s", path, short(a), short(b)))
+			}
+		}
+	}
+	walk("$", g, w)
+	return diffs
+}
+
+func short(v any) string {
+	b, _ := json.Marshal(v)
+	if len(b) > 200 {
+		return string(b[:200]) + "..."
+	}
+	return string(b)
+}
+
+// Prune removes the values at path from a decoded JSON document and
+// returns it. A path is member names from the root joined by dots, with
+// [n] for an array index: "metadata.user_id", "messages[0].content". A
+// "*" member or [*] index matches every member or element; a leading
+// "$" or "$." is optional. Array elements are set to null rather than
+// removed, so later indexes keep their meaning.
+func Prune(v any, path string) any {
+	path = strings.TrimPrefix(strings.TrimPrefix(path, "$"), ".")
+	var segs []string
+	for tok := range strings.SplitSeq(path, ".") {
+		name, rest, _ := strings.Cut(tok, "[")
+		if name != "" {
+			segs = append(segs, name)
+		}
+		if rest != "" {
+			for idx := range strings.SplitSeq(strings.TrimSuffix(rest, "]"), "][") {
+				segs = append(segs, "["+idx+"]")
+			}
+		}
+	}
+	if len(segs) == 0 {
+		return nil
+	}
+	prune(v, segs)
+	return v
+}
+
+func prune(v any, segs []string) {
+	seg, last := segs[0], len(segs) == 1
+	if idx, ok := strings.CutPrefix(seg, "["); ok {
+		arr, _ := v.([]any)
+		idx = strings.TrimSuffix(idx, "]")
+		for i := range arr {
+			if idx != "*" && idx != strconv.Itoa(i) {
+				continue
+			}
+			if last {
+				arr[i] = nil
+			} else {
+				prune(arr[i], segs[1:])
+			}
+		}
+		return
+	}
+	obj, _ := v.(map[string]any)
+	for k, x := range obj {
+		if seg != "*" && seg != k {
+			continue
+		}
+		if last {
+			delete(obj, k)
+		} else {
+			prune(x, segs[1:])
+		}
+	}
 }

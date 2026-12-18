@@ -2,9 +2,7 @@ package bedrock_test
 
 import (
 	"encoding/json/v2"
-	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,35 +10,22 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/bedrock"
 	"charm.land/fantasy/v2/api/responses"
-	"charm.land/fantasy/v2/internal/cassette"
-	"charm.land/fantasy/v2/internal/providertest"
+	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
 )
 
 // responsesClient records to, or replays, testdata/cassettes/v2/bedrock-responses/<test>.json.
 func responsesClient(t *testing.T) *responses.Client {
 	t.Helper()
+	testenv.Live(t)
 	path := "../../testdata/cassettes/v2/bedrock-responses/" + t.Name() + ".json"
 	key := "replay-key"
 	var rt http.RoundTripper
-	if providertest.Recording() {
+	if fantasytest.Recording() {
 		key = testenv.Key(t, "FANTASY_BEDROCK_API_KEY")
-		rec := &cassette.Recorder{}
-		t.Cleanup(func() {
-			if err := rec.Save(path); err != nil {
-				t.Error(err)
-			}
-		})
-		rt = rec
+		rt = fantasytest.Record(t, path, nil)
 	} else {
-		is, err := cassette.Load(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			t.Skipf("no cassette %s; record with -tags live", path)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		rt = cassette.NewReplayer(is)
+		rt = fantasytest.Replay(t, path)
 	}
 	c := bedrock.NewResponses("us-east-1", bedrock.APIKey(key))
 	c.HTTP = &http.Client{Transport: spyBodies{rt, &sentBodies}}

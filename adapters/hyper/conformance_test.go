@@ -12,9 +12,10 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/hyper"
 	"charm.land/fantasy/v2/api/chatcompletions"
+	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/cassette"
-	"charm.land/fantasy/v2/internal/providertest"
 	"charm.land/fantasy/v2/internal/testenv"
+	"charm.land/fantasy/v2/internal/wirecheck"
 )
 
 func client(key string, rt http.RoundTripper) fantasy.Model {
@@ -35,7 +36,7 @@ func (r redirect) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func upstream(t *testing.T) http.RoundTripper {
 	raw := testenv.Lookup("HYPER_URL")
-	if !providertest.Recording() || raw == "" {
+	if !fantasytest.Recording() || raw == "" {
 		return nil
 	}
 	u, err := url.Parse(raw)
@@ -50,39 +51,40 @@ func upstream(t *testing.T) http.RoundTripper {
 // FANTASY_HYPER_API_KEY, and HYPER_URL to record against another
 // deployment.
 func TestConformance(t *testing.T) {
+	testenv.Live(t)
 	up := upstream(t)
 	// Checked live, December 2026, on both targets: the requests carry
 	// stop and response_format, and Hyper's replies ignore them.
 	noMax := "Hyper ignores max_tokens for reasoning models: 8 tokens asked, hundreds returned with finish stop"
 	noStop := "Hyper ignores stop: the reply counts on to 10 with finish stop"
 	noSchema := "Hyper ignores response_format json_schema: the reply is prose"
-	targets := []providertest.Target{
+	targets := []fantasytest.Target{
 		{
 			// Prism routes each request; prism-flash went to qwen3.8-flash.
-			Name: "hyper-prism-flash", Model: "prism-flash",
-			Reasoning: providertest.ReasoningText, MinTokens: 1024, ReportsCache: true,
+			Dir: "../../testdata/cassettes/v2/hyper-prism-flash", Model: "prism-flash",
+			Reasoning: fantasytest.ReasoningText, MinTokens: 1024, ReportsCache: true,
 			Skip: map[string]string{"max_tokens": noMax, "max_tokens_tool": noMax},
 		},
 		{
-			Name: "hyper-qwen3-next-80b", Model: "qwen3-next-80b-a3b-instruct",
+			Dir: "../../testdata/cassettes/v2/hyper-qwen3-next-80b", Model: "qwen3-next-80b-a3b-instruct",
 			Skip: map[string]string{"image": "text-only model",
 				"max_tokens_tool": "qwen3-next abbreviates the note to 1..12 and closes the call inside 40 tokens"},
 		},
 	}
 	for _, tg := range targets {
 		tg.API = chatcompletions.API
-		tg.KeyEnv = "FANTASY_HYPER_API_KEY"
+		tg.Key = testenv.LiveKey(t, "FANTASY_HYPER_API_KEY")
 		tg.New = client
+		tg.CheckRequests = wirecheck.Default
 		tg.Upstream = up
-		tg.UnknownModel, tg.UnknownModelKind = "no-such-model", fantasy.ErrNotFound // 404 "model not found: no-such-model"
-		tg.Skip["web_search"] = "Hyper exposes no server-side web search"
+		tg.UnknownModel = fantasytest.UnknownModel{Model: "no-such-model", Kind: fantasy.ErrNotFound} // 404 "model not found: no-such-model"
 		tg.Skip["stop_sequences"] = noStop
 		tg.Skip["structured_output"] = noSchema
-		t.Run(tg.Name, func(t *testing.T) {
-			if !providertest.Recording() {
+		t.Run(filepath.Base(tg.Dir), func(t *testing.T) {
+			if !fantasytest.Recording() {
 				t.Parallel()
 			}
-			providertest.Run(t, tg)
+			fantasytest.Conformance(t, tg)
 		})
 	}
 }

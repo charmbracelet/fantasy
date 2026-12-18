@@ -1,5 +1,5 @@
 // Package testenv reads API keys for live tests from the environment or
-// the module's .env file.
+// the module's .env file, and keeps go test -tags live recording.
 package testenv
 
 import (
@@ -9,6 +9,26 @@ import (
 	"strings"
 	"testing"
 )
+
+// Live makes -tags live mean FANTASY_RECORD=1 for the rest of t, so the
+// in-repo habit of recording with go test -tags live keeps working while
+// fantasytest itself only reads the variable. Call it before anything
+// asks fantasytest.Recording.
+func Live(t testing.TB) {
+	if liveTag && os.Getenv("FANTASY_RECORD") == "" {
+		t.Setenv("FANTASY_RECORD", "1")
+	}
+}
+
+// LiveKey returns the value of name when recording, skipping t when it
+// is unset, and "" otherwise: replays need no key.
+func LiveKey(t testing.TB, name string) string {
+	t.Helper()
+	if os.Getenv("FANTASY_RECORD") != "1" {
+		return ""
+	}
+	return Key(t, name)
+}
 
 // Key returns the value of name from the environment, falling back to
 // the .env file at the module root. It skips t when the key is missing.

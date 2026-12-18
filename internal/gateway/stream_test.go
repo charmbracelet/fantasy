@@ -9,7 +9,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
-	"charm.land/fantasy/v2/internal/providertest"
+	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -55,7 +55,7 @@ func FuzzStream(f *testing.F) {
 				return Hooks("gw", req)
 			}},
 		}
-		m := providertest.Check(t, "gw", c)
+		m := fantasytest.Check(t, "gw", c)
 		req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}
 		resp, err := fantasy.Collect(m.Stream(t.Context(), req))
 		if err != nil {

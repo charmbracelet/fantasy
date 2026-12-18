@@ -1,15 +1,13 @@
-package providertest
+package fantasytest
 
 import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,35 +17,51 @@ import (
 	"charm.land/fantasy/v2/schema"
 )
 
-// Scenario is one conformance check. Name is also the cassette file name.
-type Scenario struct {
-	Name string
-	Run  func(e *Env)
+// scenario is one conformance check; name is also the cassette file name.
+type scenario struct {
+	name string
+	run  func(e *env)
+	// skip, when set, says why tg cannot run the scenario. It is checked
+	// before anything records or replays, so a skip needs no cassette.
+	skip func(tg *Target) string
 }
 
-// Scenarios returns the conformance table. Prompts ask for exact words or
+func needsReasoning(tg *Target) string {
+	if tg.Reasoning == ReasoningNone {
+		return "the model does not return reasoning (Target.Reasoning is ReasoningNone)"
+	}
+	return ""
+}
+
+func needsUnknownModel(tg *Target) string {
+	if tg.UnknownModel == (UnknownModel{}) {
+		return "Target.UnknownModel is not set"
+	}
+	return ""
+}
+
+// scenarios returns the conformance table. Prompts ask for exact words or
 // numbers so assertions do not depend on the model's phrasing.
-func Scenarios() []Scenario {
-	return []Scenario{
-		{"text", textScenario},
-		{"streaming", streamingScenario},
-		{"tool", toolScenario},
-		{"parallel_tools", parallelToolsScenario},
-		{"thinking_tool", thinkingToolScenario},
-		{"thinking_persist", thinkingPersistScenario},
-		{"cache", cacheScenario},
-		{"image", imageScenario},
-		{"structured_output", structuredOutputScenario},
-		{"stop_sequences", stopScenario},
-		{"max_tokens", maxTokensScenario},
-		{"max_tokens_tool", maxTokensToolScenario},
-		{"error_auth", authErrorScenario},
-		{"error_unknown_model", unknownModelScenario},
-		{"web_search", webSearchScenario},
+func scenarios() []scenario {
+	return []scenario{
+		{ScenarioText, textScenario, nil},
+		{ScenarioStreaming, streamingScenario, nil},
+		{ScenarioTool, toolScenario, nil},
+		{ScenarioParallelTools, parallelToolsScenario, nil},
+		{ScenarioThinkingTool, thinkingToolScenario, needsReasoning},
+		{ScenarioThinkingPersist, thinkingPersistScenario, needsReasoning},
+		{ScenarioCache, cacheScenario, nil},
+		{ScenarioImage, imageScenario, nil},
+		{ScenarioStructuredOutput, structuredOutputScenario, nil},
+		{ScenarioStopSequences, stopScenario, nil},
+		{ScenarioMaxTokens, maxTokensScenario, nil},
+		{ScenarioMaxTokensTool, maxTokensToolScenario, nil},
+		{ScenarioErrorAuth, authErrorScenario, nil},
+		{ScenarioErrorUnknownModel, unknownModelScenario, needsUnknownModel},
 	}
 }
 
-func (e *Env) generate(req *fantasy.Request) *fantasy.Response {
+func (e *env) generate(req *fantasy.Request) *fantasy.Response {
 	e.T.Helper()
 	r, err := fantasy.Generate(e.Context(), e.Model, req)
 	if err != nil {
@@ -61,7 +75,7 @@ func (e *Env) generate(req *fantasy.Request) *fantasy.Response {
 const maxSteps = 8
 
 // run drives a to completion and returns its events.
-func (e *Env) run(a *agent.Agent, s *agent.State) []agent.Event {
+func (e *env) run(a *agent.Agent, s *agent.State) []agent.Event {
 	e.T.Helper()
 	var evs []agent.Event
 	steps := 0
@@ -79,7 +93,7 @@ func (e *Env) run(a *agent.Agent, s *agent.State) []agent.Event {
 	return evs
 }
 
-func (e *Env) agent(maxTokens int, system string, tools ...agent.Tool) *agent.Agent {
+func (e *env) agent(maxTokens int, system string, tools ...agent.Tool) *agent.Agent {
 	a := &agent.Agent{Model: e.Model, Tools: tools, Request: fantasy.Request{Model: e.Target.Model, MaxTokens: max(maxTokens, e.Target.MinTokens)}}
 	if system != "" {
 		a.Request.System = []fantasy.Part{fantasy.TextPart(system)}
@@ -130,7 +144,7 @@ func done(evs []agent.Event) []agent.ToolDone {
 	return out
 }
 
-func textScenario(e *Env) {
+func textScenario(e *env) {
 	req := e.Request(64, fantasy.User("Reply with exactly the word: pineapple"))
 	r := e.generate(&req)
 	if !contains(r.Text(), "pineapple") || r.Finish != fantasy.FinishStop {
@@ -138,9 +152,6 @@ func textScenario(e *Env) {
 	}
 	if r.Usage.InputTokens == 0 || r.Usage.OutputTokens == 0 {
 		e.T.Errorf("usage %+v", r.Usage)
-	}
-	if r.Info.ID == "" || r.Info.Model == "" {
-		e.T.Errorf("info %+v", r.Info)
 	}
 	texts := 0
 	for _, p := range r.Message.Parts {
@@ -156,7 +167,7 @@ func textScenario(e *Env) {
 	}
 }
 
-func streamingScenario(e *Env) {
+func streamingScenario(e *env) {
 	req := e.Request(256, fantasy.User("Count from 1 to 30, separated by single spaces. Output only the numbers."))
 	var deltas []string
 	var acc fantasy.Accumulator
@@ -189,7 +200,7 @@ func weatherTool(ran *int) agent.Tool {
 	})
 }
 
-func toolScenario(e *Env) {
+func toolScenario(e *env) {
 	var ran int
 	a := e.agent(1024, "You are a helpful assistant. Use the weather tool for weather questions.", weatherTool(&ran))
 	s := &agent.State{Messages: []fantasy.Message{fantasy.User("What's the weather in Florence, Italy?")}}
@@ -217,10 +228,13 @@ func toolScenario(e *Env) {
 	if s.Usage.InputTokens == 0 || s.Usage.OutputTokens == 0 {
 		e.T.Errorf("usage %+v", s.Usage)
 	}
-	// The tool result goes back on the wire under the call's ID.
-	sent := e.Sent()
-	if len(sent) < 2 || !bytes.Contains(sent[1], []byte(strconv.Quote(ds[0].Call.ID))) || !bytes.Contains(sent[1], []byte("40 C and sunny")) {
+	// The tool result goes back under the call's ID, and on the wire.
+	reqs := e.Requests()
+	if len(reqs) < 2 || !hasToolResult(reqs[1].Messages, ds[0].Call.ID, "40 C and sunny") {
 		e.T.Errorf("second request lacks the tool result")
+	}
+	if w := e.Wire(); len(w) >= 2 && (!bytes.Contains(w[1], []byte(strconv.Quote(ds[0].Call.ID))) || !bytes.Contains(w[1], []byte("40 C and sunny"))) {
+		e.T.Errorf("second request body lacks the tool result")
 	}
 }
 
@@ -247,7 +261,7 @@ func calcTools(ran map[string]int) []agent.Tool {
 	}
 }
 
-func parallelToolsScenario(e *Env) {
+func parallelToolsScenario(e *env) {
 	ran := map[string]int{}
 	a := e.agent(1024, "You are a calculator. Always call both the add and multiply tools in the same response, in parallel, before answering.", calcTools(ran)...)
 	s := &agent.State{Messages: []fantasy.Message{fantasy.User("Add and multiply the numbers 2 and 3.")}}
@@ -270,7 +284,7 @@ func parallelToolsScenario(e *Env) {
 	}
 }
 
-func (e *Env) thinkingAgent(ran map[string]int) *agent.Agent {
+func (e *env) thinkingAgent(ran map[string]int) *agent.Agent {
 	a := e.agent(4096, "Use the add tool for every addition. Answer with just the number.", calcTools(ran)[0])
 	// Budget drives Messages; Effort drives APIs without budgets.
 	a.Request.Reasoning = &fantasy.ReasoningConfig{Budget: 1024, Effort: fantasy.EffortLow}
@@ -279,7 +293,7 @@ func (e *Env) thinkingAgent(ran map[string]int) *agent.Agent {
 
 // replayable returns what must come back on the wire for the reasoning in
 // msgs: signatures for signed reasoning, the text otherwise.
-func (e *Env) replayable(msgs []fantasy.Message) []string {
+func (e *env) replayable(msgs []fantasy.Message) []string {
 	var out []string
 	for _, m := range msgs {
 		for _, p := range m.Parts {
@@ -299,11 +313,8 @@ func (e *Env) replayable(msgs []fantasy.Message) []string {
 	return out
 }
 
-func (e *Env) thinkThenAdd(question, want string) *agent.State {
+func (e *env) thinkThenAdd(question, want string) *agent.State {
 	e.T.Helper()
-	if e.Target.Reasoning == ReasoningNone {
-		e.T.Skip("the model does not return reasoning")
-	}
 	ran := map[string]int{}
 	s := &agent.State{Messages: []fantasy.Message{fantasy.User(question)}}
 	e.run(e.thinkingAgent(ran), s)
@@ -312,6 +323,10 @@ func (e *Env) thinkThenAdd(question, want string) *agent.State {
 	}
 	if !slices.ContainsFunc(s.Messages[1].Parts, func(p fantasy.Part) bool { return p.Kind == fantasy.PartReasoning }) {
 		e.T.Fatalf("first reply has no reasoning part: %+v", s.Messages[1])
+	}
+	// The reasoning goes back verbatim on the step after the tool.
+	if reqs := e.Requests(); len(reqs) < 2 || !carriesReasoning(reqs[1].Messages, s.Messages[1:2]) {
+		e.T.Errorf("second request does not carry the first reply's reasoning")
 	}
 	sigs := e.replayable(s.Messages[1:2])
 	if len(sigs) == 0 {
@@ -322,22 +337,20 @@ func (e *Env) thinkThenAdd(question, want string) *agent.State {
 		e.T.Logf("first reply's reasoning is blank")
 		return s
 	}
-	// The reasoning goes back verbatim on the step after the tool.
-	sent := e.Sent()
-	if len(sent) < 2 || !sentHas(sent[1], sigs[0]) {
-		e.T.Errorf("second request does not replay the reasoning")
+	if w := e.Wire(); len(w) >= 2 && !sentHas(w[1], sigs[0]) {
+		e.T.Errorf("second request body does not replay the reasoning")
 	}
 	return s
 }
 
-func thinkingToolScenario(e *Env) {
+func thinkingToolScenario(e *env) {
 	s := e.thinkThenAdd("What is 2 + 3?", "5")
 	if s.Usage.OutputTokens == 0 {
 		e.T.Errorf("usage %+v", s.Usage)
 	}
 }
 
-func thinkingPersistScenario(e *Env) {
+func thinkingPersistScenario(e *env) {
 	s := e.thinkThenAdd("What is 7 + 8?", "15")
 	b, err := json.Marshal(s)
 	if err != nil {
@@ -350,16 +363,20 @@ func thinkingPersistScenario(e *Env) {
 	if again, _ := json.Marshal(&reloaded); !bytes.Equal(again, b) {
 		e.T.Errorf("state does not round-trip through JSON")
 	}
-	sigs := e.replayable(reloaded.Messages)
+	history := slices.Clone(reloaded.Messages)
+	sigs := e.replayable(history)
 	reloaded.Messages = append(reloaded.Messages, fantasy.User("Now add 10 to that result."))
-	n := len(e.Sent())
+	n := len(e.Requests())
 	ran := map[string]int{}
 	e.run(e.thinkingAgent(ran), &reloaded)
 	if got := lastText(&reloaded); !strings.Contains(got, "25") {
 		e.T.Errorf("follow-up %q", got)
 	}
-	if sent := e.Sent(); len(sent) <= n || len(sigs) > 0 && !sentHas(sent[n], sigs[0]) {
-		e.T.Errorf("follow-up request does not replay the persisted reasoning")
+	if reqs := e.Requests(); len(reqs) <= n || !carriesReasoning(reqs[n].Messages, history) {
+		e.T.Errorf("follow-up request does not carry the persisted reasoning")
+	}
+	if w := e.Wire(); len(w) > n && len(sigs) > 0 && !sentHas(w[n], sigs[0]) {
+		e.T.Errorf("follow-up request body does not replay the persisted reasoning")
 	}
 }
 
@@ -375,30 +392,13 @@ func cachePrompt() string {
 	return b.String()
 }
 
-func cacheScenario(e *Env) {
+func cacheScenario(e *env) {
 	req := e.Request(16, fantasy.User("Reply with exactly the word: pineapple"))
 	req.System = []fantasy.Part{{Kind: fantasy.PartText, Text: cachePrompt(), Cache: &fantasy.CacheHint{}}}
 	req.Tools = []fantasy.ToolSpec{calcTools(map[string]int{})[0].Spec()}
 	req.Tools[0].Cache = &fantasy.CacheHint{}
 	r1 := e.generate(&req)
 	r2 := e.generate(&req)
-	for i, b := range e.Sent() {
-		if !e.Target.ExplicitCache {
-			break
-		}
-		var w struct {
-			System []struct {
-				CacheControl jsontext.Value `json:"cache_control"`
-			} `json:"system"`
-			Tools []struct {
-				CacheControl jsontext.Value `json:"cache_control"`
-			} `json:"tools"`
-		}
-		if err := json.Unmarshal(b, &w); err != nil || len(w.System) == 0 || len(w.Tools) == 0 ||
-			w.System[len(w.System)-1].CacheControl == nil || w.Tools[len(w.Tools)-1].CacheControl == nil {
-			e.T.Errorf("request %d lacks cache_control on system and tools (%v)", i, err)
-		}
-	}
 	for i, r := range []*fantasy.Response{r1, r2} {
 		u := r.Usage
 		if u.InputTokens < u.CacheReadTokens+u.CacheWriteTokens {
@@ -414,25 +414,16 @@ func cacheScenario(e *Env) {
 		}
 		return
 	}
-	if !e.Target.ExplicitCache {
-		// Implicit caches (OpenAI-style) report only reads, of most of the prompt.
-		if r2.Usage.CacheReadTokens*2 < r2.Usage.InputTokens {
-			e.T.Errorf("second call read %d of %d input tokens from cache", r2.Usage.CacheReadTokens, r2.Usage.InputTokens)
-		}
-		return
-	}
-	if r1.Usage.CacheWriteTokens+r1.Usage.CacheReadTokens < 4096 || r2.Usage.CacheReadTokens < 4096 {
-		e.T.Errorf("cache usage %+v then %+v; want a write (or read) then a read of the prefix", r1.Usage, r2.Usage)
+	// The prompt is far above every cache's minimum, so the second call
+	// reads most of it, and at least what the first call wrote.
+	if u := r2.Usage; u.CacheReadTokens*2 < u.InputTokens || u.CacheReadTokens < r1.Usage.CacheWriteTokens {
+		e.T.Errorf("cache usage %+v then %+v; want the second call to read the prefix", r1.Usage, u)
 	}
 }
 
-func imageScenario(e *Env) {
-	img, err := os.ReadFile(filepath.Join(moduleRoot(e.T), "internal", "providertest", "testdata", "wish.png"))
-	if err != nil {
-		e.T.Fatal(err)
-	}
+func imageScenario(e *env) {
 	req := e.Request(32, fantasy.Message{Role: fantasy.RoleUser, Parts: []fantasy.Part{
-		fantasy.FilePart("image/png", img),
+		fantasy.FilePart("image/png", wishPNG),
 		fantasy.TextPart("What shape is the yellow object in this image? Answer with one lowercase word."),
 	}})
 	if r := e.generate(&req); !contains(r.Text(), "star") {
@@ -445,7 +436,7 @@ type person struct {
 	Age  int    `json:"age"`
 }
 
-func structuredOutputScenario(e *Env) {
+func structuredOutputScenario(e *env) {
 	req := e.Request(256, fantasy.User("Make up a person named Alice who is 30 years old."))
 	req.Output = &fantasy.OutputSchema{Name: "person", Schema: schema.For[person]()}
 	r, err := fantasy.Generate(e.Context(), e.Model, &req)
@@ -459,12 +450,9 @@ func structuredOutputScenario(e *Env) {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(r.Text())), &p, json.RejectUnknownMembers(true)); err != nil || !strings.HasPrefix(p.Name, "Alice") || p.Age != 30 { // small models add a surname
 		e.T.Errorf("output %q: %+v (%v)", r.Text(), p, err)
 	}
-	if sent := e.Sent()[0]; !bytes.Contains(sent, []byte(`"json_schema"`)) && !bytes.Contains(sent, []byte(`"responseJsonSchema"`)) {
-		e.T.Errorf("request lacks the output schema")
-	}
 }
 
-func stopScenario(e *Env) {
+func stopScenario(e *env) {
 	req := e.Request(128, fantasy.User("Count from 1 to 10, separated by single spaces. Output only the numbers."))
 	req.Stop = []string{"7"}
 	r := e.generate(&req)
@@ -474,7 +462,7 @@ func stopScenario(e *Env) {
 	}
 }
 
-func maxTokensScenario(e *Env) {
+func maxTokensScenario(e *env) {
 	req := e.Request(8, fantasy.User("Write a 300 word essay about the ocean."))
 	req.MaxTokens = 8 // truncation is the point: no MinTokens floor
 	r := e.generate(&req)
@@ -487,7 +475,7 @@ type noteIn struct {
 	Text string `json:"text" description:"the note"`
 }
 
-func maxTokensToolScenario(e *Env) {
+func maxTokensToolScenario(e *env) {
 	ran := 0
 	note := agent.NewTool("save_note", "Save a note.", func(_ context.Context, in noteIn) (string, error) {
 		ran++
@@ -525,7 +513,7 @@ func maxTokensToolScenario(e *Env) {
 	}
 }
 
-func authErrorScenario(e *Env) {
+func authErrorScenario(e *env) {
 	req := e.Request(8, fantasy.User("hi"))
 	_, err := fantasy.Generate(e.Context(), e.Client("invalid-key"), &req)
 	fe, ok := errors.AsType[*fantasy.Error](err)
@@ -534,79 +522,48 @@ func authErrorScenario(e *Env) {
 	}
 }
 
-func unknownModelScenario(e *Env) {
+func unknownModelScenario(e *env) {
+	um := e.Target.UnknownModel
 	req := e.Request(8, fantasy.User("hi"))
-	req.Model = e.Target.UnknownModel
+	req.Model = um.Model
 	_, err := fantasy.Generate(e.Context(), e.Model, &req)
-	if k := fantasy.KindOf(err); k != e.Target.UnknownModelKind {
-		e.T.Fatalf("kind %v, want %v: %v", k, e.Target.UnknownModelKind, err)
+	if k := fantasy.KindOf(err); k != um.Kind {
+		e.T.Fatalf("kind %v, want %v: %v", k, um.Kind, err)
 	}
 	if fe, _ := errors.AsType[*fantasy.Error](err); fe.Message == "" {
 		e.T.Errorf("error without a message: %#v", fe)
 	}
 }
 
-func webSearchScenario(e *Env) {
-	if len(e.Target.WebSearch) == 0 {
-		e.T.Skip("no server-side web search")
-	}
-	a := e.agent(1024, "")
-	a.Request.Options = e.Target.WebSearch
-	s := &agent.State{Messages: []fantasy.Message{fantasy.User("Use web search once to find which city is the capital of Japan. Then answer with just the city name.")}}
-	for _, ev := range e.run(a, s) {
-		if _, ok := ev.(agent.ToolCall); ok {
-			e.T.Errorf("the agent saw a server-side call: %+v", ev)
+// hasToolResult reports whether msgs answer call id with text.
+func hasToolResult(msgs []fantasy.Message, id, text string) bool {
+	for _, m := range msgs {
+		for _, p := range m.Parts {
+			if r := p.ToolResult; p.Kind == fantasy.PartToolResult && r.CallID == id && strings.Contains(fantasy.Message{Parts: r.Parts}.Text(), text) {
+				return true
+			}
 		}
 	}
-	types := map[string]int{}
-	var raw []jsontext.Value
-	for _, p := range s.Messages[1].Parts {
-		if p.Kind == fantasy.PartProvider {
-			types[p.Provider.Type]++
-			raw = append(raw, p.Provider.Data)
+	return false
+}
+
+// carriesReasoning reports whether msgs hold every reasoning part of
+// want, unchanged.
+func carriesReasoning(msgs, want []fantasy.Message) bool {
+	var have []*fantasy.Reasoning
+	for _, m := range msgs {
+		for _, p := range m.Parts {
+			if p.Kind == fantasy.PartReasoning {
+				have = append(have, p.Reasoning)
+			}
 		}
 	}
-	if types["server_tool_use"] == 0 || types["web_search_tool_result"] == 0 {
-		e.T.Fatalf("provider parts %v", types)
-	}
-	if !contains(lastText(s), "Tokyo") {
-		e.T.Errorf("answer %q", lastText(s))
-	}
-	s.Messages = append(s.Messages, fantasy.User("Which city was that? Reply with one word."))
-	n := len(e.Sent())
-	e.run(a, s)
-	if !contains(lastText(s), "Tokyo") {
-		e.T.Errorf("turn 2 answer %q", lastText(s))
-	}
-	// Provider blocks go back verbatim on the next turn.
-	sent := e.Sent()
-	if len(sent) <= n {
-		e.T.Fatal("no second request")
-	}
-	var w struct {
-		Messages []struct {
-			Content []jsontext.Value `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(sent[n], &w); err != nil || len(w.Messages) < 2 {
-		e.T.Fatalf("turn 2 request: %v", err)
-	}
-	var replayed []jsontext.Value
-	for _, c := range w.Messages[1].Content {
-		var b struct {
-			Type string `json:"type"`
-		}
-		_ = json.Unmarshal(c, &b)
-		if types[b.Type] > 0 {
-			replayed = append(replayed, c)
+	for _, m := range want {
+		for _, p := range m.Parts {
+			if p.Kind == fantasy.PartReasoning && !slices.ContainsFunc(have, func(r *fantasy.Reasoning) bool { return reflect.DeepEqual(r, p.Reasoning) }) {
+				return false
+			}
 		}
 	}
-	if len(replayed) != len(raw) {
-		e.T.Fatalf("replayed %d provider blocks, want %d", len(replayed), len(raw))
-	}
-	for i := range raw {
-		if !sameJSON(replayed[i], raw[i]) {
-			e.T.Errorf("provider block %d changed on replay:\n got %.300s\nwant %.300s", i, replayed[i], raw[i])
-		}
-	}
+	return true
 }

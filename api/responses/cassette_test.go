@@ -12,7 +12,6 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/cassette"
-	"charm.land/fantasy/v2/internal/providertest"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -172,7 +171,7 @@ func compare(t *testing.T, got *fantasy.Response, want expected) {
 	for i, g := range got.Message.Parts {
 		w := want.parts[i]
 		if g.Kind == fantasy.PartProvider && w.Kind == fantasy.PartProvider {
-			if d := providertest.BodyDiff(g.Provider.Data, w.Provider.Data); len(d) > 0 {
+			if d := cassette.BodyDiff(g.Provider.Data, w.Provider.Data); len(d) > 0 {
 				t.Errorf("part %d data: %v", i, d)
 			}
 			g.Provider = &fantasy.Provider{Producer: g.Provider.Producer, Type: g.Provider.Type}
@@ -343,7 +342,7 @@ func replayCassette(t *testing.T, path string) {
 			t.Errorf("turn %d url %s, recorded %s", turn, urls[turn], in.Request.URL)
 		}
 		sent, reasoning := v1Body(t, rp.Sent[turn])
-		for _, d := range providertest.BodyDiff(sent, []byte(in.Request.Body)) {
+		for _, d := range cassette.BodyDiff(sent, []byte(in.Request.Body)) {
 			t.Errorf("turn %d body: %s", turn, d)
 		}
 		checkReasoningReplay(t, prev, reasoning)

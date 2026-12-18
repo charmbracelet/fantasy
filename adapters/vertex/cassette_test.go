@@ -15,7 +15,6 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/vertex"
 	"charm.land/fantasy/v2/internal/cassette"
-	"charm.land/fantasy/v2/internal/providertest"
 )
 
 // capture keeps each request's URL and headers before the replayer.
@@ -107,7 +106,7 @@ func TestV1Cassettes(t *testing.T) {
 					t.Errorf("turn %d authorization %q", i, a)
 				}
 				body, _ := cp.next.(*cassette.Replayer)
-				for _, d := range providertest.BodyDiff(normalize(t, body.Sent[i], claude, false), normalize(t, []byte(is[i].Request.Body), claude, true)) {
+				for _, d := range cassette.BodyDiff(normalize(t, body.Sent[i], claude, false), normalize(t, []byte(is[i].Request.Body), claude, true)) {
 					t.Errorf("turn %d body: %s", i, d)
 				}
 				want := readReply(t, &is[i], claude)

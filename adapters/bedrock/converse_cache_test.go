@@ -2,8 +2,6 @@ package bedrock_test
 
 import (
 	"bytes"
-	"errors"
-	"io/fs"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -11,46 +9,27 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/bedrock"
-	"charm.land/fantasy/v2/internal/cassette"
-	"charm.land/fantasy/v2/internal/providertest"
+	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/testenv"
 )
 
 // TestConverseCache checks cachePoint placement and cache usage on Claude
-// through Converse: the providertest cache scenario reads Anthropic's
+// through Converse: the conformance cache scenario reads Anthropic's
 // cache_control. Record with -tags live like the conformance suite.
 func TestConverseCache(t *testing.T) {
+	testenv.Live(t)
 	path := filepath.Join("..", "..", "testdata", "cassettes", "v2", "converse-claude-haiku-4-5", "cache_point.json")
-	c := bedrock.NewConverse("us-east-1", bedrock.APIKey("replay-key"))
-	var sent func() [][]byte
-	if providertest.Recording() {
-		c = bedrock.NewConverse("us-east-1", bedrock.APIKey(testenv.Key(t, "FANTASY_BEDROCK_API_KEY")))
-		rec := &cassette.Recorder{}
-		c.HTTP = &http.Client{Transport: rec}
-		t.Cleanup(func() {
-			if err := rec.Save(path); err != nil {
-				t.Error(err)
-			}
-		})
+	key := "replay-key"
+	var rt http.RoundTripper
+	if fantasytest.Recording() {
+		key = testenv.Key(t, "FANTASY_BEDROCK_API_KEY")
+		rt = fantasytest.Record(t, path, nil)
 	} else {
-		is, err := cassette.Load(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			t.Skip("no cassette; record with -tags live")
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		rp := cassette.NewReplayer(is)
-		c.HTTP = &http.Client{Transport: rp}
-		sent = func() [][]byte { return rp.Sent }
-		t.Cleanup(func() {
-			for i := range rp.Sent {
-				for _, d := range providertest.BodyDiff(rp.Sent[i], []byte(is[i].Request.Body)) {
-					t.Errorf("request %d body: %s", i, d)
-				}
-			}
-		})
+		rt = fantasytest.Replay(t, path)
 	}
+	var sent [][]byte
+	c := bedrock.NewConverse("us-east-1", bedrock.APIKey(key))
+	c.HTTP = &http.Client{Transport: spyBodies{rt, &sent}}
 	var b strings.Builder
 	for i := range 700 {
 		b.WriteString("Rule ")
@@ -79,11 +58,12 @@ func TestConverseCache(t *testing.T) {
 	if us[0].CacheWriteTokens+us[0].CacheReadTokens < 4096 || us[1].CacheReadTokens < 4096 {
 		t.Errorf("cache usage %+v then %+v", us[0], us[1])
 	}
-	if sent != nil {
-		for i, body := range sent() {
-			if bytes.Count(body, []byte(`{"cachePoint":{"type":"default"}}`)) != 2 {
-				t.Errorf("request %d lacks a cachePoint after system and tools: %.300s", i, body)
-			}
+	if len(sent) != 2 {
+		t.Fatalf("captured %d request bodies, want 2", len(sent))
+	}
+	for i, body := range sent {
+		if bytes.Count(body, []byte(`{"cachePoint":{"type":"default"}}`)) != 2 {
+			t.Errorf("request %d lacks a cachePoint after system and tools: %.300s", i, body)
 		}
 	}
 }

@@ -1,4 +1,4 @@
-package providertest
+package fantasytest
 
 import (
 	"context"
@@ -9,40 +9,62 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/cassette"
 )
 
-// check wraps m so every stream it returns is checked against the
-// contract in fantasy.Model's doc comment, and logged for the scenario.
-func (e *Env) check(m fantasy.Model) fantasy.Model {
-	return check(e.T, e.Target.API, m, func(evs []fantasy.Event) {
-		e.mu.Lock()
-		e.logs = append(e.logs, evs)
-		e.mu.Unlock()
-	})
-}
-
-// Check wraps m so every stream it returns is checked against the contract
-// in fantasy.Model's doc comment. Reasoning and provider parts must come
-// from ProducerOf(api, model), or for a gateway that passes reasoning
-// through in several formats, ProducerOf(api+"/"+format, model).
+// Check wraps m so that every stream it returns is checked with
+// CheckStream, for the model named in each request.
 func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
 	return check(t, api, m, nil)
 }
 
+// CheckStream returns stream unchanged, failing t for every way its items
+// break the stream contract of fantasy.Model:
+//
+//  1. The first item is EventStart, or an error with a zero Event.
+//     EventStart appears once.
+//  2. Parts open with EventPartStart at dense indexes, 0, 1, 2, in
+//     order. A tool call's PartStart carries its ID and Name.
+//  3. Every PartStart gets exactly one EventPartEnd, which carries the
+//     complete part, of the same kind.
+//  4. Deltas arrive only between their part's start and end, and match
+//     its kind: text, reasoning or tool input. The ended part's text,
+//     reasoning text or tool input equals its deltas joined.
+//  5. Tool call input is valid JSON. A call marked Invalid (cut off, or
+//     arguments that do not parse) holds its raw input as a JSON string.
+//  6. Reasoning and provider parts come from this model: their Producer,
+//     ignoring a "#tag" suffix, is fantasy.ProducerOf(api, model), or for
+//     a gateway passing several formats through, ProducerOf(api+"/"+
+//     format, model). model is the requested model, or when that is
+//     empty the one EventStart reports. Provider parts have a Type and
+//     valid JSON Data. EventUsage carries Usage.
+//  7. EventFinish is last and appears once, after every part has ended.
+//  8. An error ends the stream: nothing follows it, and no EventFinish
+//     precedes it. Errors are *fantasy.Error.
+//
+// A consumer that stops early is not a violation.
+func CheckStream(t testing.TB, api, model string, stream iter.Seq2[fantasy.Event, error]) iter.Seq2[fantasy.Event, error] {
+	return checkStream(t, api, model, stream, nil)
+}
+
 func check(t testing.TB, api string, m fantasy.Model, log func([]fantasy.Event)) fantasy.Model {
 	return fantasy.ModelFunc(func(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
-		return func(yield func(fantasy.Event, error) bool) {
-			c := &contract{t: t, api: api, log: log, model: req.Model, open: map[int]*openPart{}}
-			defer c.done()
-			for ev, err := range m.Stream(ctx, req) {
-				c.add(ev, err)
-				if !yield(ev, err) {
-					c.stopped = true
-					return
-				}
+		return checkStream(t, api, req.Model, m.Stream(ctx, req), log)
+	})
+}
+
+func checkStream(t testing.TB, api, model string, stream iter.Seq2[fantasy.Event, error], log func([]fantasy.Event)) iter.Seq2[fantasy.Event, error] {
+	return func(yield func(fantasy.Event, error) bool) {
+		c := &contract{t: t, api: api, log: log, model: model, open: map[int]*openPart{}}
+		defer c.done()
+		for ev, err := range stream {
+			c.add(ev, err)
+			if !yield(ev, err) {
+				c.stopped = true
+				return
 			}
 		}
-	})
+	}
 }
 
 type openPart struct {
@@ -86,12 +108,15 @@ func (c *contract) add(ev fantasy.Event, err error) {
 	}
 	c.events = append(c.events, ev)
 	if c.n == 1 {
-		if ev.Kind != fantasy.EventStart || ev.Info == nil || ev.Info.Header == nil {
-			c.fail("first event %v without Info.Header", ev.Kind)
-		} else if ev.Info.ID == "" || ev.Info.Model == "" {
-			c.fail("EventStart info %+v lacks ID or Model", ev.Info)
+		if ev.Kind != fantasy.EventStart {
+			c.fail("first event is %v, not EventStart", ev.Kind)
 		}
-		return
+		if c.model == "" && ev.Info != nil {
+			c.model = ev.Info.Model
+		}
+		if ev.Kind == fantasy.EventStart {
+			return
+		}
 	}
 	switch ev.Kind {
 	case fantasy.EventStart:
@@ -173,6 +198,9 @@ func (c *contract) partEnd(ev fantasy.Event, p *openPart) {
 			c.fail("tool call part %d without valid JSON input: %+v", ev.Index, tc)
 			return
 		}
+		if tc.Invalid && tc.Input.Kind() != '"' {
+			c.fail("invalid tool call %d input %s is not a JSON string", ev.Index, tc.Input)
+		}
 		if !tc.Invalid && d != "" && !sameJSON(tc.Input, jsontext.Value(d)) {
 			c.fail("tool call %d input %s differs from its deltas %s", ev.Index, tc.Input, d)
 		}
@@ -188,13 +216,15 @@ func (c *contract) partEnd(ev fantasy.Event, p *openPart) {
 	}
 }
 
+// producedHere follows fantasy.Reasoning.From, with gateway formats.
 func (c *contract) producedHere(p string) bool {
-	if p == fantasy.ProducerOf(c.api, c.model) {
-		return true
-	}
+	p, _, _ = strings.Cut(p, "#")
 	api, model, ok := strings.Cut(p, ":")
+	if !ok || model != c.model {
+		return false
+	}
 	format, sub := strings.CutPrefix(api, c.api+"/")
-	return ok && sub && format != "" && model == c.model
+	return api == c.api || sub && format != ""
 }
 
 func (c *contract) done() {
@@ -207,5 +237,5 @@ func (c *contract) done() {
 }
 
 func sameJSON(a, b jsontext.Value) bool {
-	return len(BodyDiff(a, b)) == 0
+	return len(cassette.BodyDiff(a, b)) == 0
 }

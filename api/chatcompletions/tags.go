@@ -19,16 +19,21 @@ type Tags struct {
 }
 
 // tagSplitter splits content deltas into reasoning and text. It holds
-// back at most len(tag)-1 bytes that might begin a tag, and drops the
-// whitespace between a Close tag and what follows it (the "\n\n" after
-// </think>), so self-contained pairs in consecutive chunks merge into one
-// reasoning part.
+// back at most len(tag)-1 bytes that might begin a tag. After a Close tag
+// it drops the conventional separator, at most two line breaks (LF or
+// CRLF, the "\n\n" after </think>), and nothing else, so indentation and
+// other whitespace in the answer survive.
+//
+// Parts keep source order: any non-content event (a tool call fragment,
+// reasoning_content, a refusal) settles the splitter first, so a held-back
+// prefix is emitted as literal content before it; a tag cannot span such
+// an event.
 type tagSplitter struct {
 	Tags
 	inside bool
-	start  bool // an Open tag may still be consumed at the start
-	trim   bool // drop whitespace before the next text
-	pend   string
+	start  bool   // an Open tag may still be consumed at the start
+	breaks int    // line breaks after a Close tag still to drop
+	pend   string // a possible tag prefix, or a "\r" that may begin a dropped CRLF
 }
 
 // newTagSplitter returns nil when t is unset or has no Close tag, so the
@@ -66,12 +71,15 @@ func (t *tagSplitter) split(delta string, st *stream) bool {
 			break // Open is empty: nothing ever opens
 		}
 		if i := strings.Index(data, tag); i >= 0 {
-			if !t.emit(st, data[:i]) {
+			if !t.emit(st, data[:i], false) {
 				return false
 			}
 			data = data[i+len(tag):]
 			t.inside = !t.inside
-			t.trim = t.trim || !t.inside
+			t.breaks = 0
+			if !t.inside {
+				t.breaks = 2
+			}
 			continue
 		}
 		// Hold back the longest suffix that is a proper prefix of tag.
@@ -83,23 +91,42 @@ func (t *tagSplitter) split(delta string, st *stream) bool {
 		}
 		break
 	}
-	return t.emit(st, data)
+	return t.emit(st, data, t.pend == "")
 }
 
-// flush ends the stream: a held-back partial tag was literal content.
-func (t *tagSplitter) flush(st *stream) bool {
+// settle runs before any non-content event: a held-back prefix can no
+// longer become a tag, and the separator after a Close tag is only
+// dropped when text comes next.
+func (t *tagSplitter) settle(st *stream) bool {
 	p := t.pend
 	t.pend, t.start = "", false
-	return t.emit(st, p)
+	ok := t.emit(st, p, false)
+	t.breaks = 0
+	return ok
 }
 
-func (t *tagSplitter) emit(st *stream, s string) bool {
-	if !t.inside && t.trim {
-		s = strings.TrimLeft(s, " \t\r\n")
-		if s == "" {
+// emit sends s in the current state. Outside reasoning it first drops what
+// is left of the separator; tail says s ends the delta with nothing held,
+// so a trailing "\r" may wait for its "\n".
+func (t *tagSplitter) emit(st *stream, s string, tail bool) bool {
+	if !t.inside && t.breaks > 0 {
+		for t.breaks > 0 {
+			if strings.HasPrefix(s, "\n") {
+				s = s[1:]
+			} else if strings.HasPrefix(s, "\r\n") {
+				s = s[2:]
+			} else {
+				break
+			}
+			t.breaks--
+		}
+		if tail && s == "\r" && t.breaks > 0 {
+			t.pend = s
 			return true
 		}
-		t.trim = false
+		if s != "" {
+			t.breaks = 0
+		}
 	}
 	if s == "" {
 		return true

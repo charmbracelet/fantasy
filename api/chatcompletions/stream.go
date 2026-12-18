@@ -147,7 +147,7 @@ func (s *stream) handle(c *Chunk) bool {
 		d := &ch.Delta
 		// Reasoning before content: batching servers put the reasoning tail
 		// and the first answer token in one delta.
-		if t := d.Thinking(); t != "" && !s.appendText(fantasy.PartReasoning, t) {
+		if t := d.Thinking(); t != "" && (!s.settle() || !s.appendText(fantasy.PartReasoning, t)) {
 			return false
 		}
 		if d.Content != "" {
@@ -159,11 +159,11 @@ func (s *stream) handle(c *Chunk) bool {
 				return false
 			}
 		}
-		if d.Refusal != "" && !s.appendText(fantasy.PartText, d.Refusal) {
+		if d.Refusal != "" && (!s.settle() || !s.appendText(fantasy.PartText, d.Refusal)) {
 			return false
 		}
 		for j := range d.ToolCalls {
-			if !s.toolDelta(&d.ToolCalls[j]) {
+			if !s.settle() || !s.toolDelta(&d.ToolCalls[j]) {
 				return false
 			}
 		}
@@ -201,6 +201,12 @@ func (s *stream) appendText(kind fantasy.PartKind, delta string) bool {
 	}
 	s.parts[*open].text.WriteString(delta)
 	return s.emit(fantasy.Event{Kind: ev, Index: *open, Delta: delta})
+}
+
+// settle resolves held-back tag text before a non-content event, so parts
+// keep source order.
+func (s *stream) settle() bool {
+	return s.tags == nil || s.tags.settle(s)
 }
 
 // closeText marks open text and reasoning parts complete.
@@ -343,7 +349,7 @@ func (s *stream) finishStream() {
 		s.fail(&fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "empty response stream"})
 		return
 	}
-	if s.tags != nil && !s.tags.flush(s) {
+	if !s.settle() {
 		return
 	}
 	invalid := 0

@@ -129,7 +129,37 @@ func TestReasoningTags(t *testing.T) {
 			name:   "text, reasoning, text",
 			tags:   thinkTags,
 			deltas: []string{"Hi <think>wait</think> there"},
-			want:   []seg{{false, "Hi "}, {true, "wait"}, {false, "there"}},
+			want:   []seg{{false, "Hi "}, {true, "wait"}, {false, " there"}},
+		},
+		{
+			name:   "only the separator is dropped: indentation survives",
+			tags:   thinkTags,
+			deltas: []string{"<think>x</think>\n\n    indented();\n"},
+			want:   []seg{{true, "x"}, {false, "    indented();\n"}},
+		},
+		{
+			name:   "at most two line breaks are dropped",
+			tags:   thinkTags,
+			deltas: []string{"<think>x</think>\n", "\n\n\nfour"},
+			want:   []seg{{true, "x"}, {false, "\n\nfour"}},
+		},
+		{
+			name:   "CRLF separator, split across chunks",
+			tags:   thinkTags,
+			deltas: []string{"<think>x</think>\r", "\n\r", "\nok\r\n"},
+			want:   []seg{{true, "x"}, {false, "ok\r\n"}},
+		},
+		{
+			name:   "markdown hard break after the separator survives",
+			tags:   thinkTags,
+			deltas: []string{"<think>x</think>\nline one  \nline two"},
+			want:   []seg{{true, "x"}, {false, "line one  \nline two"}},
+		},
+		{
+			name:   "code fence right after the close tag",
+			tags:   thinkTags,
+			deltas: []string{"<think>x</think>```go\n\tfmt.Println()\n```"},
+			want:   []seg{{true, "x"}, {false, "```go\n\tfmt.Println()\n```"}},
 		},
 		{
 			name:   "unterminated reasoning closes at end of stream",
@@ -190,26 +220,60 @@ func TestReasoningTagsEveryOffset(t *testing.T) {
 	}
 }
 
+// toolChunk is a complete call in one delta.
+func toolChunk(i int) string {
+	return fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":%d,"id":"c%d","type":"function","function":{"name":"f%d","arguments":"{}"}}]}}]}`, i, i, i)
+}
+
+func contentChunk(d string) string {
+	q, _ := jsontext.AppendQuote(nil, d)
+	return `{"choices":[{"delta":{"content":` + string(q) + `}}]}`
+}
+
+// TestReasoningTagsWithToolCalls checks source order: content held back
+// as a possible tag is settled before a tool call, so a tag cannot span one.
 func TestReasoningTagsWithToolCalls(t *testing.T) {
-	body := sseBody(
-		`{"choices":[{"delta":{"content":"<think>need the wea"}}]}`,
-		`{"choices":[{"delta":{"content":"ther</th","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"weather","arguments":"{}"}}]}}]}`,
-		`{"choices":[{"delta":{"content":"ink>after"}}]}`,
-		`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)
-	resp, _ := collectTags(t, body, thinkTags)
-	// The held-back "</th" waits across the call and completes the tag.
-	want := []seg{{true, "need the weather"}, {false, "call:weather"}, {false, "after"}}
-	if got := segs(resp); !equalSegs(got, want) || resp.Finish != fantasy.FinishToolCalls {
-		t.Fatalf("got %v %v", got, resp.Finish)
+	finish := `{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`
+	tests := []struct {
+		name   string
+		chunks []string
+		want   []seg
+	}{
+		{
+			name:   "an unresolved prefix, a tool call, then the end",
+			chunks: []string{contentChunk("pre<"), toolChunk(0), finish},
+			want:   []seg{{false, "pre<"}, {false, "call:f0"}},
+		},
+		{
+			// The rest never completes the open tag, so "</think>" is a stray
+			// close outside reasoning and stays literal too.
+			name:   "a prefix, a tool call, then the rest of the tag",
+			chunks: []string{contentChunk("pre<thi"), toolChunk(0), contentChunk("nk>x</think>post"), finish},
+			want:   []seg{{false, "pre<thi"}, {false, "call:f0"}, {false, "nk>x</think>post"}},
+		},
+		{
+			name:   "a close tag split around a call stays literal reasoning",
+			chunks: []string{contentChunk("<think>need the wea"), contentChunk("ther</th"), toolChunk(0), contentChunk("ink>after"), finish},
+			want:   []seg{{true, "need the weather</th"}, {false, "call:f0"}, {true, "ink>after"}},
+		},
+		{
+			name:   "the separator is not dropped across a call",
+			chunks: []string{contentChunk("<think>plan</think>"), toolChunk(0), contentChunk("\n\nafter"), finish},
+			want:   []seg{{true, "plan"}, {false, "call:f0"}, {false, "\n\nafter"}},
+		},
+		{
+			name:   "content and a call in one delta",
+			chunks: []string{`{"choices":[{"delta":{"content":"<think>plan</think>Calling.","tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"f0","arguments":"{}"}}]}}]}`, finish},
+			want:   []seg{{true, "plan"}, {false, "Calling."}, {false, "call:f0"}},
+		},
 	}
-	body = sseBody(
-		`{"choices":[{"delta":{"content":"<think>plan</think>Calling."}}]}`,
-		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"weather","arguments":"{}"}}]}}]}`,
-		`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)
-	resp, _ = collectTags(t, body, thinkTags)
-	want = []seg{{true, "plan"}, {false, "Calling."}, {false, "call:weather"}}
-	if got := segs(resp); !equalSegs(got, want) {
-		t.Fatalf("got %v", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, _ := collectTags(t, sseBody(tt.chunks...), thinkTags)
+			if got := segs(resp); !equalSegs(got, tt.want) {
+				t.Fatalf("got  %v\nwant %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -244,76 +308,110 @@ func TestReasoningTagsClient(t *testing.T) {
 	}
 }
 
-// refSegs is the reference: split the whole content in one pass.
-func refSegs(content string, tags Tags) []seg {
+// refSegs is the reference: a one-pass split of whole pieces of content,
+// where each piece is the content between tool calls (call i follows
+// piece i). Tags never span a call, and a call cancels the separator.
+func refSegs(pieces []string, tags Tags) []seg {
 	var out []seg
+	afterCall := false // a part never continues across a call
 	add := func(r bool, s string) {
 		if s == "" {
 			return
 		}
-		if n := len(out); n > 0 && out[n-1].reasoning == r {
+		if n := len(out); n > 0 && out[n-1].reasoning == r && !afterCall {
 			out[n-1].text += s
 			return
 		}
 		out = append(out, seg{r, s})
+		afterCall = false
 	}
-	inside, trim := tags.StartInside, false
-	if inside && tags.Open != "" {
-		content = strings.TrimPrefix(content, tags.Open)
+	inside, breaks := tags.StartInside, 0
+	for p, content := range pieces {
+		if p == 0 && inside && tags.Open != "" {
+			content = strings.TrimPrefix(content, tags.Open)
+		}
+		for {
+			tag := tags.Close
+			if !inside {
+				tag = tags.Open
+			}
+			i := strings.Index(content, tag)
+			if tag == "" || i < 0 {
+				i = len(content)
+			}
+			s := content[:i]
+			if !inside {
+				for ; breaks > 0; breaks-- {
+					if strings.HasPrefix(s, "\n") {
+						s = s[1:]
+					} else if strings.HasPrefix(s, "\r\n") {
+						s = s[2:]
+					} else {
+						break
+					}
+				}
+				if s != "" {
+					breaks = 0
+				}
+			}
+			add(inside, s)
+			if i == len(content) {
+				break
+			}
+			content = content[i+len(tag):]
+			inside = !inside
+			breaks = 0
+			if !inside {
+				breaks = 2
+			}
+		}
+		if p < len(pieces)-1 {
+			breaks = 0
+			out = append(out, seg{false, fmt.Sprintf("call:f%d", p)})
+			afterCall = true
+		}
 	}
-	for {
-		tag := tags.Close
-		if !inside {
-			tag = tags.Open
-		}
-		i := strings.Index(content, tag)
-		if tag == "" || i < 0 {
-			i = len(content)
-		}
-		s := content[:i]
-		if !inside && trim {
-			s = strings.TrimLeft(s, " \t\r\n")
-			trim = s == ""
-		}
-		add(inside, s)
-		if i == len(content) {
-			return out
-		}
-		content = content[i+len(tag):]
-		inside = !inside
-		trim = trim || !inside
-	}
+	return out
 }
 
-// FuzzReasoningTags splits arbitrary content into chunks at fuzzed points
-// and checks the parts match a one-pass split of the whole content.
+// FuzzReasoningTags cuts content into chunks at fuzzed points, inserts tool
+// calls at some of them, and checks the parts, in order, against refSegs.
 func FuzzReasoningTags(f *testing.F) {
-	f.Add(`<reasoning>a "pine</reasoning><reasoning>apple</reasoning> x`, uint64(0x0305070b), false)
-	f.Add("<think>\nhm</think>\n\nok<thi", uint64(0x0102030405), true)
-	f.Add("</think><think><<</</think", uint64(0xffff), false)
-	f.Fuzz(func(t *testing.T, content string, cuts uint64, startInside bool) {
+	f.Add(`<reasoning>a "pine</reasoning><reasoning>apple</reasoning> x`, uint64(0x0305070b), uint64(0), false)
+	f.Add("<think>\nhm</think>\n\nok<thi", uint64(0x0102030405), uint64(0b101), true)
+	f.Add("</think><think><<</</think", uint64(0xffff), uint64(0b10), false)
+	f.Add("<think>x</think>\r\n\r\n  code", uint64(0x1111111111), uint64(0b1000), false)
+	f.Fuzz(func(t *testing.T, content string, cuts, calls uint64, startInside bool) {
 		// The JSON body carries valid UTF-8 only; invalid bytes are a
 		// decoder concern, tested elsewhere.
-		if utf8.ValidString(content) && len(content) < 512 {
-			tags := thinkTags
-			if strings.Contains(content, "reasoning") {
-				tags = bedrockTags
+		if !utf8.ValidString(content) || len(content) >= 512 {
+			return
+		}
+		tags := thinkTags
+		if strings.Contains(content, "reasoning") {
+			tags = bedrockTags
+		}
+		tags.StartInside = startInside
+		var chunks []string
+		pieces := []string{""}
+		for rest := content; rest != ""; cuts, calls = cuts>>4, calls>>1 {
+			n := min(len(rest), int(cuts&15)+1)
+			// Each chunk is its own JSON string, so cut between runes.
+			for n < len(rest) && !utf8.RuneStart(rest[n]) {
+				n++
 			}
-			tags.StartInside = startInside
-			var deltas []string
-			for rest := content; rest != ""; cuts >>= 4 {
-				n := min(len(rest), int(cuts&15)+1)
-				// Each chunk is its own JSON string, so cut between runes.
-				for n < len(rest) && !utf8.RuneStart(rest[n]) {
-					n++
-				}
-				deltas = append(deltas, rest[:n])
-				rest = rest[n:]
+			chunks = append(chunks, contentChunk(rest[:n]))
+			pieces[len(pieces)-1] += rest[:n]
+			rest = rest[n:]
+			if calls&1 != 0 && rest != "" {
+				chunks = append(chunks, toolChunk(len(pieces)-1))
+				pieces = append(pieces, "")
 			}
-			resp, _ := collectTags(t, contentChunks(deltas...), tags)
-			if got, want := segs(resp), refSegs(content, tags); !equalSegs(got, want) {
-				t.Fatalf("%v in %q:\n got  %v\nwant %v", content, deltas, got, want)
-			}
+		}
+		chunks = append(chunks, `{"choices":[{"delta":{},"finish_reason":"stop"}]}`)
+		resp, _ := collectTags(t, sseBody(chunks...), tags)
+		if got, want := segs(resp), refSegs(pieces, tags); !equalSegs(got, want) {
+			t.Fatalf("%q in %q:\n got  %v\nwant %v", content, pieces, got, want)
 		}
 	})
 }

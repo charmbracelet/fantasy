@@ -6,9 +6,9 @@ import (
 	"io"
 	"iter"
 	"net/http"
-	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -87,7 +87,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		var src sse.Source
 		var reply []byte
 		switch {
-		case strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json"):
+		case jsonw.IsJSON(resp.Header):
 			if reply, err = io.ReadAll(resp.Body); err != nil {
 				yield(fantasy.Event{}, netError(err))
 				return

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -62,7 +63,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		s := &stream{model: req.Model, header: resp.Header, resp: resp}
 		defer resp.Body.Close()
 		switch {
-		case isJSON(resp.Header):
+		case jsonw.IsJSON(resp.Header):
 			r, err := decodeReply(resp.Body)
 			if err != nil {
 				yield(fantasy.Event{}, err)
@@ -137,11 +138,4 @@ func decodeReply(body io.Reader) (*Response, error) {
 		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: errTrailing}
 	}
 	return &r, nil
-}
-
-// isJSON reports whether the media type, parameters aside, is
-// application/json. Parsed by hand: mime.ParseMediaType adds ~15 KiB.
-func isJSON(h http.Header) bool {
-	mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
-	return strings.EqualFold(strings.TrimSpace(mt), "application/json")
 }

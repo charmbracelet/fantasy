@@ -39,8 +39,21 @@ type Target struct {
 	API string
 	// Model is the model id sent in fantasy.Request.Model.
 	Model string
-	// KeyEnv names the API key variable read when recording.
+	// KeyEnv names the API key variable read when recording; empty means
+	// the server needs no key.
 	KeyEnv string
+	// Reasoning says how the model's reasoning comes back and is replayed;
+	// ReasoningNone skips the thinking scenarios.
+	Reasoning ReasoningMode
+	// InlineReasoning means reasoning arrives inside the text (e.g.
+	// <reasoning> tags); answers are read after the last closing tag.
+	InlineReasoning bool
+	// MinTokens raises max_tokens in scenarios not about truncation, for
+	// models whose reasoning counts against it.
+	MinTokens int
+	// ExplicitCache means the API takes cache breakpoints on the wire
+	// (cache_control on system and tools).
+	ExplicitCache bool
 	// New builds a client with key over rt.
 	New func(key string, rt http.RoundTripper) fantasy.Model
 	// UnknownModel is a model id the API does not serve, and
@@ -55,6 +68,15 @@ type Target struct {
 	// Skip maps scenario names to why they do not apply.
 	Skip map[string]string
 }
+
+// ReasoningMode is how a target's reasoning round-trips.
+type ReasoningMode uint8
+
+const (
+	ReasoningNone   ReasoningMode = iota
+	ReasoningSigned               // opaque signatures replayed verbatim (Anthropic)
+	ReasoningText                 // plain reasoning text replayed to the same model
+)
 
 // Recording reports whether the suite talks to real APIs.
 func Recording() bool { return liveTag || os.Getenv("FANTASY_RECORD") == "1" }
@@ -92,7 +114,9 @@ func newEnv(t *testing.T, tg *Target, scenario string) *Env {
 	path := filepath.Join(moduleRoot(t), "testdata", "cassettes", "v2", safeName(tg.Name), safeName(scenario)+".json")
 	e := &Env{T: t, Target: tg}
 	if Recording() {
-		e.key = testenv.Key(t, tg.KeyEnv)
+		if tg.KeyEnv != "" {
+			e.key = testenv.Key(t, tg.KeyEnv)
+		}
 		rec := &cassette.Recorder{}
 		t.Cleanup(func() {
 			if err := rec.Save(path); err != nil {
@@ -121,9 +145,10 @@ func newEnv(t *testing.T, tg *Target, scenario string) *Env {
 // same recording or replaying transport.
 func (e *Env) Client(key string) fantasy.Model { return e.check(e.Target.New(key, e.rt)) }
 
-// Request returns a request for the target model.
+// Request returns a request for the target model, with max_tokens raised
+// to Target.MinTokens.
 func (e *Env) Request(maxTokens int, msgs ...fantasy.Message) fantasy.Request {
-	return fantasy.Request{Model: e.Target.Model, MaxTokens: maxTokens, Messages: msgs}
+	return fantasy.Request{Model: e.Target.Model, MaxTokens: max(maxTokens, e.Target.MinTokens), Messages: msgs}
 }
 
 // Sent returns the request bodies sent so far.

@@ -26,6 +26,8 @@ func TestConformance(t *testing.T) {
 		UnknownModel:     "us.anthropic.claude-does-not-exist-v1:0",
 		UnknownModelKind: fantasy.ErrInvalidRequest, // 400 ValidationException "The provided model identifier is invalid."
 		ReportsCache:     true,
+		ExplicitCache:    true,
+		Reasoning:        providertest.ReasoningSigned,
 		Skip:             map[string]string{"web_search": "Bedrock has no server-side web search"},
 	})
 }

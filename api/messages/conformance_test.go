@@ -26,6 +26,8 @@ func TestConformance(t *testing.T) {
 		UnknownModel:     "claude-does-not-exist-1",
 		UnknownModelKind: fantasy.ErrNotFound, // 404 not_found_error
 		ReportsCache:     true,
+		ExplicitCache:    true,
+		Reasoning:        providertest.ReasoningSigned,
 		WebSearch: []fantasy.Option{&messages.Options{Tools: []messages.Tool{{
 			Type: "web_search_20250305", Name: "web_search",
 			Extra: map[string]jsontext.Value{"max_uses": jsontext.Value("1")},

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"charm.land/fantasy"
@@ -306,8 +307,131 @@ func (l *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 				continue
 			}
 
-			switch choice.FinishReason() {
-			case model.FinishReasonTool:
+			if choice.Delta.Reasoning != "" {
+				if !isActiveReasoning {
+					isActiveReasoning = true
+					if !yield(fantasy.StreamPart{
+						Type: fantasy.StreamPartTypeReasoningStart,
+						ID:   "reasoning-0",
+					}) {
+						return
+					}
+				}
+
+				if !yield(fantasy.StreamPart{
+					Type:  fantasy.StreamPartTypeReasoningDelta,
+					ID:    "reasoning-0",
+					Delta: choice.Delta.Reasoning,
+				}) {
+					return
+				}
+			}
+
+			hasToolCalls := len(choice.Delta.ToolCallDeltas) > 0
+			hasContent := choice.Delta.Content != ""
+
+			if isActiveReasoning && (hasContent || hasToolCalls) {
+				isActiveReasoning = false
+				if !yield(fantasy.StreamPart{
+					Type: fantasy.StreamPartTypeReasoningEnd,
+					ID:   "reasoning-0",
+				}) {
+					return
+				}
+			}
+
+			if hasContent {
+				if !isActiveText {
+					isActiveText = true
+					if !yield(fantasy.StreamPart{
+						Type: fantasy.StreamPartTypeTextStart,
+						ID:   "0",
+					}) {
+						return
+					}
+				}
+
+				if !yield(fantasy.StreamPart{
+					Type:  fantasy.StreamPartTypeTextDelta,
+					ID:    "0",
+					Delta: choice.Delta.Content,
+				}) {
+					return
+				}
+			}
+
+			if hasToolCalls && isActiveText {
+				isActiveText = false
+				if !yield(fantasy.StreamPart{
+					Type: fantasy.StreamPartTypeTextEnd,
+					ID:   "0",
+				}) {
+					return
+				}
+			}
+
+			for _, tc := range choice.Delta.ToolCallDeltas {
+				toolCall, ok := toolCalls[tc.Index]
+				if !ok {
+					toolID := tc.ID
+					if toolID == "" {
+						toolID = uuid.NewString()
+					}
+
+					toolCall = streamToolCall{
+						id:   toolID,
+						name: tc.Function.Name,
+					}
+					if !yield(fantasy.StreamPart{
+						Type:         fantasy.StreamPartTypeToolInputStart,
+						ID:           toolCall.id,
+						ToolCallName: toolCall.name,
+					}) {
+						return
+					}
+				}
+
+				if toolCall.hasFinished {
+					continue
+				}
+
+				if tc.Function.Name != "" {
+					toolCall.name = tc.Function.Name
+				}
+				if tc.Function.Arguments != "" {
+					toolCall.arguments += tc.Function.Arguments
+					if !yield(fantasy.StreamPart{
+						Type:  fantasy.StreamPartTypeToolInputDelta,
+						ID:    toolCall.id,
+						Delta: tc.Function.Arguments,
+					}) {
+						return
+					}
+				}
+
+				if xjson.IsValid(toolCall.arguments) {
+					if !yield(fantasy.StreamPart{
+						Type: fantasy.StreamPartTypeToolInputEnd,
+						ID:   toolCall.id,
+					}) {
+						return
+					}
+
+					if !yield(fantasy.StreamPart{
+						Type:          fantasy.StreamPartTypeToolCall,
+						ID:            toolCall.id,
+						ToolCallName:  toolCall.name,
+						ToolCallInput: toolCall.arguments,
+					}) {
+						return
+					}
+					toolCall.hasFinished = true
+				}
+
+				toolCalls[tc.Index] = toolCall
+			}
+
+			if choice.FinishReason() == model.FinishReasonTool {
 				if isActiveReasoning {
 					isActiveReasoning = false
 					if !yield(fantasy.StreamPart{
@@ -326,131 +450,6 @@ func (l *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 					}) {
 						return
 					}
-				}
-
-			default:
-				if choice.Delta.Reasoning != "" {
-					if !isActiveReasoning {
-						isActiveReasoning = true
-						if !yield(fantasy.StreamPart{
-							Type: fantasy.StreamPartTypeReasoningStart,
-							ID:   "reasoning-0",
-						}) {
-							return
-						}
-					}
-
-					if !yield(fantasy.StreamPart{
-						Type:  fantasy.StreamPartTypeReasoningDelta,
-						ID:    "reasoning-0",
-						Delta: choice.Delta.Reasoning,
-					}) {
-						return
-					}
-				}
-
-				hasToolCalls := len(choice.Delta.ToolCallDeltas) > 0
-				hasContent := choice.Delta.Content != ""
-
-				if isActiveReasoning && (hasContent || hasToolCalls) {
-					isActiveReasoning = false
-					if !yield(fantasy.StreamPart{
-						Type: fantasy.StreamPartTypeReasoningEnd,
-						ID:   "reasoning-0",
-					}) {
-						return
-					}
-				}
-
-				if hasContent {
-					if !isActiveText {
-						isActiveText = true
-						if !yield(fantasy.StreamPart{
-							Type: fantasy.StreamPartTypeTextStart,
-							ID:   "0",
-						}) {
-							return
-						}
-					}
-
-					if !yield(fantasy.StreamPart{
-						Type:  fantasy.StreamPartTypeTextDelta,
-						ID:    "0",
-						Delta: choice.Delta.Content,
-					}) {
-						return
-					}
-				}
-
-				if hasToolCalls && isActiveText {
-					isActiveText = false
-					if !yield(fantasy.StreamPart{
-						Type: fantasy.StreamPartTypeTextEnd,
-						ID:   "0",
-					}) {
-						return
-					}
-				}
-
-				for _, tc := range choice.Delta.ToolCallDeltas {
-					toolCall, ok := toolCalls[tc.Index]
-					if !ok {
-						toolID := tc.ID
-						if toolID == "" {
-							toolID = uuid.NewString()
-						}
-
-						toolCall = streamToolCall{
-							id:   toolID,
-							name: tc.Function.Name,
-						}
-						if !yield(fantasy.StreamPart{
-							Type:         fantasy.StreamPartTypeToolInputStart,
-							ID:           toolCall.id,
-							ToolCallName: toolCall.name,
-						}) {
-							return
-						}
-					}
-
-					if toolCall.hasFinished {
-						continue
-					}
-
-					if tc.Function.Name != "" {
-						toolCall.name = tc.Function.Name
-					}
-					if tc.Function.Arguments != "" {
-						toolCall.arguments += tc.Function.Arguments
-						if !yield(fantasy.StreamPart{
-							Type:  fantasy.StreamPartTypeToolInputDelta,
-							ID:    toolCall.id,
-							Delta: tc.Function.Arguments,
-						}) {
-							return
-						}
-					}
-
-					if xjson.IsValid(toolCall.arguments) {
-						if !yield(fantasy.StreamPart{
-							Type: fantasy.StreamPartTypeToolInputEnd,
-							ID:   toolCall.id,
-						}) {
-							return
-						}
-
-						if !yield(fantasy.StreamPart{
-							Type:          fantasy.StreamPartTypeToolCall,
-							ID:            toolCall.id,
-							ToolCallName:  toolCall.name,
-							ToolCallInput: toolCall.arguments,
-						}) {
-							return
-						}
-						toolCall.hasFinished = true
-					}
-
-					toolCalls[tc.Index] = toolCall
 				}
 			}
 		}
@@ -486,6 +485,43 @@ func (l *languageModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.
 		}
 
 		mappedFinishReason := l.mapFinishReasonFunc(finishReason)
+		suppressedWithToolCalls := (mappedFinishReason == fantasy.FinishReasonLength ||
+			mappedFinishReason == fantasy.FinishReasonError ||
+			mappedFinishReason == fantasy.FinishReasonContentFilter) && len(toolCalls) > 0
+
+		indices := make([]int, 0, len(toolCalls))
+		for idx := range toolCalls {
+			indices = append(indices, idx)
+		}
+		slices.Sort(indices)
+		for _, idx := range indices {
+			tc := toolCalls[idx]
+			if tc.hasFinished {
+				continue
+			}
+			if tc.arguments == "" {
+				tc.arguments = "{}"
+			}
+			if !yield(fantasy.StreamPart{
+				Type: fantasy.StreamPartTypeToolInputEnd,
+				ID:   tc.id,
+			}) {
+				return
+			}
+			if !suppressedWithToolCalls {
+				if !yield(fantasy.StreamPart{
+					Type:          fantasy.StreamPartTypeToolCall,
+					ID:            tc.id,
+					ToolCallName:  tc.name,
+					ToolCallInput: tc.arguments,
+				}) {
+					return
+				}
+			}
+			tc.hasFinished = true
+			toolCalls[idx] = tc
+		}
+
 		if len(toolCalls) > 0 {
 			mappedFinishReason = fantasy.FinishReasonToolCalls
 		}

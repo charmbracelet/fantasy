@@ -132,3 +132,25 @@ func FuzzFastEvent(f *testing.F) {
 		checkFast(t, data)
 	})
 }
+
+// TestSlowRejectsTrailing: the jsontext path must reject trailing data even
+// when it starts with a byte that cannot begin a token (x, }, ~, NUL),
+// which PeekKind alone reports as EOF.
+func TestSlowRejectsTrailing(t *testing.T) {
+	for _, in := range []string{
+		`{"type":"x"} x`, `{"type":"x"}}`, `{"type":"x"}~`, "{\"type\":\"x\"}\x00",
+		`{"type":"x"} {"type":"y"}`, `{"type":"x"} 1`, `{"type":"x"}null`,
+	} {
+		var x eventDecoder
+		var e StreamEvent
+		if err := x.slow([]byte(in), &e); err == nil {
+			t.Errorf("slow path accepted trailing data %q", in)
+		}
+	}
+	// A lone value with only trailing whitespace is fine.
+	var x eventDecoder
+	var e StreamEvent
+	if err := x.slow([]byte(`{"type":"x"}  `+"\n"), &e); err != nil {
+		t.Errorf("trailing whitespace rejected: %v", err)
+	}
+}

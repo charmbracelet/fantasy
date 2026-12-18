@@ -20,7 +20,10 @@ import (
 type Agent struct {
 	Model fantasy.Model
 	// Request is the base of every model call. Messages come from State;
-	// the specs of Tools are appended to Request.Tools.
+	// the specs of Tools are appended to Request.Tools. A required or named
+	// ToolChoice applies until the model emits a tool call in the current
+	// turn (since the last user message); later steps use auto, unless
+	// KeepToolChoice is set.
 	Request fantasy.Request
 	Tools   []Tool
 	// Repair, when set, may fix a call with Invalid input or an unknown
@@ -35,6 +38,9 @@ type Agent struct {
 	Confirm func(ctx context.Context, call fantasy.ToolCall, request any) error
 	// MaxParallel caps concurrent parallel tool calls; zero means 5.
 	MaxParallel int
+	// KeepToolChoice forces a required or named ToolChoice on every step.
+	// Pair it with a tool that halts (ErrHalt), or Run never ends.
+	KeepToolChoice bool
 }
 
 // Run drives steps until the model stops calling tools, a call stays

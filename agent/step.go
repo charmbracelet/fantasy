@@ -138,6 +138,9 @@ func (s *State) addUsage(acc *fantasy.Accumulator) *fantasy.Response {
 func (a *Agent) request(msgs []fantasy.Message) *fantasy.Request {
 	req := a.Request
 	req.Messages = slices.Clip(msgs)
+	if m := req.ToolChoice.Mode; (m == fantasy.ToolRequired || m == fantasy.ToolNamed) && !a.KeepToolChoice && calledThisTurn(msgs) {
+		req.ToolChoice = fantasy.ToolChoice{}
+	}
 	if len(a.Tools) > 0 {
 		tools := make([]fantasy.ToolSpec, 0, len(req.Tools)+len(a.Tools))
 		tools = append(tools, req.Tools...)
@@ -147,6 +150,26 @@ func (a *Agent) request(msgs []fantasy.Message) *fantasy.Request {
 		req.Tools = tools
 	}
 	return &req
+}
+
+// calledThisTurn reports whether the model already emitted a tool call
+// (even one that failed or was denied) since the last user message. A
+// forced tool choice is honored once per turn: forcing it on every step
+// loops forever unless a tool halts the run.
+func calledThisTurn(msgs []fantasy.Message) bool {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		switch msgs[i].Role {
+		case fantasy.RoleUser:
+			return false
+		case fantasy.RoleAssistant:
+			for _, p := range msgs[i].Parts {
+				if p.Kind == fantasy.PartToolCall {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 type openCall struct {

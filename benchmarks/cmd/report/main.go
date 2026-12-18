@@ -4,7 +4,7 @@
 // confidence intervals), runs the per-library session binaries and builds
 // the size programs. RUN.md has the full procedure.
 //
-// It refuses to run on a loaded machine (load average above 2) unless
+// It refuses to run on a loaded machine (idle load average above -maxload) unless
 // -force is given, records the source revision and environment, and
 // never overwrites an existing file unless -overwrite is given.
 package main
@@ -31,7 +31,8 @@ func main() {
 	steps := flag.Int("steps", 30, "agent session steps")
 	sessions := flag.Int("sessions", 20, "session processes per library (0 skips sessions)")
 	sizes := flag.Bool("sizes", true, "build the size programs for the host, linux/amd64 and linux/arm64")
-	force := flag.Bool("force", false, "run even when the load average is above 2 (the report is then marked unpublishable)")
+	maxLoad := flag.Float64("maxload", 2.5, "idle load average above which the report refuses to start (the benchmarks' own threads raise it during a run, so only the idle start is gated)")
+	force := flag.Bool("force", false, "run even when the idle load average is above -maxload (the report is then marked unpublishable)")
 	out := flag.String("out", "results-"+time.Now().UTC().Format("20060102-150405")+".md", "output file")
 	overwrite := flag.Bool("overwrite", false, "replace -out if it exists")
 	count := flag.Int("count", 0, "with no -bench file, run the benchmarks this many times first (go test -count; consecutive, not interleaved: RUN.md's rounds are the publishable way)")
@@ -40,8 +41,8 @@ func main() {
 
 	log := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 	load0 := hostinfo.Load()
-	if load0 > 2 && !*force {
-		log("load average %.2f > 2: refusing to measure (see RUN.md); -force overrides and marks the report unpublishable", load0)
+	if load0 > *maxLoad && !*force {
+		log("load average %.2f > %.1f: refusing to measure (see RUN.md); -force overrides and marks the report unpublishable", load0, *maxLoad)
 		os.Exit(1)
 	}
 	if _, err := os.Stat(*out); err == nil && !*overwrite {
@@ -102,13 +103,13 @@ func main() {
 	for _, e := range env {
 		p("- %s", e)
 	}
-	p("- Load average at start %.2f, at end %.2f", load0, load1)
+	p("- Load average at start %.2f (idle gate %.1f), at end %.2f (raised by the report's own session processes and builds; not gated)", load0, *maxLoad, load1)
 	if *benchFile != "" {
 		p("- Benchmark data: `%s`%s", filepath.Base(*benchFile), benchHeader(*benchFile))
 	}
 	p("")
-	if load0 > 2 || load1 > 2 {
-		p("> **NOT PUBLISHABLE: the load average was above 2 (%.1f at start, %.1f at end).** Times are inflated and noisy. Allocation counts are unaffected; pooled B/op depends on GC timing and may shift.", load0, load1)
+	if load0 > *maxLoad {
+		p("> **NOT PUBLISHABLE: the idle load average was %.1f at start, above %.1f.** Times are inflated and noisy. Allocation counts are unaffected; pooled B/op depends on GC timing and may shift.", load0, *maxLoad)
 		p("")
 	}
 	if verifyFailed {

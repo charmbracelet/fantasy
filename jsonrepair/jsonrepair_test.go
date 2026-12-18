@@ -967,6 +967,16 @@ func TestParseNumberEdgeCases(t *testing.T) {
 			input: "2300e+3",
 			want:  "2300000.0",
 		},
+		{
+			name:  "trailing_comma_with_large_decimal",
+			input: `{"key":9007199254740993.0,}`,
+			want:  `{"key": 9007199254740993.0}`,
+		},
+		{
+			name:  "trailing_comma_with_high_precision_decimal",
+			input: `{"key":1234567890.123456789,}`,
+			want:  `{"key": 1234567890.123456789}`,
+		},
 		// A number bigger than float64 is still a valid JSON number, so it stays one.
 		{
 			name:  "exponent_overflows_float64",

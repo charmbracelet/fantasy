@@ -41,6 +41,7 @@ const (
 	TypeReasoningOptionMetadata = Name + ".reasoning_metadata"
 	TypeProviderCacheControl    = Name + ".cache_control_options"
 	TypeWebSearchResultMetadata = Name + ".web_search_result_metadata"
+	TypeProviderMetadata        = Name + ".metadata"
 )
 
 // Register Anthropic provider-specific types with the global registry.
@@ -68,6 +69,13 @@ func init() {
 	})
 	fantasy.RegisterProviderType(TypeWebSearchResultMetadata, func(data []byte) (fantasy.ProviderOptionsData, error) {
 		var v WebSearchResultMetadata
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return &v, nil
+	})
+	fantasy.RegisterProviderType(TypeProviderMetadata, func(data []byte) (fantasy.ProviderOptionsData, error) {
+		var v ProviderMetadata
 		if err := json.Unmarshal(data, &v); err != nil {
 			return nil, err
 		}
@@ -201,9 +209,26 @@ func (m *WebSearchResultMetadata) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// CacheTTL is how long a cached prompt prefix lives.
+type CacheTTL string
+
+const (
+	// CacheTTL5m keeps the cached prefix for 5 minutes, the API's default.
+	CacheTTL5m CacheTTL = "5m"
+	// CacheTTL1h keeps the cached prefix for 1 hour. Writes to it are billed
+	// at a higher rate than writes to a 5 minute cache.
+	CacheTTL1h CacheTTL = "1h"
+)
+
 // CacheControl represents cache control settings for the Anthropic provider.
 type CacheControl struct {
 	Type string `json:"type"`
+	// TTL is how long the cached prefix lives; empty leaves the API's 5
+	// minute default. Markers are read in the order tools, system, messages,
+	// and the API rejects a longer TTL after a shorter one. Sent as is by
+	// this provider, including Bedrock and Vertex; OpenRouter and Vercel
+	// send only Type.
+	TTL CacheTTL `json:"ttl,omitempty"`
 }
 
 // CacheType returns the configured cache type, or the empty string when no
@@ -302,4 +327,38 @@ func WebSearchTool(opts *WebSearchToolOptions) fantasy.ProviderDefinedTool {
 		tool.Args = args
 	}
 	return tool
+}
+
+// ProviderMetadata is Anthropic's response metadata, found at
+// ProviderMetadata[anthropic.Name] on a response or finish part. It is
+// absent when the response reports no cache write split, even if
+// Usage.CacheCreationTokens is non-zero.
+type ProviderMetadata struct {
+	// CacheCreation5mTokens and CacheCreation1hTokens split the response's
+	// cache writes by the TTL the API applied, since writes to a 1 hour
+	// cache are billed at a higher rate. In a stream the split comes from
+	// message start; if it sums to less than Usage.CacheCreationTokens, the
+	// total is authoritative.
+	CacheCreation5mTokens int64 `json:"cache_creation_5m_tokens"`
+	CacheCreation1hTokens int64 `json:"cache_creation_1h_tokens"`
+}
+
+// Options implements the ProviderOptions interface.
+func (*ProviderMetadata) Options() {}
+
+// MarshalJSON implements custom JSON marshaling with type info for ProviderMetadata.
+func (m ProviderMetadata) MarshalJSON() ([]byte, error) {
+	type plain ProviderMetadata
+	return fantasy.MarshalProviderType(TypeProviderMetadata, plain(m))
+}
+
+// UnmarshalJSON implements custom JSON unmarshaling with type info for ProviderMetadata.
+func (m *ProviderMetadata) UnmarshalJSON(data []byte) error {
+	type plain ProviderMetadata
+	var p plain
+	if err := fantasy.UnmarshalProviderType(data, &p); err != nil {
+		return err
+	}
+	*m = ProviderMetadata(p)
+	return nil
 }

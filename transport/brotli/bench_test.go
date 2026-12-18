@@ -136,8 +136,9 @@ func benchBody(b *testing.B, size int) (prev, body []byte) {
 }
 
 // BenchmarkStep measures one step at 1 and 8 MiB: wire bytes, and the
-// client's encode time (dcb includes SHA-256, prefix matching, preparing
-// the new chunk's hash tables and copying the body it remembers).
+// client's encode time (dcb includes SHA-256 and prefix matching; the
+// previous body is acknowledged, and its go-brrr hash tables prepared,
+// outside the loop, though the prefix path never uses them).
 func BenchmarkStep(b *testing.B) {
 	for _, size := range []int{1 << 20, 8 << 20} {
 		prev, body := benchBody(b, size)
@@ -186,7 +187,7 @@ func BenchmarkDecode(b *testing.B) {
 		zw.Write(body)
 		zw.Close()
 		brBody, _, _ := Compressor{}.Compress(nil, body)
-		dcbBody, _ := (&entry{hash: ph, chunks: [][]byte{prev}, dicts: make([]*brrr.PreparedDictionary, 1)}).encode(body)
+		dcbBody, _ := (&entry{hash: ph, size: len(prev), chunks: [][]byte{prev}, dicts: make([]*brrr.PreparedDictionary, 1)}).encode(body, commonPrefix([][]byte{prev}, body))
 		for _, tc := range []struct {
 			enc  string
 			wire []byte

@@ -78,8 +78,8 @@ func (c *DictCompressor) Compress(req *http.Request, body []byte) ([]byte, strin
 	sum := sha256.Sum256(body)
 	req.Header.Set(HeaderStore, "?1")
 	req.Header.Set(HeaderDigest, "sha-256="+sfBytes(sum[:]))
-	if e := c.pick(body); e != nil {
-		if out, err := e.encode(body); err == nil && len(out) < len(body) {
+	if e, k := c.pick(body); e != nil {
+		if out, err := e.encode(body, k); err == nil && len(out) < len(body) {
 			req.Header.Set(HeaderAvailable, sfBytes(e.hash[:]))
 			return out, "dcb", true
 		}
@@ -124,8 +124,8 @@ func (c *DictCompressor) minShared() int {
 }
 
 // pick returns the live entry sharing the longest prefix with body, if it
-// is long enough to beat plain br.
-func (c *DictCompressor) pick(body []byte) *entry {
+// is long enough to beat plain br, and the prefix's length.
+func (c *DictCompressor) pick(body []byte) (*entry, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.clock()
@@ -140,10 +140,10 @@ func (c *DictCompressor) pick(body []byte) *entry {
 		}
 	}
 	if bestN < c.minShared() {
-		return nil
+		return nil, 0
 	}
 	c.touch(best)
-	return best
+	return best, bestN
 }
 
 // remember stores a copy of body, reusing the chunks (and prepared hash
@@ -245,8 +245,21 @@ func (c *DictCompressor) Held() (entries int, bytes int64) {
 	return len(c.entries), c.bytes
 }
 
-// encode writes body as a dcb stream against e.
-func (e *entry) encode(body []byte) ([]byte, error) {
+// encode writes body, whose first k bytes are e's, as a dcb stream
+// against e.
+func (e *entry) encode(body []byte, k int) ([]byte, error) {
+	if usePrefixPath(k, len(body)) {
+		out := make([]byte, 0, dcbHeaderLen+min(len(body)-k, 64<<10)+64)
+		out = append(append(out, dcbMagic...), e.hash[:]...)
+		if out, ok := encodePrefixed(out, e.chunks, body, k); ok {
+			return out, nil
+		}
+	}
+	return e.encodeBrrr(body)
+}
+
+// encodeBrrr has go-brrr compress all of body against e's chunks.
+func (e *entry) encodeBrrr(body []byte) ([]byte, error) {
 	dicts, err := e.prepare()
 	if err != nil {
 		return nil, err

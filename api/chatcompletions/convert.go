@@ -9,7 +9,8 @@ import (
 )
 
 // Options are chat-completions request settings. Put one in
-// fantasy.Request.Options, or set Client.Options as the default.
+// fantasy.Request.Options, or set Client.Options as the default; a
+// request's own Options replace the client's whole, not field by field.
 type Options struct {
 	// MaxCompletionTokens sends MaxTokens as max_completion_tokens, which
 	// OpenAI reasoning models require, instead of max_tokens.
@@ -24,23 +25,30 @@ type Options struct {
 	// The server applies stop sequences to inline reasoning too, so one can
 	// end the stream inside it, leaving no answer.
 	ReasoningTags *Tags
-	// ParallelToolCalls sets parallel_tool_calls when non-nil.
+	// ParallelToolCalls sets parallel_tool_calls when non-nil; nil leaves
+	// it to the server (OpenAI defaults to true).
 	ParallelToolCalls *bool
-	// StrictTools sets function.strict on every tool when non-nil.
+	// StrictTools sets function.strict on every tool, and strict on the
+	// json_schema of Request.Output, when non-nil.
 	StrictTools *bool
-	// User sets the end-user id.
+	// User sets user, the end-user id some servers use for abuse
+	// monitoring and caching.
 	User string
 }
 
 // API implements fantasy.Option.
 func (*Options) API() string { return API }
 
-// convertError reports a fantasy.Request the API cannot express.
-func convertError(msg string) error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: msg}
+// invalid reports a fantasy.Request the API cannot express; param names
+// the wire member at fault.
+func invalid(param, msg string) error {
+	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
 }
 
-// NewRequest converts req to a wire request. opts may be nil.
+// NewRequest converts req to a wire request. opts may be nil. Messages of
+// the zero (unknown) Role and parts of the zero PartKind are skipped:
+// fantasy decodes roles and kinds it does not know to zero, and the
+// caller is expected to drop them before replay.
 func NewRequest(req *fantasy.Request, opts *Options) (*Request, error) {
 	return newRequest(req, opts, nil)
 }
@@ -91,25 +99,26 @@ func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, e
 	if len(req.Extra) > 0 {
 		r.Extra = maps.Clone(req.Extra)
 	}
+	system := knownParts(req.System)
 	n := len(req.Messages)
-	if len(req.System) > 0 {
+	if len(system) > 0 {
 		n++
 	}
 	r.Messages = make([]Message, 0, n)
-	if len(req.System) > 0 {
-		c, err := textContent(req.System, "system")
+	if len(system) > 0 {
+		c, err := textContent(system, "system")
 		if err != nil {
 			return nil, err
 		}
 		r.Messages = append(r.Messages, Message{Role: RoleSystem, Content: c})
 		if hook != nil {
 			m := &r.Messages[0]
-			for i := range req.System {
+			for i := range system {
 				extra := &m.Extra
 				if m.Content.Parts != nil {
 					extra = &m.Content.Parts[i].Extra
 				}
-				hook(&req.System[i], m, extra)
+				hook(&system[i], m, extra)
 			}
 		}
 	}
@@ -146,7 +155,7 @@ func effort(e fantasy.Effort) string {
 func textContent(parts []fantasy.Part, where string) (Content, error) {
 	for _, p := range parts {
 		if p.Kind != fantasy.PartText {
-			return Content{}, convertError(where + " content can only hold text, got " + p.Kind.String())
+			return Content{}, invalid("messages", where+" content can only hold text, got "+p.Kind.String())
 		}
 	}
 	if len(parts) == 1 {
@@ -182,7 +191,34 @@ func (c *converter) flushMedia() {
 	}
 }
 
+// knownParts returns parts without those of the zero PartKind, copying
+// only when there are some.
+func knownParts(parts []fantasy.Part) []fantasy.Part {
+	var out []fantasy.Part
+	for i := range parts {
+		switch {
+		case parts[i].Kind == 0:
+			if out == nil {
+				out = make([]fantasy.Part, i, len(parts))
+				copy(out, parts)
+			}
+		case out != nil:
+			out = append(out, parts[i])
+		}
+	}
+	if out == nil {
+		return parts
+	}
+	return out
+}
+
 func (c *converter) message(m *fantasy.Message) error {
+	if m.Role == 0 || m.Role > fantasy.RoleTool {
+		return nil // unknown: skipped, see NewRequest
+	}
+	if parts := knownParts(m.Parts); len(parts) != len(m.Parts) {
+		m = &fantasy.Message{Role: m.Role, Parts: parts}
+	}
 	if m.Role != fantasy.RoleTool {
 		c.flushMedia()
 	}
@@ -195,7 +231,7 @@ func (c *converter) message(m *fantasy.Message) error {
 		for i := range m.Parts {
 			p := &m.Parts[i]
 			if p.Kind != fantasy.PartToolResult || p.ToolResult == nil {
-				return convertError("tool messages can only hold tool results, got " + p.Kind.String())
+				return invalid("messages", "tool messages can only hold tool results, got "+p.Kind.String())
 			}
 			if err := c.toolResult(p); err != nil {
 				return err
@@ -203,7 +239,7 @@ func (c *converter) message(m *fantasy.Message) error {
 		}
 		return nil
 	}
-	return convertError("unknown role " + m.Role.String())
+	return nil
 }
 
 func (c *converter) user(m *fantasy.Message) error {
@@ -236,7 +272,7 @@ func (c *converter) user(m *fantasy.Message) error {
 				return err
 			}
 		default:
-			return convertError("user messages cannot hold " + p.Kind.String() + " parts")
+			return invalid("messages", "user messages cannot hold "+p.Kind.String()+" parts")
 		}
 	}
 	if len(parts) > 0 {
@@ -273,7 +309,7 @@ func (c *converter) assistant(m *fantasy.Message) error {
 			}
 			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Type: "function", Function: FunctionCall{Name: tc.Name, Arguments: wireArguments(tc)}})
 		default:
-			return convertError("assistant messages cannot hold " + p.Kind.String() + " parts")
+			return invalid("messages", "assistant messages cannot hold "+p.Kind.String()+" parts")
 		}
 	}
 	if texts == 1 {
@@ -320,7 +356,7 @@ func (c *converter) assistant(m *fantasy.Message) error {
 func (c *converter) toolResult(p *fantasy.Part) error {
 	tr := p.ToolResult
 	if tr == nil {
-		return convertError("tool result part without a result")
+		return invalid("messages", "tool result part without a result")
 	}
 	// One text part is the common case; avoid copying large outputs.
 	if len(tr.Parts) == 1 && tr.Parts[0].Kind == fantasy.PartText {
@@ -332,6 +368,7 @@ func (c *converter) toolResult(p *fantasy.Part) error {
 	for i := range tr.Parts {
 		p := &tr.Parts[i]
 		switch p.Kind {
+		case 0: // unknown: skipped, see NewRequest
 		case fantasy.PartText:
 			if text.Len() > 0 {
 				text.WriteByte('\n')
@@ -345,7 +382,7 @@ func (c *converter) toolResult(p *fantasy.Part) error {
 			c.media = append(c.media, fp)
 			files++
 		default:
-			return convertError("tool results cannot hold " + p.Kind.String() + " parts")
+			return invalid("messages", "tool results cannot hold "+p.Kind.String()+" parts")
 		}
 	}
 	content := text.String()
@@ -367,7 +404,7 @@ func (c *converter) addResult(p *fantasy.Part, m Message) {
 // to file, and text/* inline as text.
 func filePart(f *fantasy.File) (ContentPart, error) {
 	if f == nil {
-		return ContentPart{}, convertError("file part without a file")
+		return ContentPart{}, invalid("messages", "file part without a file")
 	}
 	mt := f.MediaType
 	switch {
@@ -379,7 +416,7 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 		return ContentPart{Type: PartImageURL, ImageURL: &ImageURL{URL: u}}, nil
 	case mt == "audio/wav" || mt == "audio/x-wav" || mt == "audio/mpeg" || mt == "audio/mp3":
 		if f.Data == nil {
-			return ContentPart{}, convertError("audio must be inline data")
+			return ContentPart{}, invalid("messages", "audio must be inline data")
 		}
 		format := "mp3"
 		if strings.HasSuffix(mt, "wav") {
@@ -388,7 +425,7 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 		return ContentPart{Type: PartInputAudio, InputAudio: &InputAudio{Data: base64.StdEncoding.EncodeToString(f.Data), Format: format}}, nil
 	case mt == "application/pdf":
 		if f.Data == nil {
-			return ContentPart{}, convertError("PDF must be inline data")
+			return ContentPart{}, invalid("messages", "PDF must be inline data")
 		}
 		name := f.Name
 		if name == "" {
@@ -398,7 +435,7 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 	case strings.HasPrefix(mt, "text/") && f.Data != nil:
 		return ContentPart{Type: PartText, Text: string(f.Data)}, nil
 	}
-	return ContentPart{}, convertError("unsupported file media type " + mt)
+	return ContentPart{}, invalid("messages", "unsupported file media type "+mt)
 }
 
 func dataURI(mt string, data []byte) string {

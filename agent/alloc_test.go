@@ -29,7 +29,7 @@ func (b replayBody) RoundTrip(req *http.Request) (*http.Response, error) {
 // per-delta budget.
 func TestAllocBudget(t *testing.T) {
 	spec := benchfixture.Long(benchfixture.ChatCompletions)
-	m := &chatcompletions.Client{Client: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: replayBody(spec.Body())}}}
+	m := &chatcompletions.Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: replayBody(spec.Body())}}}
 	a := &Agent{Model: m, Tools: []Tool{{Name: "write", Schema: []byte(benchfixture.ToolByName("write").Schema)}}}
 	got := benchfixture.AllocsPerDelta(3, spec.Deltas(), func() {
 		s := &State{Messages: []fantasy.Message{fantasy.User("go")}}

@@ -125,22 +125,24 @@ func (e *Enc) List(n int, f func(i int)) {
 	e.B = append(e.B, ']')
 }
 
-// Object opens an object whose members extra may replace.
+// Object opens an object whose members extra may replace. A key in extra
+// with a nil or empty value deletes that member instead, modeled ones
+// included; a JSON null is sent as null.
 func (e *Enc) Object(extra map[string]jsontext.Value) Obj {
 	e.B = append(e.B, '{')
 	return Obj{e: e, extra: extra}
 }
 
 // Obj writes one object's members, adding commas and skipping members
-// that extra replaces.
+// that extra replaces or deletes.
 type Obj struct {
 	e     *Enc
 	extra map[string]jsontext.Value
 	n     int
 }
 
-// Name writes a member name unless extra replaces it, and reports whether
-// the caller should write the value.
+// Name writes a member name unless extra replaces or deletes it, and
+// reports whether the caller should write the value.
 func (o *Obj) Name(k string) bool {
 	if len(o.extra) > 0 {
 		if _, ok := o.extra[k]; ok {
@@ -230,14 +232,13 @@ func (o *Obj) RawOr(k string, v jsontext.Value, def string) {
 }
 
 // End writes extra in sorted order, so bodies are byte-stable for prompt
-// caching, then closes the object. An empty extra value is null.
+// caching, then closes the object. Empty extra values write nothing: they
+// only delete.
 func (o *Obj) End() {
 	if len(o.extra) > 0 {
 		for _, k := range slices.Sorted(maps.Keys(o.extra)) {
-			o.Key(k)
-			if v := o.extra[k]; len(v) == 0 {
-				o.e.B = append(o.e.B, "null"...)
-			} else {
+			if v := o.extra[k]; len(v) > 0 {
+				o.Key(k)
 				o.e.Raw(v)
 			}
 		}

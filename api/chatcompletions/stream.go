@@ -10,12 +10,13 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/sse"
+	"charm.land/fantasy/v2/transport"
 )
 
-// Events turns a chat-completions event stream into fantasy events
+// events turns a chat-completions event stream into fantasy events
 // following the stream contract. model names the requested model for the
 // reasoning Producer; header is reported in EventStart.
-func Events(src sse.Source, model string, header http.Header) iter.Seq2[fantasy.Event, error] {
+func events(src sse.Source, model string, header http.Header) iter.Seq2[fantasy.Event, error] {
 	return func(yield func(fantasy.Event, error) bool) {
 		s := newStream(model, header, yield)
 		s.run(src, nil, nil)
@@ -77,23 +78,44 @@ func (s *stream) emit(ev fantasy.Event) bool {
 	return !s.stopped
 }
 
+// fail ends the stream with err. Errors found after the response arrived
+// carry its Header and request id, as status errors do.
 func (s *stream) fail(err error) {
-	if !s.stopped {
-		s.yield(fantasy.Event{}, err)
-		s.stopped = true
+	if s.stopped {
+		return
 	}
+	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
+		if fe.Header == nil {
+			fe.Header = s.header
+		}
+		if fe.RequestID == "" {
+			fe.RequestID = transport.RequestID(s.header)
+		}
+	}
+	s.yield(fantasy.Event{}, err)
+	s.stopped = true
 }
 
 // run reads src to the end. With a nil src it handles reply instead: a
 // whole non-streamed body, which some servers send despite stream:true.
 // trailer, when set, is read after the body.
+//
+// Comment lines from a source that reports them (sse.Commenter) become
+// EventKeepalive. Nothing is read after [DONE], so none follows the end.
 func (s *stream) run(src sse.Source, reply []byte, trailer func() http.Header) {
 	s.trailer = trailer
+	comments, _ := src.(sse.Commenter)
 	for !s.stopped {
 		data := reply
 		if src != nil {
 			if !src.Next() {
 				break
+			}
+			if comments != nil && comments.Comment() {
+				if !s.emit(fantasy.Event{Kind: fantasy.EventKeepalive}) {
+					return
+				}
+				continue
 			}
 			data = src.Data()
 			if string(src.Event()) == "error" {
@@ -163,7 +185,7 @@ func (s *stream) handle(c *Chunk) bool {
 					return false
 				}
 			}
-		} else if t := d.Thinking(); t != "" && (!s.settle() || !s.appendText(fantasy.PartReasoning, t)) {
+		} else if t := d.thinking(); t != "" && (!s.settle() || !s.appendText(fantasy.PartReasoning, t)) {
 			return false
 		}
 		if d.Content != "" {
@@ -185,7 +207,7 @@ func (s *stream) handle(c *Chunk) bool {
 		}
 	}
 	if u := c.Usage; u != nil {
-		if fu := MapUsage(u); fu != (fantasy.Usage{}) {
+		if fu := mapUsage(u); !fu.IsZero() {
 			return s.emit(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fu})
 		}
 	}
@@ -450,7 +472,7 @@ func finishDecision(finish string, calls, invalid int) (fantasy.FinishReason, er
 		}
 		return fantasy.FinishUnknown, &fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "stream ended before a finish reason"}
 	}
-	r := MapFinish(finish)
+	r := mapFinish(finish)
 	if r == fantasy.FinishStop && complete {
 		r = fantasy.FinishToolCalls // Gemini says "stop" after tool calls
 	}
@@ -477,8 +499,8 @@ var finishReasons = [...]struct {
 	{"safety", fantasy.FinishContentFilter},
 }
 
-// MapFinish maps a finish_reason; unknown values give FinishUnknown.
-func MapFinish(r string) fantasy.FinishReason {
+// mapFinish maps a finish_reason; unknown values give FinishUnknown.
+func mapFinish(r string) fantasy.FinishReason {
 	r = strings.ToLower(r)
 	for _, f := range finishReasons {
 		if f.name == r {
@@ -488,10 +510,10 @@ func MapFinish(r string) fantasy.FinishReason {
 	return fantasy.FinishUnknown
 }
 
-// MapUsage maps wire usage to fantasy usage. Some servers (xAI) count
+// mapUsage maps wire usage to fantasy usage. Some servers (xAI) count
 // reasoning tokens outside completion_tokens; fold them in so OutputTokens
 // always includes reasoning.
-func MapUsage(u *Usage) fantasy.Usage {
+func mapUsage(u *Usage) fantasy.Usage {
 	out := u.CompletionTokens
 	rt := u.CompletionTokensDetails.ReasoningTokens
 	if rt > 0 {

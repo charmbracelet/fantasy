@@ -116,8 +116,8 @@ func TestPrepareErrors(t *testing.T) {
 		err  error
 		kind fantasy.ErrorKind
 	}{{errors.New("no deployment for model"), fantasy.ErrInvalidRequest}, {quota, fantasy.ErrQuota}} {
-		c := &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: &fixedRT{status: 200}}},
-			Adapter: Adapter{Prepare: func(context.Context, *fantasy.Request, *Request, http.Header) (string, error) { return "", tt.err }}}
+		c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: &fixedRT{status: 200}}},
+			Adapter: Adapter{Prepare: func(context.Context, *Call) error { return tt.err }}}
 		for ev, err := range c.Stream(t.Context(), &fantasy.Request{Model: "m"}) {
 			if fantasy.KindOf(err) != tt.kind || ev != (fantasy.Event{}) || !errors.Is(err, tt.err) && err != tt.err {
 				t.Errorf("got %+v %v", ev, err)

@@ -69,7 +69,7 @@ func BenchmarkStream(b *testing.B) {
 	body.WriteString(`data: {"id":"g","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":5,"total_tokens":10,"cost":0.001}}` + "\n\ndata: [DONE]\n\n")
 	for _, hooked := range []bool{false, true} {
 		b.Run(fmt.Sprintf("hook=%v", hooked), func(b *testing.B) {
-			c := &chatcompletions.Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: benchRT(body.String())}}}
+			c := &chatcompletions.Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: benchRT(body.String())}}}
 			if hooked {
 				c.Adapter.Hooks = func(req *fantasy.Request) chatcompletions.Hooks { return Hooks("openrouter", req) }
 			}

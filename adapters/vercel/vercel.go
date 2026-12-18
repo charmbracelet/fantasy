@@ -9,7 +9,6 @@ package vercel
 
 import (
 	"context"
-	"net/http"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
@@ -19,8 +18,8 @@ import (
 )
 
 const (
-	// DefaultURL is the gateway's API base URL.
-	DefaultURL = "https://ai-gateway.vercel.sh/v1"
+	// DefaultBaseURL is the gateway's API base URL.
+	DefaultBaseURL = "https://ai-gateway.vercel.sh/v1"
 	// EnvAPIKey is the conventional variable for the key.
 	EnvAPIKey = "AI_GATEWAY_API_KEY"
 	// Name is the Options API name and the gateway in reasoning
@@ -31,26 +30,45 @@ const (
 // New returns a client for the gateway authorized with apiKey.
 func New(apiKey string) *chatcompletions.Client {
 	return &chatcompletions.Client{
-		Client:  transport.Client{BaseURL: DefaultURL, Auth: transport.Bearer(apiKey)},
-		Adapter: Adapter(nil),
+		Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Bearer(apiKey)},
+		Adapter:   Adapter(nil),
 	}
+}
+
+// Reasoning formats: the reasoning_details format of each vendor family,
+// the part of a Producer between the gateway and the model. Other
+// formats pass through as the gateway names them.
+const (
+	FormatAnthropic = gateway.FormatAnthropic // Claude: text with signatures
+	FormatOpenAI    = gateway.FormatOpenAI    // OpenAI: summaries, encrypted items
+	FormatXAI       = gateway.FormatXAI       // xAI: summaries, encrypted items
+	FormatGemini    = gateway.FormatGemini    // Gemini: thought signatures
+	// FormatUnknown marks reasoning read from the plain reasoning fields.
+	FormatUnknown = gateway.FormatUnknown
+)
+
+// Producer is the fantasy.Reasoning.Producer of reasoning this gateway
+// returned in format for model; such reasoning is replayed only to the
+// same model through the same gateway.
+func Producer(format, model string) string {
+	return fantasy.ProducerOf(Name+"/"+format, model)
 }
 
 // Adapter returns the gateway hooks, for clients built by hand. defaults
 // apply to requests that carry no *Options; it may be nil.
 func Adapter(defaults *Options) chatcompletions.Adapter {
 	return chatcompletions.Adapter{
-		Prepare: func(_ context.Context, src *fantasy.Request, w *chatcompletions.Request, _ http.Header) (string, error) {
-			o, ok := fantasy.OptionFor[*Options](src)
+		Prepare: func(_ context.Context, c *chatcompletions.Call) error {
+			o, ok := fantasy.OptionFor[*Options](c.Src)
 			if !ok {
 				o = defaults
 			}
 			if o == nil {
 				o = &Options{}
 			}
-			o.apply(w, src.Reasoning)
-			gateway.Prepare(src, w)
-			return "", nil
+			o.apply(c.Request, c.Src.Reasoning)
+			gateway.Prepare(c.Src, c.Request)
+			return nil
 		},
 		Hooks: func(req *fantasy.Request) chatcompletions.Hooks { return gateway.Hooks(Name, req) },
 	}

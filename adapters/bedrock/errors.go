@@ -135,7 +135,7 @@ func ClassifyStatus(se *transport.StatusError) *fantasy.Error {
 	e := parseAWSError(se.Body)
 	code, _, _ := strings.Cut(se.Header.Get("X-Amzn-Errortype"), ":")
 	code = firstNonEmpty(code, e.Code, e.Type)
-	fe := se.Classify(API, code, e.Message, nil)
+	fe := se.Classify(API, code, e.Message)
 	if k := ExceptionKind(code, e.Message); k != fantasy.ErrUnknown {
 		fe.Kind = k
 	}

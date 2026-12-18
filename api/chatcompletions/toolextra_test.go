@@ -24,7 +24,7 @@ func TestToolSpecExtra(t *testing.T) {
 		t.Error("the wire request shares the caller's Extra map")
 	}
 	delete(w.Tools[0].Extra, "hook")
-	b, err := AppendRequest(nil, w)
+	b, err := appendRequest(nil, w)
 	if err != nil {
 		t.Fatal(err)
 	}

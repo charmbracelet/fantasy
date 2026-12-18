@@ -262,7 +262,7 @@ func (d *ChunkDecoder) usageValue() *Usage {
 				}
 			}
 		case "cost":
-			u.Cost = s.float()
+			u.Cost = s.cost()
 		default:
 			d.extra(u, &u.Extra, k)
 		}
@@ -307,6 +307,23 @@ func (s *scanner) float() float64 {
 	}
 	f, _ := strconv.ParseFloat(string(s.number()), 64)
 	return f
+}
+
+// cost reads usage.cost: a number, or an object whose usd member is one
+// (Hyper also reports hypercredits there).
+func (s *scanner) cost() float64 {
+	if s.peek() != '{' {
+		return s.float()
+	}
+	var usd float64
+	for k := s.first(); k != nil; k = s.next() {
+		if string(k) == "usd" {
+			usd = s.float()
+		} else {
+			s.skip()
+		}
+	}
+	return usd
 }
 
 // text reads string content, or joins the text parts of array content

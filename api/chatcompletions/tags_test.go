@@ -317,7 +317,7 @@ func TestReasoningTagsClient(t *testing.T) {
 		{"json", "application/json; charset=utf-8", json},
 	} {
 		rt := &fixedRT{status: 200, body: tt.body, header: http.Header{"Content-Type": {tt.ctype}}}
-		c := &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rt}}, Options: Options{ReasoningTags: &bedrockTags}}
+		c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rt}}, Options: Options{ReasoningTags: &bedrockTags}}
 		req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("fruit?")}}
 		resp, err := fantasy.Generate(t.Context(), c, req)
 		if err != nil {

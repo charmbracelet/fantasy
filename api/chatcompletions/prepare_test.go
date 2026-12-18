@@ -3,7 +3,6 @@ package chatcompletions
 import (
 	"context"
 	"errors"
-	"net/http"
 	"testing"
 
 	"charm.land/fantasy/v2"
@@ -15,9 +14,9 @@ func TestPrepareSource(t *testing.T) {
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}
 	var got *fantasy.Request
 	c := &Client{}
-	c.Adapter.Prepare = func(_ context.Context, src *fantasy.Request, w *Request, _ http.Header) (string, error) {
-		got = src
-		return "", stop
+	c.Adapter.Prepare = func(_ context.Context, c *Call) error {
+		got = c.Src
+		return stop
 	}
 	for _, err := range c.Stream(t.Context(), req) {
 		if !errors.Is(err, stop) {

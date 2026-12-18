@@ -50,7 +50,7 @@ func FuzzStream(f *testing.F) {
 		body.WriteString(chunk(`"reasoning_details":`+d3, `,"finish_reason":"stop"`))
 		rt := &sseRT{body: body.String()}
 		c := &chatcompletions.Client{
-			Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rt}},
+			Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rt}},
 			Adapter: chatcompletions.Adapter{Hooks: func(req *fantasy.Request) chatcompletions.Hooks {
 				return Hooks("gw", req)
 			}},

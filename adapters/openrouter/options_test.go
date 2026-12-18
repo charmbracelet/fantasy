@@ -32,7 +32,7 @@ func send(t *testing.T, req *fantasy.Request) map[string]jsontext.Value {
 	t.Helper()
 	rt := &capture{}
 	c := openrouter.New("k")
-	c.HTTP = &http.Client{Transport: rt}
+	c.Transport.HTTP = &http.Client{Transport: rt}
 	if _, err := fantasy.Generate(t.Context(), c, req); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestLateSignature(t *testing.T) {
 		chunk(`"reasoning_details":[{"type":"reasoning.text","text":"","signature":"SIG","format":"anthropic-claude-v1","index":0}]`) +
 		`data: {"id":"g","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\ndata: [DONE]\n\n"}
 	c := openrouter.New("k")
-	c.HTTP = &http.Client{Transport: rt}
+	c.Transport.HTTP = &http.Client{Transport: rt}
 	req := &fantasy.Request{Model: model, Messages: []fantasy.Message{fantasy.User("weather?")},
 		Tools: []fantasy.ToolSpec{{Name: "weather", Schema: jsontext.Value(`{"type":"object"}`)}}}
 	resp, err := fantasy.Generate(t.Context(), c, req)
@@ -197,7 +197,7 @@ func TestSplitItemID(t *testing.T) {
 		chunk(`"reasoning_details":[{"type":"reasoning.encrypted","data":"ENC","id":"rs_1","format":"openai-responses-v1","index":0}]`) +
 		`data: {"id":"g","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\ndata: [DONE]\n\n"}
 	c := openrouter.New("k")
-	c.HTTP = &http.Client{Transport: rt}
+	c.Transport.HTTP = &http.Client{Transport: rt}
 	req := &fantasy.Request{Model: "openai/gpt-5", Messages: []fantasy.Message{fantasy.User("weather?")},
 		Tools: []fantasy.ToolSpec{{Name: "weather", Schema: jsontext.Value(`{"type":"object"}`)}}}
 	resp, err := fantasy.Generate(t.Context(), c, req)

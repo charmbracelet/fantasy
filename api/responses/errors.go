@@ -98,7 +98,7 @@ func ClassifyStatus(se *transport.StatusError) *fantasy.Error {
 			msg = msg[:512]
 		}
 	}
-	fe := se.Classify(API, "", msg, nil)
+	fe := se.Classify(API, "", msg)
 	retry := fe.RetryAfter
 	classify(fe, &e)
 	if retry > 0 {

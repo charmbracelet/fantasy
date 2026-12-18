@@ -329,8 +329,8 @@ func TestSetMember(t *testing.T) {
 }
 
 func TestEncodeExtras(t *testing.T) {
-	// An empty Extra value is null; a key naming a modeled member replaces
-	// it, at every level that has Extra.
+	// An empty Extra value deletes the member (jsonw); a key naming a
+	// modeled member replaces it, at every level that has Extra.
 	r := &Request{
 		Model: "m", MaxTokens: 5,
 		Messages: []Message{{Role: "user", Content: Content{{
@@ -347,8 +347,8 @@ func TestEncodeExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	want := `{"model":"m","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"BB==","e":null},"text":"kept","z":null}]}],` +
-		`"tools":[{"name":"t","input_schema":{"type":"string"},"n":null}],"empty":null,"max_tokens":9}`
+	want := `{"model":"m","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"BB=="},"text":"kept"}]}],` +
+		`"tools":[{"name":"t","input_schema":{"type":"string"}}],"max_tokens":9}`
 	if string(body) != want {
 		t.Fatalf("got  %s\nwant %s", body, want)
 	}

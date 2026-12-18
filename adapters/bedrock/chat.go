@@ -16,5 +16,5 @@ const ChatPath = "/openai/v1"
 // qwen.qwen3-*); SigV4 signs with service "bedrock" here too. Errors are
 // OpenAI-shaped, so chatcompletions classifies them unaided.
 func NewChat(region string, auth transport.Authorizer) *chatcompletions.Client {
-	return &chatcompletions.Client{Client: transport.Client{BaseURL: BaseURL(cmp.Or(region, Region())) + ChatPath, Auth: auth}}
+	return &chatcompletions.Client{Transport: transport.Client{BaseURL: BaseURL(cmp.Or(region, Region())) + ChatPath, Auth: auth}}
 }

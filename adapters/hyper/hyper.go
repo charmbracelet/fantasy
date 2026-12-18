@@ -8,19 +8,19 @@
 // x-api-key header messages.New sets; messages.DefaultPath already starts
 // with /v1, responses.DefaultPath does not:
 //
-//	m := &messages.Client{Client: transport.Client{BaseURL: hyper.BaseURL, Auth: transport.Bearer(key)}}
-//	r := &responses.Client{Client: transport.Client{BaseURL: hyper.BaseURL + "/v1", Auth: transport.Bearer(key)}}
+//	m := &messages.Client{Transport: transport.Client{BaseURL: hyper.DefaultBaseURL, Auth: transport.Bearer(key)}}
+//	r := &responses.Client{Transport: transport.Client{BaseURL: hyper.DefaultBaseURL + "/v1", Auth: transport.Bearer(key)}}
 //
 // Hyper's wire differs from OpenAI's (checked live on staging):
 //   - It ignores stop and response_format (json_schema): replies run past
 //     stop sequences and come back as prose.
 //   - Reasoning models ignore max_tokens; only non-reasoning models stop
 //     with finish_reason "length".
-//   - Models advertise efforts low, high and max. Prepare maps every
+//   - Models advertise efforts low, high and max. The adapter maps every
 //     fantasy effort onto them and pairs it with Hyper's "thinking"
 //     switch, which some models (qwen3.8-flash) need to turn reasoning off.
-//   - usage carries cost {"usd", "hypercredits"}, which fantasy.Usage does
-//     not model yet; the balance is at GET /v1/credits.
+//   - usage carries cost {"usd", "hypercredits"}; usd becomes
+//     Usage.CostUSD. The balance is at GET /v1/credits.
 //   - Prism models (prism, prism-core, prism-flash) route each request to
 //     another model and name it in response headers; see Prism.
 //
@@ -33,31 +33,35 @@ package hyper
 import (
 	"context"
 	"encoding/json/jsontext"
-	"net/http"
 
-	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
 	"charm.land/fantasy/v2/transport"
 )
 
-// BaseURL is the production gateway. Point Client.BaseURL elsewhere for
-// another deployment; Crush reads it from HYPER_URL.
-const BaseURL = "https://hyper.charm.land"
+const (
+	// DefaultBaseURL is the production gateway. Point
+	// Client.Transport.BaseURL elsewhere for another deployment; Crush
+	// reads it from HYPER_URL.
+	DefaultBaseURL = "https://hyper.charm.land"
+	// Name is the provider's name.
+	Name = "hyper"
+)
 
-// Path is where chat completions are POSTed, relative to BaseURL.
-const Path = "/v1/chat/completions"
+// path is where chat completions are POSTed, relative to the base URL.
+const path = "/v1/chat/completions"
 
 // New returns a chat-completions client for Hyper authorized with an API
 // key or a Hyper OAuth access token.
 func New(apiKey string) *chatcompletions.Client {
 	return &chatcompletions.Client{
-		Client:  transport.Client{BaseURL: BaseURL, Auth: transport.Bearer(apiKey)},
-		Adapter: Adapter(),
+		Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Bearer(apiKey)},
+		Adapter:   Adapter(),
 	}
 }
 
-// Adapter returns the Hyper hooks, for clients built by hand.
-func Adapter() chatcompletions.Adapter { return chatcompletions.Adapter{Prepare: Prepare} }
+// Adapter returns the Hyper hooks, for clients built by hand: the path
+// under /v1 and the effort mapping below.
+func Adapter() chatcompletions.Adapter { return chatcompletions.Adapter{Prepare: prepare} }
 
 // efforts maps chatcompletions effort strings onto Hyper's levels. Hyper
 // answers 200 to minimal and medium too, but advertises only these.
@@ -67,11 +71,13 @@ var efforts = [...]struct{ from, to string }{
 	{"xhigh", "max"},
 }
 
-// Prepare maps reasoning effort onto Hyper's levels and its thinking
+// prepare maps reasoning effort onto Hyper's levels and its thinking
 // switch, leaving a caller's own "thinking" in Request.Extra alone.
-func Prepare(_ context.Context, _ *fantasy.Request, w *chatcompletions.Request, _ http.Header) (string, error) {
+func prepare(_ context.Context, c *chatcompletions.Call) error {
+	c.Path = path
+	w := c.Request
 	if w.ReasoningEffort == "" {
-		return Path, nil
+		return nil
 	}
 	for _, e := range efforts {
 		if w.ReasoningEffort == e.from {
@@ -88,5 +94,5 @@ func Prepare(_ context.Context, _ *fantasy.Request, w *chatcompletions.Request, 
 			w.Extra["thinking"] = jsontext.Value("false")
 		}
 	}
-	return Path, nil
+	return nil
 }

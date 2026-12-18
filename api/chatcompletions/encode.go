@@ -18,22 +18,22 @@ var encodePool sync.Pool
 
 type encodeBuffer struct{ b []byte }
 
-// Body is an encoded request. Release returns its memory for reuse; the
+// pooled is an encoded request. Release returns its memory for reuse; the
 // bytes must not be touched afterwards.
-type Body struct {
+type pooled struct {
 	b *encodeBuffer
 }
 
 // Bytes returns the encoded JSON.
-func (b Body) Bytes() []byte {
+func (b pooled) Bytes() []byte {
 	if b.b == nil {
 		return nil
 	}
 	return b.b.b
 }
 
-// Release recycles the buffer. Calling it twice, or on a zero Body, is a no-op.
-func (b *Body) Release() {
+// Release recycles the buffer. Calling it twice, or on a zero pooled, is a no-op.
+func (b *pooled) Release() {
 	if b.b == nil {
 		return
 	}
@@ -43,8 +43,9 @@ func (b *Body) Release() {
 	b.b = nil
 }
 
-// Encode writes r into a pooled buffer in one pass.
-func Encode(r *Request) (Body, error) {
+// encode writes r into a pooled buffer in one pass. json.Marshal gives the
+// same bytes through Request.MarshalJSONTo.
+func encode(r *Request) (pooled, error) {
 	eb, _ := encodePool.Get().(*encodeBuffer)
 	if eb == nil {
 		eb = new(encodeBuffer)
@@ -54,13 +55,13 @@ func Encode(r *Request) (Body, error) {
 	eb.b = e.B
 	if e.Err != nil {
 		encodePool.Put(eb)
-		return Body{}, e.Err
+		return pooled{}, e.Err
 	}
-	return Body{b: eb}, nil
+	return pooled{b: eb}, nil
 }
 
-// AppendRequest appends the JSON encoding of r to dst.
-func AppendRequest(dst []byte, r *Request) ([]byte, error) {
+// appendRequest appends the JSON encoding of r to dst.
+func appendRequest(dst []byte, r *Request) ([]byte, error) {
 	e := enc{jsonw.Enc{B: dst}}
 	e.request(r)
 	return e.B, e.Err
@@ -232,7 +233,7 @@ func (e *enc) responseFormat(f *ResponseFormat) {
 }
 
 // writeTo runs f on this package's encoder for MarshalJSONTo, so
-// json.Marshal on the wire types gives the same bytes as Encode.
+// json.Marshal on the wire types gives the same bytes as encode.
 func writeTo(je *jsontext.Encoder, f func(*enc)) error {
 	var e enc
 	f(&e)

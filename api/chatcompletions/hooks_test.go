@@ -140,9 +140,9 @@ func TestHooksShapeRequest(t *testing.T) {
 		}
 		(*extra)[k] = v
 	}
-	prepare := func(_ context.Context, src *fantasy.Request, w *Request, _ http.Header) (string, error) {
-		set(&w.Extra, "model_seen", jsontext.Value(`"`+src.Model+`"`))
-		return "", nil
+	prepare := func(_ context.Context, c *Call) error {
+		set(&c.Request.Extra, "model_seen", jsontext.Value(`"`+c.Src.Model+`"`))
+		return nil
 	}
 	hooks := func(req *fantasy.Request) Hooks {
 		return Hooks{
@@ -165,8 +165,8 @@ func TestHooksShapeRequest(t *testing.T) {
 	rt := &fixedRT{status: 200, body: sseBody(`{"id":"r","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)}
 	var sent []byte
 	c := &Client{
-		Client:  transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: spyRT{rt, &sent}}},
-		Adapter: Adapter{Prepare: prepare, Hooks: hooks},
+		Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: spyRT{rt, &sent}}},
+		Adapter:   Adapter{Prepare: prepare, Hooks: hooks},
 	}
 	withCache := func(p fantasy.Part) fantasy.Part { p.Cache = cache; return p }
 	req := &fantasy.Request{

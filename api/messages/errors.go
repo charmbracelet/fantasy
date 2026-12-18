@@ -51,7 +51,7 @@ func statusError(err error) error {
 		return transport.NetError(API, err)
 	}
 	body := parseError(se.Body)
-	fe := se.Classify(API, body.Error.Type, body.Error.Message, nil)
+	fe := se.Classify(API, body.Error.Type, body.Error.Message)
 	fe.Kind = errorKind(fe.Kind, body.Error.Type, body.Error.Message)
 	if fe.RequestID == "" {
 		fe.RequestID = body.RequestID

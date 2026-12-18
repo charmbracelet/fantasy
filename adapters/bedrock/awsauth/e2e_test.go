@@ -87,7 +87,7 @@ func TestChatSigV4(t *testing.T) {
 	a.now = func() time.Time { return now }
 	c := bedrock.NewChat(a.Region, a)
 	replay := cassette.NewReplayer(is)
-	c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	c.Transport.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		wire, _ := io.ReadAll(r.Body)
 		if r.URL.Path != "/openai/v1/chat/completions" {
 			t.Errorf("path %s", r.URL.Path)

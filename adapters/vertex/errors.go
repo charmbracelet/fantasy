@@ -18,7 +18,7 @@ func anthropicError(se *transport.StatusError) *fantasy.Error {
 	if status == "" {
 		return nil
 	}
-	fe := se.Classify(messages.API, status, msg, nil)
+	fe := se.Classify(messages.API, status, msg)
 	switch status {
 	case "UNAUTHENTICATED", "PERMISSION_DENIED":
 		fe.Kind = fantasy.ErrAuth

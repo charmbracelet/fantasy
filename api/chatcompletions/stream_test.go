@@ -31,7 +31,7 @@ type item struct {
 
 func collect(body string) (*fantasy.Response, []item, error) {
 	var items []item
-	stream := Events(sse.NewReader(strings.NewReader(body)), "m", nil)
+	stream := events(sse.NewReader(strings.NewReader(body)), "m", nil)
 	resp, err := fantasy.Collect(func(yield func(fantasy.Event, error) bool) {
 		for ev, err := range stream {
 			items = append(items, item{ev, err})
@@ -328,7 +328,7 @@ func TestStreamErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var first error
 			n := 0
-			for ev, err := range Events(sse.NewReader(strings.NewReader(tt.body)), "m", nil) {
+			for ev, err := range events(sse.NewReader(strings.NewReader(tt.body)), "m", nil) {
 				if err != nil {
 					first = err
 					if tt.first && (n != 0 || ev != (fantasy.Event{})) {
@@ -408,7 +408,7 @@ func TestClientHTTPErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		rt := &fixedRT{status: tt.status, body: tt.body, header: http.Header{"X-Request-Id": {"req_9"}}}
-		c := &Client{Client: transport.Client{BaseURL: "http://x/v1", HTTP: &http.Client{Transport: rt}}}
+		c := &Client{Transport: transport.Client{BaseURL: "http://x/v1", HTTP: &http.Client{Transport: rt}}}
 		_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}})
 		fe, ok := errors.AsType[*fantasy.Error](err)
 		if !ok {
@@ -433,10 +433,11 @@ func TestClientRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := &Client{
-		Client: transport.Client{BaseURL: srv.URL + "/v1", HTTP: srv.Client(), Auth: transport.Bearer("k")},
-		Adapter: Adapter{Prepare: func(_ context.Context, _ *fantasy.Request, r *Request, _ http.Header) (string, error) {
-			r.User = "u1"
-			return "/v1/custom/chat", nil
+		Transport: transport.Client{BaseURL: srv.URL + "/v1", HTTP: srv.Client(), Auth: transport.Bearer("k")},
+		Adapter: Adapter{Prepare: func(_ context.Context, c *Call) error {
+			c.Request.User = "u1"
+			c.Path = "/v1/custom/chat"
+			return nil
 		}},
 	}
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi <b>&</b>")}, Header: http.Header{"X-Custom": {"1"}},
@@ -462,7 +463,7 @@ func TestClientRequest(t *testing.T) {
 
 func TestClientBreakClosesBody(t *testing.T) {
 	rt := &fixedRT{status: 200, body: sseBody(`{"choices":[{"delta":{"content":"a"}}]}`, `{"choices":[{"delta":{"content":"b"}}]}`)}
-	c := &Client{Client: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rt}}}
+	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: rt}}}
 	for ev := range c.Stream(t.Context(), &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}) {
 		if ev.Kind == fantasy.EventTextDelta {
 			break

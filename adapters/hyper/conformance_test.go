@@ -20,7 +20,7 @@ import (
 
 func client(key string, rt http.RoundTripper) fantasy.Model {
 	c := hyper.New(key)
-	c.HTTP = &http.Client{Transport: rt}
+	c.Transport.HTTP = &http.Client{Transport: rt}
 	return c
 }
 
@@ -96,7 +96,7 @@ func TestPrismCassette(t *testing.T) {
 		t.Skip(err)
 	}
 	c := hyper.New("k")
-	c.HTTP = &http.Client{Transport: cassette.NewReplayer(is)}
+	c.Transport.HTTP = &http.Client{Transport: cassette.NewReplayer(is)}
 	r, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "prism-flash", Messages: []fantasy.Message{fantasy.User("hi")}})
 	if err != nil {
 		t.Fatal(err)

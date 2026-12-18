@@ -136,7 +136,11 @@ func hasGoMod(dir string) bool {
 }
 
 // budgets are loaded section bytes allowed above the bare net/http
-// baseline: measured size plus a few percent of headroom.
+// baseline: measured size plus a few percent of headroom. Phase B's
+// Call.Header, Adapter.Error, stream-error request ids, timeout
+// classification, keepalives and usage.cost objects added ~2.6 KiB of
+// chatcompletions/transport text plus its pclntab, which pushed the
+// gateway adapters past 344 KiB.
 var budgets = map[string]int64{
 	"core":             32 << 10,  // measured 27 KiB
 	"chatcompletions":  320 << 10, // measured 308 KiB with adapter hooks
@@ -149,9 +153,9 @@ var budgets = map[string]int64{
 	"vertex-gemini":    344 << 10, // generatecontent + adapter; measured 330 KiB
 	"vertex-anthropic": 312 << 10, // messages + adapter; measured 294 KiB
 	"azure":            320 << 10, // chatcompletions + URL parsing; measured 311 KiB
-	"openrouter":       344 << 10, // chatcompletions + gateway codec + options; measured 341 KiB
-	"vercel":           344 << 10, // as openrouter; measured 340 KiB
-	"hyper":            320 << 10, // chatcompletions + adapter + Prism; measured 312 KiB
+	"openrouter":       352 << 10, // chatcompletions + gateway codec + options; measured 348 KiB (Phase B: +4.6 KiB, see above)
+	"vercel":           352 << 10, // as openrouter; measured 347 KiB
+	"hyper":            320 << 10, // chatcompletions + adapter + Prism; measured 319 KiB
 }
 
 func TestBinarySize(t *testing.T) {

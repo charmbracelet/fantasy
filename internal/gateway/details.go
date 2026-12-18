@@ -86,7 +86,7 @@ func (d *Decoder) Member(in any, name, value []byte) error {
 		return nil
 	}
 	var err error
-	if d.details, err = d.parse(value, d.details[:0], dl.Thinking()); err != nil {
+	if d.details, err = d.parse(value, d.details[:0], thinking(dl)); err != nil {
 		return err
 	}
 	for i := range d.details {
@@ -95,6 +95,18 @@ func (d *Decoder) Member(in any, name, value []byte) error {
 		}
 	}
 	return nil
+}
+
+// thinking returns a delta's plain reasoning text, whichever field
+// carried it.
+func thinking(dl *chatcompletions.Delta) string {
+	switch {
+	case dl.ReasoningContent != "":
+		return dl.ReasoningContent
+	case dl.Reasoning != "":
+		return dl.Reasoning
+	}
+	return dl.ReasoningText
 }
 
 // piece maps one element; see the package doc.

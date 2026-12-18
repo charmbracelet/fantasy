@@ -132,7 +132,7 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 		pending = nil
 		resp, err = hc.Do(req)
 		if err != nil {
-			return nil, NetError(api, err)
+			return nil, doError(ctx, api, err)
 		}
 		retry := false
 		if obs != nil {
@@ -230,22 +230,20 @@ type StatusError struct {
 func (e *StatusError) Error() string { return "http status " + strconv.Itoa(e.Status) }
 
 // Classify turns a StatusError into a fantasy.Error. The api package passes
-// the provider's error code, type and message from the body; Classify maps
-// the status, then lets a recognized code refine the kind.
-func (e *StatusError) Classify(api, code, message string, kinds map[string]fantasy.ErrorKind) *fantasy.Error {
+// the provider's error code and message from the body; Classify maps the
+// status and reads the request id and retry delay from the headers, and the
+// api package refines Kind from the code afterwards.
+func (e *StatusError) Classify(api, code, message string) *fantasy.Error {
 	fe := &fantasy.Error{
 		Kind:       statusKind(e.Status),
 		API:        api,
 		Status:     e.Status,
 		Code:       code,
 		Message:    message,
-		RequestID:  requestID(e.Header),
-		RetryAfter: RetryAfter(e.Header, time.Now()),
+		RequestID:  RequestID(e.Header),
+		RetryAfter: retryAfter(e.Header, time.Now()),
 		Header:     e.Header,
 		Body:       e.Body,
-	}
-	if k, ok := kinds[code]; ok {
-		fe.Kind = k
 	}
 	if fe.Message == "" {
 		fe.Message = http.StatusText(e.Status)
@@ -275,21 +273,49 @@ func statusKind(status int) fantasy.ErrorKind {
 	return fantasy.ErrUnknown
 }
 
-// NetError classifies an error from sending a request or reading a stream.
+// NetError classifies an error from sending a request or reading a
+// stream: ErrCanceled when the caller's context ended, ErrTransient for
+// anything else, including an http.Client.Timeout. Without the context it
+// tells the two apart by the error: a caller's deadline wraps
+// context.DeadlineExceeded itself, while net/http's own timeouts only
+// claim to match it through an Is method. A *fantasy.Error passes through.
 func NetError(api string, err error) *fantasy.Error {
 	if fe, ok := errors.AsType[*fantasy.Error](err); ok {
 		return fe
 	}
 	kind := fantasy.ErrTransient
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || wrapsDeadline(err) {
 		kind = fantasy.ErrCanceled
 	}
 	return &fantasy.Error{Kind: kind, API: api, Cause: err}
 }
 
-// RetryAfter reads retry-after-ms, then Retry-After (seconds or an HTTP
+// doError classifies a failed request knowing its context, which also
+// catches a caller's deadline that net/http reports as its own timeout
+// (a dial cut short).
+func doError(ctx context.Context, api string, err error) *fantasy.Error {
+	fe := NetError(api, err)
+	if ctx.Err() != nil && fe.Cause == err {
+		fe.Kind = fantasy.ErrCanceled
+	}
+	return fe
+}
+
+// wrapsDeadline reports whether context.DeadlineExceeded itself is in
+// err's chain of single wrappers, not just an error whose Is method
+// matches it.
+func wrapsDeadline(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if err == context.DeadlineExceeded {
+			return true
+		}
+	}
+	return false
+}
+
+// retryAfter reads retry-after-ms, then Retry-After (seconds or an HTTP
 // date), relative to now. It returns 0 when neither is usable.
-func RetryAfter(h http.Header, now time.Time) time.Duration {
+func retryAfter(h http.Header, now time.Time) time.Duration {
 	if ms, err := strconv.ParseFloat(h.Get("Retry-After-Ms"), 64); err == nil && ms > 0 {
 		return time.Duration(ms * float64(time.Millisecond))
 	}
@@ -306,8 +332,16 @@ func RetryAfter(h http.Header, now time.Time) time.Duration {
 	return 0
 }
 
-func requestID(h http.Header) string {
-	for _, k := range [...]string{"X-Request-Id", "Request-Id", "X-Amzn-Requestid", "Cf-Ray"} {
+// requestIDHeaders are where the APIs put the request id, most specific
+// first: OpenAI and most servers, Anthropic, OpenAI's alternate, AWS,
+// Azure API Management, then Cloudflare's ray id as a last resort.
+var requestIDHeaders = [...]string{"X-Request-Id", "Request-Id", "X-Oai-Request-Id", "X-Amzn-Requestid", "Apim-Request-Id", "Cf-Ray"}
+
+// RequestID returns the request id of a response from its headers, for
+// fantasy.Error.RequestID; Classify sets it on status errors, and api
+// packages call it for errors sent inside a stream.
+func RequestID(h http.Header) string {
+	for _, k := range requestIDHeaders {
 		if v := h.Get(k); v != "" {
 			return v
 		}

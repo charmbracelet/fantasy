@@ -43,7 +43,7 @@ func (c *capture) RoundTrip(r *http.Request) (*http.Response, error) {
 func generate(t *testing.T, c *capture, req *fantasy.Request) (*fantasy.Response, error) {
 	t.Helper()
 	m := New("tok")
-	m.HTTP = &http.Client{Transport: c}
+	m.Transport.HTTP = &http.Client{Transport: c}
 	if req.Model == "" {
 		req.Model = "prism-flash"
 	}

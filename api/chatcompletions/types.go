@@ -46,7 +46,9 @@ type Request struct {
 	ResponseFormat      *ResponseFormat `json:"response_format,omitzero"`
 	User                string          `json:"user,omitzero"`
 	// Extra holds members this struct does not model; on encode a key here
-	// replaces the modeled field of the same name.
+	// replaces the modeled field of the same name, and a nil or empty
+	// value deletes it, model and messages included. Every Extra in this
+	// package encodes the same way.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
@@ -247,8 +249,8 @@ type Delta struct {
 	ReasoningParts []fantasy.Reasoning `json:"-"`
 }
 
-// Thinking returns the reasoning text, whichever field carried it.
-func (d *Delta) Thinking() string {
+// thinking returns the reasoning text, whichever field carried it.
+func (d *Delta) thinking() string {
 	switch {
 	case d.ReasoningContent != "":
 		return d.ReasoningContent
@@ -286,7 +288,9 @@ type Usage struct {
 	TotalTokens             int64                   `json:"total_tokens"`
 	PromptTokensDetails     PromptTokensDetails     `json:"prompt_tokens_details,omitzero"`
 	CompletionTokensDetails CompletionTokensDetails `json:"completion_tokens_details,omitzero"`
-	// Cost is the charge in USD, reported by OpenRouter and Vercel.
+	// Cost is the charge in USD, reported by OpenRouter and Vercel as a
+	// number and by Hyper as an object {"usd": ..., "hypercredits": ...},
+	// whose usd member the decoder reads. It encodes as a number.
 	Cost  float64                   `json:"cost,omitzero"`
 	Extra map[string]jsontext.Value `json:",embed"`
 }

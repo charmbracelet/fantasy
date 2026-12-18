@@ -53,7 +53,7 @@ func drain(b *testing.B, s func(func(fantasy.Event, error) bool)) {
 // tiny reply.
 func BenchmarkEncode(b *testing.B) {
 	var n int64
-	c := &Client{Client: transport.Client{BaseURL: "http://fake/v1", HTTP: &http.Client{Transport: discard{benchTiny(), &n}}}}
+	c := &Client{Transport: transport.Client{BaseURL: "http://fake/v1", HTTP: &http.Client{Transport: discard{benchTiny(), &n}}}}
 	req := benchRequest()
 	b.ReportAllocs()
 	for b.Loop() {
@@ -71,7 +71,7 @@ func BenchmarkEncodeOnly(b *testing.B) {
 	var size int
 	b.ReportAllocs()
 	for b.Loop() {
-		body, err := Encode(w)
+		body, err := encode(w)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func BenchmarkEncodeOnly(b *testing.B) {
 // BenchmarkParse is a full Stream call over the long reply.
 func BenchmarkParse(b *testing.B) {
 	spec := benchLong()
-	c := &Client{Client: transport.Client{BaseURL: "http://fake/v1", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
+	c := &Client{Transport: transport.Client{BaseURL: "http://fake/v1", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}
 	b.ReportAllocs()
 	for b.Loop() {
@@ -96,7 +96,7 @@ func BenchmarkParse(b *testing.B) {
 // BenchmarkParseCollect adds Collect, i.e. what fantasy.Generate costs.
 func BenchmarkParseCollect(b *testing.B) {
 	spec := benchLong()
-	c := &Client{Client: transport.Client{BaseURL: "http://fake/v1", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
+	c := &Client{Transport: transport.Client{BaseURL: "http://fake/v1", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}
 	b.ReportAllocs()
 	for b.Loop() {
@@ -127,7 +127,7 @@ func BenchmarkEvents(b *testing.B) {
 	body := spec.Body()
 	b.ReportAllocs()
 	for b.Loop() {
-		for _, err := range Events(sse.NewReader(bytes.NewReader(body)), "m", nil) {
+		for _, err := range events(sse.NewReader(bytes.NewReader(body)), "m", nil) {
 			if err != nil {
 				b.Fatal(err)
 			}

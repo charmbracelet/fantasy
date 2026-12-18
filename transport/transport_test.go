@@ -3,8 +3,11 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -39,13 +42,92 @@ func TestPost(t *testing.T) {
 	if !ok {
 		t.Fatalf("got %T %v", err, err)
 	}
-	fe := se.Classify("test", "rate_limit_exceeded", "", nil)
-	if fe.Kind != fantasy.ErrRateLimit || fe.RetryAfter != 2*time.Second || fe.RequestID != "req_1" || !fe.Retryable() {
+	fe := se.Classify("test", "rate_limit_exceeded", "")
+	if fe.Kind != fantasy.ErrRateLimit || fe.Code != "rate_limit_exceeded" || fe.RetryAfter != 2*time.Second || fe.RequestID != "req_1" || !fe.Retryable() || fe.Message != "Too Many Requests" {
 		t.Fatalf("%+v", fe)
 	}
-	fe = se.Classify("test", "insufficient_quota", "", map[string]fantasy.ErrorKind{"insufficient_quota": fantasy.ErrQuota})
-	if fe.Kind != fantasy.ErrQuota || fe.Retryable() {
-		t.Fatalf("code should refine kind: %+v", fe)
+}
+
+// TestTimeouts: an http.Client timeout is transient (worth retrying), a
+// caller's deadline or cancellation is ErrCanceled, while connecting or
+// while reading the body.
+func TestTimeouts(t *testing.T) {
+	stall := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/body" {
+			w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-stall:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(stall) // before Close, which waits for the handlers
+	read := func(t *testing.T, c *Client, ctx context.Context, path string) error {
+		resp, err := c.Post(ctx, "test", path, []byte(`{}`), nil, nil)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, err = io.ReadAll(resp.Body)
+		return NetError("test", err)
+	}
+	for _, path := range []string{"/headers", "/body"} {
+		t.Run(path, func(t *testing.T) {
+			hc := *srv.Client()
+			hc.Timeout = 50 * time.Millisecond
+			err := read(t, &Client{BaseURL: srv.URL, HTTP: &hc}, t.Context(), path)
+			if fe, ok := errors.AsType[*fantasy.Error](err); !ok || fe.Kind != fantasy.ErrTransient || fe.API != "test" {
+				t.Errorf("client timeout: got %v, want transient", err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			if err := read(t, &Client{BaseURL: srv.URL, HTTP: srv.Client()}, ctx, path); fantasy.KindOf(err) != fantasy.ErrCanceled {
+				t.Errorf("caller deadline: got %v, want canceled", err)
+			}
+			ctx, cancel = context.WithCancel(t.Context())
+			time.AfterFunc(50*time.Millisecond, cancel)
+			if err := read(t, &Client{BaseURL: srv.URL, HTTP: srv.Client()}, ctx, path); fantasy.KindOf(err) != fantasy.ErrCanceled {
+				t.Errorf("caller cancel: got %v, want canceled", err)
+			}
+		})
+	}
+}
+
+func TestNetError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want fantasy.ErrorKind
+	}{
+		{context.Canceled, fantasy.ErrCanceled},
+		{&url.Error{Op: "Post", Err: context.DeadlineExceeded}, fantasy.ErrCanceled},
+		{fmt.Errorf("read: %w", context.DeadlineExceeded), fantasy.ErrCanceled},
+		{&url.Error{Op: "Post", Err: timeoutErr{}}, fantasy.ErrTransient},
+		{io.ErrUnexpectedEOF, fantasy.ErrTransient},
+	} {
+		if got := NetError("test", tc.err).Kind; got != tc.want {
+			t.Errorf("%v: got %v want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+// timeoutErr is shaped like net/http's client timeout error.
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string        { return "Client.Timeout exceeded" }
+func (timeoutErr) Timeout() bool        { return true }
+func (timeoutErr) Is(target error) bool { return target == context.DeadlineExceeded }
+
+func TestRequestID(t *testing.T) {
+	for h, want := range map[string]string{"X-Request-Id": "a", "Request-Id": "b", "X-Amzn-Requestid": "c", "Apim-Request-Id": "d", "Cf-Ray": "e", "X-Other": ""} {
+		if got := RequestID(http.Header{h: {want}}); got != want {
+			t.Errorf("%s: got %q", h, got)
+		}
+	}
+	if got := RequestID(http.Header{"Cf-Ray": {"ray"}, "X-Request-Id": {"req"}}); got != "req" {
+		t.Errorf("the request id should win over the ray id, got %q", got)
 	}
 }
 
@@ -70,7 +152,7 @@ func TestRetryAfter(t *testing.T) {
 		{http.Header{"Retry-After": {"soon"}}, 0},
 		{http.Header{}, 0},
 	} {
-		if got := RetryAfter(tc.h, now); got != tc.want {
+		if got := retryAfter(tc.h, now); got != tc.want {
 			t.Errorf("%v: got %v want %v", tc.h, got, tc.want)
 		}
 	}

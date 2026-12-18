@@ -36,10 +36,10 @@ func TestCassettes(t *testing.T) {
 		Dirs: []string{"TestAzureCommon", "TestAzureThinking"},
 		New: func(baseURL string, rt http.RoundTripper) fantasy.Model {
 			c := azure.New("fantasy-playground-resource", "key")
-			if c.BaseURL != baseURL {
-				t.Fatalf("BaseURL %q, recorded %q", c.BaseURL, baseURL)
+			if c.Transport.BaseURL != baseURL {
+				t.Fatalf("BaseURL %q, recorded %q", c.Transport.BaseURL, baseURL)
 			}
-			c.HTTP = &http.Client{Transport: rt}
+			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
 		Header: func(t testing.TB, h http.Header) {

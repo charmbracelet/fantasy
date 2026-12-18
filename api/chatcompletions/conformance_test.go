@@ -20,9 +20,9 @@ const (
 
 func local(baseURL string) func(key string, rt http.RoundTripper) fantasy.Model {
 	return func(key string, rt http.RoundTripper) fantasy.Model {
-		c := &chatcompletions.Client{Client: transport.Client{BaseURL: baseURL, HTTP: &http.Client{Transport: rt}}}
+		c := &chatcompletions.Client{Transport: transport.Client{BaseURL: baseURL, HTTP: &http.Client{Transport: rt}}}
 		if key != "" {
-			c.Auth = transport.Bearer(key)
+			c.Transport.Auth = transport.Bearer(key)
 		}
 		return c
 	}

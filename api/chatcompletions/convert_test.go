@@ -16,7 +16,7 @@ import (
 
 func encodeString(t *testing.T, r *Request) string {
 	t.Helper()
-	b, err := AppendRequest(nil, r)
+	b, err := appendRequest(nil, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func FuzzChunkDecoder(f *testing.F) {
 		}
 		for i := range c.Choices {
 			a, b := c.Choices[i], r.Choices[i]
-			if a.Index != b.Index || a.FinishReason != b.FinishReason || a.Delta.Content != b.Delta.Content || a.Delta.Thinking() != b.Delta.Thinking() || len(a.Delta.ToolCalls) != len(b.Delta.ToolCalls) {
+			if a.Index != b.Index || a.FinishReason != b.FinishReason || a.Delta.Content != b.Delta.Content || a.Delta.thinking() != b.Delta.thinking() || len(a.Delta.ToolCalls) != len(b.Delta.ToolCalls) {
 				t.Fatalf("choice %d: hand %+v\nref %+v", i, a, b)
 			}
 			for j := range a.Delta.ToolCalls {
@@ -273,7 +273,7 @@ func FuzzStream(f *testing.F) {
 			body.WriteString("data: " + line + "\n\n")
 		}
 		var items []item
-		for ev, err := range Events(sse.NewReader(strings.NewReader(body.String())), "m", nil) {
+		for ev, err := range events(sse.NewReader(strings.NewReader(body.String())), "m", nil) {
 			items = append(items, item{ev, err})
 			if err != nil {
 				if fantasy.KindOf(err) == fantasy.ErrUnknown && !strings.Contains(err.Error(), "malformed") && !strings.Contains(err.Error(), "chatcompletions") {

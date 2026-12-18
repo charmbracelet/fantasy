@@ -51,9 +51,9 @@ func TestChatText(t *testing.T) {
 				sp := &spy{next: cassette.NewReplayer(is)}
 				c := NewChat("us-east-1", APIKey("k"))
 				if auth == "sigv4" {
-					c.Auth = fakeSigV4()
+					c.Transport.Auth = fakeSigV4()
 				}
-				c.HTTP = &http.Client{Transport: sp}
+				c.Transport.HTTP = &http.Client{Transport: sp}
 				r, err := fantasy.Generate(t.Context(), c, &fantasy.Request{
 					Model:     model,
 					MaxTokens: 512,
@@ -99,7 +99,7 @@ func TestChatTools(t *testing.T) {
 			is := loadChat(t, "TestLiveChatTools/"+model)
 			sp := &spy{next: cassette.NewReplayer(is)}
 			c := NewChat("us-east-1", APIKey("k"))
-			c.HTTP = &http.Client{Transport: sp}
+			c.Transport.HTTP = &http.Client{Transport: sp}
 			var got []addIn
 			add := agent.NewTool("add", "Add two integers.", func(_ context.Context, in addIn) (string, error) {
 				got = append(got, in)
@@ -149,7 +149,7 @@ func TestChatErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			is := loadChat(t, "TestLiveChatErrors/"+tc.name)
 			c := NewChat("us-east-1", APIKey("k"))
-			c.HTTP = &http.Client{Transport: cassette.NewReplayer(is)}
+			c.Transport.HTTP = &http.Client{Transport: cassette.NewReplayer(is)}
 			var model struct {
 				Model string `json:"model"`
 			}
@@ -165,10 +165,10 @@ func TestChatErrors(t *testing.T) {
 
 func TestNewChatRegion(t *testing.T) {
 	t.Setenv("AWS_REGION", "eu-central-1")
-	if got := NewChat("", nil).BaseURL; got != "https://bedrock-runtime.eu-central-1.amazonaws.com/openai/v1" {
+	if got := NewChat("", nil).Transport.BaseURL; got != "https://bedrock-runtime.eu-central-1.amazonaws.com/openai/v1" {
 		t.Fatal(got)
 	}
-	if got := NewChat("us-west-2", nil).BaseURL; got != "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1" {
+	if got := NewChat("us-west-2", nil).Transport.BaseURL; got != "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1" {
 		t.Fatal(got)
 	}
 }

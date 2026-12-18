@@ -336,7 +336,7 @@ func TestCassettes(t *testing.T) {
 				return
 			}
 			rp := cassette.NewReplayer(is)
-			c := &Client{Client: transport.Client{BaseURL: strings.TrimSuffix(is[0].Request.URL, DefaultPath), HTTP: &http.Client{Transport: rp}}}
+			c := &Client{Transport: transport.Client{BaseURL: strings.TrimSuffix(is[0].Request.URL, DefaultPath), HTTP: &http.Client{Transport: rp}}}
 			req, _ := firstTurn(t, is[0].Request.Body)
 			for n := range is {
 				streams++
@@ -388,7 +388,7 @@ func TestRequestRoundTrip(t *testing.T) {
 			if err := json.Unmarshal([]byte(in.Request.Body), &r); err != nil {
 				t.Fatalf("%s: %v", f, err)
 			}
-			out, err := AppendRequest(nil, &r)
+			out, err := appendRequest(nil, &r)
 			if err != nil {
 				t.Fatalf("%s: %v", f, err)
 			}

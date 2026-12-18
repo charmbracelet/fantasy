@@ -23,7 +23,7 @@ func liveChat(t *testing.T, key string) *chatcompletions.Client {
 	t.Helper()
 	c := bedrock.NewChat("us-east-1", bedrock.APIKey(key))
 	rec := &cassette.Recorder{}
-	c.HTTP = &http.Client{Transport: rec}
+	c.Transport.HTTP = &http.Client{Transport: rec}
 	t.Cleanup(func() {
 		if err := rec.Save("../../testdata/cassettes/v2/bedrock-chat/" + strings.ReplaceAll(t.Name(), ":", "_") + ".json"); err != nil {
 			t.Error(err)

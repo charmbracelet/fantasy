@@ -25,7 +25,7 @@ func TestOptions(t *testing.T) {
 	yes := true
 	rt := &capture{}
 	c := vercel.New("k")
-	c.HTTP = &http.Client{Transport: rt}
+	c.Transport.HTTP = &http.Client{Transport: rt}
 	req := &fantasy.Request{Model: "openai/gpt-5", Messages: []fantasy.Message{fantasy.User("hi")},
 		Reasoning: &fantasy.ReasoningConfig{},
 		Options: []fantasy.Option{&vercel.Options{Gateway: &vercel.Gateway{
@@ -56,7 +56,7 @@ func TestToolCache(t *testing.T) {
 	} {
 		rt := &capture{}
 		c := vercel.New("k")
-		c.HTTP = &http.Client{Transport: rt}
+		c.Transport.HTTP = &http.Client{Transport: rt}
 		req := &fantasy.Request{Model: model, Messages: []fantasy.Message{fantasy.User("hi")}, Tools: []fantasy.ToolSpec{
 			{Name: "a", Schema: jsontext.Value(`{"type":"object"}`)},
 			{Name: "b", Schema: jsontext.Value(`{"type":"object"}`), Cache: &fantasy.CacheHint{TTL: time.Hour}},

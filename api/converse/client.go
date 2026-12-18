@@ -149,7 +149,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 // statusError reads Bedrock's error shape without the bedrock adapter.
 func statusError(se *transport.StatusError) *fantasy.Error {
 	code, _, _ := strings.Cut(se.Header.Get("X-Amzn-Errortype"), ":")
-	return se.Classify(API, code, parseMessage(se.Body), nil)
+	return se.Classify(API, code, parseMessage(se.Body))
 }
 
 func decodeReply(body io.Reader) (*Response, error) {

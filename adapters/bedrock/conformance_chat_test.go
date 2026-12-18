@@ -19,7 +19,7 @@ func TestConformanceChat(t *testing.T) {
 	testenv.Live(t)
 	newChat := func(key string, rt http.RoundTripper) fantasy.Model {
 		c := bedrock.NewChat("us-east-1", bedrock.APIKey(key))
-		c.HTTP = &http.Client{Transport: rt}
+		c.Transport.HTTP = &http.Client{Transport: rt}
 		return c
 	}
 	targets := []fantasytest.Target{

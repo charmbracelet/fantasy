@@ -58,14 +58,34 @@ func TestRaw(t *testing.T) {
 	}
 }
 
-func TestObjEmptyExtraIsNull(t *testing.T) {
-	var e Enc
-	o := e.Object(map[string]jsontext.Value{"b": nil, "a": jsontext.Value(" 1 ")})
-	o.Int("a", 2)
-	o.StrAlways("c", "x")
-	o.End()
-	if string(e.B) != `{"c":"x","a":1,"b":null}` || e.Err != nil {
-		t.Fatalf("%s %v", e.B, e.Err)
+// TestObjExtra: a key in extra replaces the member of that name; a nil or
+// empty value deletes it, even one the encoder always writes; an explicit
+// null is sent. Every api package's encoder builds objects this way.
+func TestObjExtra(t *testing.T) {
+	for _, tc := range []struct {
+		extra map[string]jsontext.Value
+		want  string
+	}{
+		{nil, `{"model":"m","messages":[],"n":2}`},
+		{map[string]jsontext.Value{}, `{"model":"m","messages":[],"n":2}`},
+		{map[string]jsontext.Value{"n": jsontext.Value(" 3 ")}, `{"model":"m","messages":[],"n":3}`},
+		{map[string]jsontext.Value{"model": nil}, `{"messages":[],"n":2}`},
+		{map[string]jsontext.Value{"messages": {}, "n": nil}, `{"model":"m"}`},
+		{map[string]jsontext.Value{"model": nil, "messages": nil, "n": nil}, `{}`},
+		{map[string]jsontext.Value{"absent": nil}, `{"model":"m","messages":[],"n":2}`},
+		{map[string]jsontext.Value{"n": jsontext.Value("null"), "b": nil, "a": jsontext.Value("1")}, `{"model":"m","messages":[],"a":1,"n":null}`},
+	} {
+		var e Enc
+		o := e.Object(tc.extra)
+		o.StrAlways("model", "m")
+		if o.Name("messages") {
+			e.List(0, nil)
+		}
+		o.OptInt("n", 2)
+		o.End()
+		if string(e.B) != tc.want || e.Err != nil || !jsontext.Value(e.B).IsValid() {
+			t.Errorf("%v: got %s %v, want %s", tc.extra, e.B, e.Err, tc.want)
+		}
 	}
 }
 

@@ -36,7 +36,7 @@ func model(api string) string {
 // Chat is api/chatcompletions.
 func Chat() libs.Lib {
 	return lib("chatcompletions", bf.ChatCompletions, func(base string, hc *http.Client) fantasy.Model {
-		return &chatcompletions.Client{Client: transport.Client{BaseURL: base + "/v1", HTTP: hc, Auth: transport.Bearer("x")}}
+		return &chatcompletions.Client{Transport: transport.Client{BaseURL: base + "/v1", HTTP: hc, Auth: transport.Bearer("x")}}
 	})
 }
 
@@ -122,7 +122,7 @@ func result(parts []fantasy.Part) bf.Result {
 func Agent() libs.AgentLib {
 	return libs.AgentLib{Name: "fantasy v2 agent (chatcompletions)", API: bf.ChatCompletions, Role: libs.RoleV2,
 		New: func(base string, hc *http.Client) libs.AgentRunner {
-			return agentRunner{&chatcompletions.Client{Client: transport.Client{BaseURL: base + "/v1", HTTP: hc, Auth: transport.Bearer("x")}}}
+			return agentRunner{&chatcompletions.Client{Transport: transport.Client{BaseURL: base + "/v1", HTTP: hc, Auth: transport.Bearer("x")}}}
 		}}
 }
 

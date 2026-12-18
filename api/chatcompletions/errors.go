@@ -2,7 +2,6 @@ package chatcompletions
 
 import (
 	"bytes"
-	"errors"
 	"strconv"
 	"strings"
 
@@ -157,12 +156,8 @@ func classify(fe *fantasy.Error, e ErrorBody) {
 	}
 }
 
-// httpError turns a non-2xx response into a *fantasy.Error.
-func httpError(err error) error {
-	se, ok := errors.AsType[*transport.StatusError](err)
-	if !ok {
-		return netError(err)
-	}
+// statusError maps a non-2xx response.
+func statusError(se *transport.StatusError) *fantasy.Error {
 	e, ok := parseErrorBody(se.Body)
 	msg := e.Message
 	if !ok || msg == "" {
@@ -171,22 +166,26 @@ func httpError(err error) error {
 			msg = msg[:512]
 		}
 	}
-	fe := se.Classify(API, "", msg, nil)
+	fe := se.Classify(API, "", msg)
 	classify(fe, e)
 	return fe
 }
 
-// chunkError maps an error object sent inside a 200 stream.
+// streamFailed is the Message of an in-stream error that brings none.
+const streamFailed = "error in response stream"
+
+// chunkError maps an error object sent inside a 200 stream. An unknown
+// code leaves Kind ErrUnknown.
 func chunkError(e *ErrorBody, data []byte) error {
 	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: e.Message, Body: bytes.Clone(data)}
 	// OpenRouter reports the upstream HTTP status as a numeric code.
 	if n, err := strconv.Atoi(e.Code); err == nil && n >= 400 && n < 600 {
 		se := &transport.StatusError{Status: n}
-		fe.Kind = se.Classify(API, "", "", nil).Kind
+		fe.Kind = se.Classify(API, "", "").Kind
 	}
 	classify(fe, *e)
 	if fe.Message == "" {
-		fe.Message = "error in response stream"
+		fe.Message = streamFailed
 	}
 	return fe
 }
@@ -196,7 +195,11 @@ func streamError(data []byte) error {
 	if e, ok := parseErrorBody(data); ok {
 		return chunkError(&e, data)
 	}
-	return &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: strings.TrimSpace(string(data)), Body: bytes.Clone(data)}
+	msg := strings.TrimSpace(string(data))
+	if msg == "" {
+		msg = streamFailed
+	}
+	return &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: msg, Body: bytes.Clone(data)}
 }
 
 func netError(err error) error { return transport.NetError(API, err) }

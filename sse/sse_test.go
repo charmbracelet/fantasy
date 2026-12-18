@@ -32,6 +32,34 @@ func TestReader(t *testing.T) {
 	}
 }
 
+// TestReaderComments: with Comments set, comment lines between events
+// come out as events of their own; inside an event they are skipped.
+func TestReaderComments(t *testing.T) {
+	in := ": OPENROUTER PROCESSING\n\n" +
+		"data: {\"a\":1}\n" + ": inside\n\n" +
+		":ping\n" + "event: e\n" + ": named\n" + "data: x\n\n" +
+		":\n"
+	for _, comments := range []bool{false, true} {
+		r := NewReader(strings.NewReader(in))
+		r.Comments = comments
+		var got []string
+		for r.Next() {
+			s := string(r.Event()) + "|" + string(r.Data())
+			if r.Comment() {
+				s = "comment " + s
+			}
+			got = append(got, s)
+		}
+		want := `|{"a":1},e|x`
+		if comments {
+			want = `comment | OPENROUTER PROCESSING,|{"a":1},comment |ping,e|x,comment |`
+		}
+		if r.Err() != nil || strings.Join(got, ",") != want {
+			t.Errorf("Comments=%v: got %q %v", comments, got, r.Err())
+		}
+	}
+}
+
 func TestWriterReaderRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
 	w := NewWriter(&buf)

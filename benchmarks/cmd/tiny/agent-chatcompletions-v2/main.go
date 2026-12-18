@@ -19,7 +19,7 @@ func tool(name, schema string) agent.Tool {
 }
 
 func main() {
-	m := &chatcompletions.Client{Client: transport.Client{BaseURL: os.Args[1] + "/v1", Auth: transport.Bearer("x")}}
+	m := &chatcompletions.Client{Transport: transport.Client{BaseURL: os.Args[1] + "/v1", Auth: transport.Bearer("x")}}
 	a := &agent.Agent{Model: m, Request: fantasy.Request{Model: "m", MaxTokens: 64}, Tools: []agent.Tool{
 		tool("view", `{"type":"object","properties":{"file_path":{"type":"string"}},"required":["file_path"]}`),
 		tool("ls", `{"type":"object","properties":{"path":{"type":"string"}}}`),

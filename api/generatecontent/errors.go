@@ -20,7 +20,7 @@ func statusError(err error) error {
 		return transport.NetError(API, err)
 	}
 	st := parseError(se.Body)
-	fe := se.Classify(API, st.Status, st.Message, nil)
+	fe := se.Classify(API, st.Status, st.Message)
 	refine(fe, &st)
 	return fe
 }

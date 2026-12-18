@@ -11,11 +11,18 @@ import (
 // Reader yields events from an SSE stream without copying. Event and Data
 // are only valid until the next call to Next.
 type Reader struct {
-	r     *bufio.Reader
-	event []byte
-	data  []byte
-	long  []byte
-	err   error
+	// Comments makes Next stop at comment lines between events too, so a
+	// consumer can see keepalives: Comment reports true, Event is empty
+	// and Data holds the line after the colon. Set it before the first
+	// Next. A comment inside an event is still skipped.
+	Comments bool
+
+	comment bool
+	r       *bufio.Reader
+	event   []byte
+	data    []byte
+	long    []byte
+	err     error
 }
 
 // NewReader returns a Reader over r.
@@ -35,10 +42,15 @@ func (s *Reader) Err() error {
 	return s.err
 }
 
-// Next advances to the next event that carries data. Comments, retry and
-// id fields are skipped.
+// Comment reports whether the current event is a comment line, which
+// only happens with Comments set. It implements Commenter.
+func (s *Reader) Comment() bool { return s.comment }
+
+// Next advances to the next event that carries data. Retry and id fields
+// are skipped, and comments unless Comments is set.
 func (s *Reader) Next() bool {
 	s.event, s.data = s.event[:0], s.data[:0]
+	s.comment = false
 	hasData := false
 	for {
 		line, err := s.readLine()
@@ -54,6 +66,11 @@ func (s *Reader) Next() bool {
 			continue
 		}
 		if line[0] == ':' {
+			if s.Comments && !hasData && len(s.event) == 0 {
+				s.data = append(s.data, line[1:]...)
+				s.comment = true
+				return true
+			}
 			continue
 		}
 		field, value, _ := bytes.Cut(line, []byte(":"))
@@ -143,4 +160,15 @@ type Source interface {
 	Err() error
 }
 
-var _ Source = (*Reader)(nil)
+// Commenter is an optional Source extension for sources that can report
+// SSE comment lines, which servers send as keepalives. Comment reports
+// whether the current event is one; consumers emit
+// fantasy.EventKeepalive for it and otherwise ignore it.
+type Commenter interface {
+	Comment() bool
+}
+
+var (
+	_ Source    = (*Reader)(nil)
+	_ Commenter = (*Reader)(nil)
+)

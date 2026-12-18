@@ -1,24 +1,39 @@
-// Package azure runs Azure OpenAI deployments over the v1 Chat Completions
-// endpoint, https://<resource>.openai.azure.com/openai/v1, authorized with
-// an Api-Key header. Request.Model names the deployment.
+// Package azure runs Azure OpenAI deployments over the v1 API,
+// https://<resource>.openai.azure.com/openai/v1, authorized with an
+// Api-Key header: Chat Completions with New, the Responses API with
+// NewResponses. Request.Model names the deployment.
 package azure
 
 import (
 	"strings"
 
 	"charm.land/fantasy/v2/api/chatcompletions"
+	"charm.land/fantasy/v2/api/responses"
 	"charm.land/fantasy/v2/transport"
 )
 
-// EnvAPIKey is the conventional variable for the key.
-const EnvAPIKey = "AZURE_OPENAI_API_KEY"
+const (
+	// EnvAPIKey is the conventional variable for the key.
+	EnvAPIKey = "AZURE_OPENAI_API_KEY"
+	// Name is the provider's name.
+	Name = "azure"
+)
 
-// New returns a client for endpoint, which is a resource name, an Azure
-// resource host or URL in any of its forms, or another base URL used as
-// is (see BaseURL).
+// New returns a Chat Completions client for endpoint, which is a resource
+// name, an Azure resource host or URL in any of its forms, or another base
+// URL used as is (see BaseURL).
 func New(endpoint, apiKey string) *chatcompletions.Client {
-	return &chatcompletions.Client{Client: transport.Client{BaseURL: BaseURL(endpoint), Auth: transport.Header("Api-Key", apiKey)}}
+	return &chatcompletions.Client{Transport: transport.Client{BaseURL: BaseURL(endpoint), Auth: auth(apiKey)}}
 }
+
+// NewResponses returns a Responses API client for endpoint, as New does
+// for Chat Completions: Azure serves that API under the same base URL, as
+// OpenAI does, so the client needs no adapter.
+func NewResponses(endpoint, apiKey string) *responses.Client {
+	return &responses.Client{Client: transport.Client{BaseURL: BaseURL(endpoint), Auth: auth(apiKey)}}
+}
+
+func auth(apiKey string) transport.Authorizer { return transport.Header("Api-Key", apiKey) }
 
 // hosts are the Azure domains whose resources serve the OpenAI v1 API.
 var hosts = [...]string{".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"}

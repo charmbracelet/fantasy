@@ -1,6 +1,17 @@
-// Package bedrock runs the Anthropic Messages API on Amazon Bedrock
-// (InvokeModel). Use APIKey for Bedrock API keys; SigV4 with the AWS
-// credential chain lives in the separate awsauth module.
+// Package bedrock runs models on Amazon Bedrock over two wire APIs:
+//
+//   - New: Anthropic Messages over InvokeModel, for Claude models
+//     ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", inference profile
+//     ARNs).
+//   - NewChat: Chat Completions on the OpenAI-compatible endpoint, for
+//     openai.gpt-oss-20b-1:0, openai.gpt-oss-120b-1:0 and qwen.qwen3-32b-v1:0.
+//
+// Other Bedrock models (Llama, Nova, DeepSeek, Mistral) answer only the
+// Converse API, which this package does not speak: the chat endpoint
+// rejects them with ErrNotFound or ErrInvalidRequest.
+//
+// Use APIKey for Bedrock API keys; SigV4 with the AWS credential chain
+// lives in the separate awsauth module and works with both clients.
 package bedrock
 
 import (

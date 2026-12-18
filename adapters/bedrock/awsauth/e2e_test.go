@@ -17,6 +17,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/bedrock"
+	"charm.land/fantasy/v2/internal/cassette"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -70,5 +71,51 @@ func TestEndToEndGzip(t *testing.T) {
 	}
 	if resp.Text() == "" {
 		t.Fatal("no text")
+	}
+}
+
+// TestChatSigV4 checks the OpenAI-compatible endpoint signs with service
+// "bedrock" over its own path, with no change to Auth.
+func TestChatSigV4(t *testing.T) {
+	is, err := cassette.Load("../../../testdata/cassettes/v2/bedrock-chat/TestLiveChatText/qwen.qwen3-32b-v1_0.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	creds := aws.Credentials{AccessKeyID: "AKID", SecretAccessKey: "SECRET"}
+	a := NewSigV4(credentials.StaticCredentialsProvider{Value: creds}, "us-east-1")
+	a.now = func() time.Time { return now }
+	c := bedrock.NewChat(a.Region, a)
+	replay := cassette.NewReplayer(is)
+	c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		wire, _ := io.ReadAll(r.Body)
+		if r.URL.Path != "/openai/v1/chat/completions" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		check, _ := http.NewRequest(r.Method, r.URL.String(), bytes.NewReader(wire))
+		for k, v := range r.Header {
+			if k != "Authorization" {
+				check.Header[k] = v
+			}
+		}
+		check.ContentLength = int64(len(wire))
+		sum := sha256.Sum256(wire)
+		if err := v4.NewSigner().SignHTTP(t.Context(), creds, check, hex.EncodeToString(sum[:]), "bedrock", "us-east-1", now); err != nil {
+			t.Fatal(err)
+		}
+		got := r.Header.Get("Authorization")
+		if got != check.Header.Get("Authorization") || !strings.Contains(got, "/us-east-1/bedrock/aws4_request") {
+			t.Errorf("signature mismatch:\n got %s\nwant %s", got, check.Header.Get("Authorization"))
+		}
+		r.Body = io.NopCloser(bytes.NewReader(wire))
+		return replay.RoundTrip(r)
+	})}
+	text, err := fantasy.Text(t.Context(), c, &fantasy.Request{
+		Model:     "qwen.qwen3-32b-v1:0",
+		MaxTokens: 512,
+		Messages:  []fantasy.Message{fantasy.User("Reply with exactly the word: pineapple")},
+	})
+	if err != nil || text != "pineapple" {
+		t.Fatal(text, err)
 	}
 }

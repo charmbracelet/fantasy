@@ -140,6 +140,29 @@ type prefixScratch struct {
 
 var prefixPool sync.Pool
 
+// prefixPool holds scratch slices between encodes, but a single large body
+// can inflate them to several MiB (dictTab indexes the dictionary, prev the
+// lookback plus tail, cmds one entry per match). Drop any buffer past these
+// caps before pooling so an idle or low-concurrency server does not keep
+// ~12 MiB per P alive between GCs; small bodies keep their buffers.
+const (
+	maxPooledCmds = 64 << 10  // 12 B/entry: 768 KiB
+	maxPooledPrev = 256 << 10 // 4 B/entry: 1 MiB
+	maxPooledDict = 64 << 10  // 4 B/entry: 256 KiB
+)
+
+func (s *prefixScratch) shrink() {
+	if cap(s.cmds) > maxPooledCmds {
+		s.cmds = nil
+	}
+	if cap(s.prev) > maxPooledPrev {
+		s.prev = nil
+	}
+	if cap(s.dictTab) > maxPooledDict {
+		s.dictTab = nil
+	}
+}
+
 // encodePrefixed appends to dst a brotli stream (lgwin 22) of body for a
 // decoder holding the dictionary chunks as one compound dictionary, given
 // that body[:k] equals the dictionary's first k bytes. It reports false,
@@ -155,7 +178,10 @@ func encodePrefixed(dst []byte, chunks [][]byte, body []byte, k int) ([]byte, bo
 	if s == nil {
 		s = new(prefixScratch)
 	}
-	defer prefixPool.Put(s)
+	defer func() {
+		s.shrink()
+		prefixPool.Put(s)
+	}()
 	w := bitWriter{buf: dst}
 	w.write(4, (lgwin-17)<<1|1) // WBITS
 	ring := newDistRing()

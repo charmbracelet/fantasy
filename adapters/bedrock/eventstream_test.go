@@ -312,22 +312,43 @@ func FuzzChunk(f *testing.F) {
 	f.Add([]byte(`{"bytes":"e30=","p":"a\"b"}`))
 	f.Add([]byte(`{"bytes":"\/\/\/+","p":"x"}`))
 	f.Add([]byte(`{"bytes":"e30=","p":"x","q":1}`))
+	f.Add([]byte("{\"bytes\":\"e3\n0=\",\"p\":\"x\"}"))
+	f.Add([]byte(`{"bytes":"e3\u0030=","p":"x"}`))
+	f.Add([]byte(`{"bytes":"e30","p":"x"}`))
+	f.Add([]byte(`{"bytes":"e=30","p":"x"}`))
 	f.Fuzz(func(t *testing.T, payload []byte) {
-		src, ok := fastChunk(payload)
-		if !ok {
-			return
+		var got, want decoder
+		gerr := got.chunk(payload)
+		// A leading space hides the fast-path shape, forcing the general path.
+		werr := want.chunk(append([]byte(" "), payload...))
+		if (gerr == nil) != (werr == nil) {
+			t.Fatalf("chunk err %v, general path err %v for %q", gerr, werr, payload)
 		}
-		var fast, slow decoder
-		ferr := fast.decode64(src)
-		// Force the general path by hiding the fast-path prefix shape.
-		serr := slow.chunk(append([]byte(" "), payload...))
-		if (ferr == nil) != (serr == nil) {
-			t.Fatalf("fast err %v, slow err %v for %q", ferr, serr, payload)
-		}
-		if ferr == nil && !bytes.Equal(fast.data, slow.data) {
-			t.Fatalf("fast %q, slow %q", fast.data, slow.data)
+		if gerr == nil && !bytes.Equal(got.data, want.data) {
+			t.Fatalf("chunk %q, general path %q", got.data, want.data)
 		}
 	})
+}
+
+// TestFastChunk: Bedrock's shape takes the fast path; strings the JSON
+// path reads differently (escapes, raw line breaks, which base64 would
+// skip) do not.
+func TestFastChunk(t *testing.T) {
+	for in, fast := range map[string]bool{
+		`{"bytes":"eyJ0eXBlIjoicGluZyJ9","p":"abcdefghXYZ019"}`: true,
+		`{"bytes":"e30="}`:                   true,
+		`{"bytes":"\/\/\/+","p":"x"}`:        false,
+		"{\"bytes\":\"e3\n0=\",\"p\":\"x\"}": false,
+		"{\"bytes\":\"e3\r0=\"}":             false,
+		`{"bytes":"e30","p":"x"}`:            false, // bad padding: the general path reports it
+		`{"bytes":"e30=","p":"a-b"}`:         false,
+	} {
+		var d decoder
+		src, ok := fastChunk([]byte(in))
+		if got := ok && d.fast64(src); got != fast {
+			t.Errorf("%q: fast %v, want %v", in, got, fast)
+		}
+	}
 }
 
 // newMessagesDecoder and newRawDecoder build the decoders the Messages

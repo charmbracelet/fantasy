@@ -245,10 +245,19 @@ func ParseTrickle(l libs.Lib) func(*testing.B) { return parse(l, true) }
 func parse(l libs.Lib, trickle bool) func(*testing.B) {
 	return func(b *testing.B) {
 		spec := bf.Long(l.API)
-		srv := Server(l.API, spec.Frames(), trickle)
+		frames := spec.Frames()
+		srv := Server(l.API, frames, trickle)
 		defer srv.Close()
 		c := l.New(srv.URL, srv.Client())
 		req := build(c, bf.Small())
+		// Deltas differ in size by API (Gemini's are ~300 bytes, the
+		// others' 6-9), so ns/delta compares libraries within an API and
+		// MB/s of the body as sent compares across APIs.
+		var n int64
+		for _, f := range frames {
+			n += int64(len(f))
+		}
+		b.SetBytes(n)
 		b.ReportAllocs()
 		for b.Loop() {
 			send(b, c, req, nil)

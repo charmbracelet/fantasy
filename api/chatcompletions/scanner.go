@@ -54,24 +54,17 @@ func (s *scanner) fail(err error) {
 }
 
 // peek skips whitespace and returns the next byte, or 0 at the end; a
-// literal NUL also reads as 0, and fails wherever a token is expected. The
-// fast path (no whitespace, as servers send it) inlines.
+// literal NUL also reads as 0, and fails wherever a token is expected. It
+// stays under the inlining budget with the whole loop inside: a fast path
+// plus an out-of-line call costs more than the budget, and an uninlined
+// peek was a fifth of the decode.
 func (s *scanner) peek() byte {
-	if s.i < len(s.b) && s.b[s.i] > ' ' {
-		return s.b[s.i]
-	}
-	return s.peekSlow()
-}
-
-//go:noinline
-func (s *scanner) peekSlow() byte {
 	for s.i < len(s.b) {
-		switch c := s.b[s.i]; c {
-		case ' ', '\t', '\n', '\r':
-			s.i++
-		default:
+		c := s.b[s.i]
+		if c > ' ' || c != ' ' && c != '\t' && c != '\n' && c != '\r' {
 			return c
 		}
+		s.i++
 	}
 	return 0
 }

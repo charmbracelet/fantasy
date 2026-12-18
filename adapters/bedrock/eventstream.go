@@ -74,7 +74,8 @@ func (f *frames) next() bool {
 	}
 	total := binary.BigEndian.Uint32(b)
 	hlen := binary.BigEndian.Uint32(b[4:])
-	if crc32.ChecksumIEEE(b[:8]) != binary.BigEndian.Uint32(b[8:]) {
+	pcrc := crc32.ChecksumIEEE(b[:8])
+	if pcrc != binary.BigEndian.Uint32(b[8:]) {
 		f.err = errPreludeCRC
 		return false
 	}
@@ -95,7 +96,8 @@ func (f *frames) next() bool {
 		f.err = err
 		return false
 	}
-	if crc32.ChecksumIEEE(b[:total-4]) != binary.BigEndian.Uint32(b[total-4:]) {
+	// The message CRC covers the prelude too; continue from its CRC.
+	if crc32.Update(pcrc, crc32.IEEETable, b[8:total-4]) != binary.BigEndian.Uint32(b[total-4:]) {
 		f.err = errMessageCRC
 		return false
 	}
@@ -247,8 +249,8 @@ func (d *decoder) Next() bool {
 // chunk base64-decodes the "bytes" member of {"bytes":"...","p":"..."}
 // into d.data; "p" is padding Bedrock adds against length side channels.
 func (d *decoder) chunk(payload []byte) error {
-	if src, ok := fastChunk(payload); ok {
-		return d.decode64(src)
+	if src, ok := fastChunk(payload); ok && d.fast64(src) {
+		return nil
 	}
 	d.rd.Reset(payload)
 	d.dec.Reset(&d.rd)
@@ -307,24 +309,37 @@ func (d *decoder) decode64(src []byte) error {
 	return err
 }
 
+// fast64 decodes src, the raw bytes between the quotes, when that is what
+// the JSON path would decode too. Decode accepts only the alphabet, '='
+// and the line breaks it skips, and a raw line break is invalid JSON, so
+// a clean decode without one means src was a plain base64 string. Any
+// other input goes the general way, which fails as it always has.
+func (d *decoder) fast64(src []byte) bool {
+	if bytes.IndexByte(src, '\n') >= 0 || bytes.IndexByte(src, '\r') >= 0 {
+		return false
+	}
+	return d.decode64(src) == nil
+}
+
 // fastChunk matches the exact shape Bedrock sends,
-// {"bytes":"<base64>","p":"<alphanumeric padding>"}, without a JSON
-// decoder; anything else takes the general path.
+// {"bytes":"<string>","p":"<alphanumeric padding>"}, without a JSON
+// decoder; the string's bytes are checked by fast64, and anything else
+// takes the general path.
 func fastChunk(b []byte) ([]byte, bool) {
 	const pre, pad = `{"bytes":"`, `,"p":"`
 	if !bytes.HasPrefix(b, []byte(pre)) {
 		return nil, false
 	}
 	b = b[len(pre):]
-	i := 0
-	for i < len(b) && (alnum(b[i]) || b[i] == '+' || b[i] == '/' || b[i] == '=') {
-		i++
+	i := bytes.IndexByte(b, '"')
+	if i < 0 {
+		return nil, false
 	}
 	src, rest := b[:i], b[i:]
 	if string(rest) == `"}` {
 		return src, true
 	}
-	if len(rest) < 1+len(pad)+2 || rest[0] != '"' || !bytes.HasPrefix(rest[1:], []byte(pad)) || !bytes.HasSuffix(rest, []byte(`"}`)) {
+	if len(rest) < 1+len(pad)+2 || !bytes.HasPrefix(rest[1:], []byte(pad)) || !bytes.HasSuffix(rest, []byte(`"}`)) {
 		return nil, false
 	}
 	for _, c := range rest[1+len(pad) : len(rest)-2] {
@@ -335,7 +350,8 @@ func fastChunk(b []byte) ([]byte, bool) {
 	return src, true
 }
 
-func alnum(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' }
+// alnum is [A-Za-z0-9] in two unsigned compares.
+func alnum(c byte) bool { return (c|0x20)-'a' < 26 || c-'0' < 10 }
 
 func frameError(api string, err error) error {
 	if err == nil || errors.Is(err, io.EOF) {

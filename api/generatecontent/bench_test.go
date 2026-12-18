@@ -94,6 +94,9 @@ func BenchmarkStreamParse(b *testing.B) {
 	spec := benchLong()
 	c := &Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
 	req := &fantasy.Request{Model: benchModel, Messages: []fantasy.Message{fantasy.User("hi")}}
+	// Gemini deltas are whole sentences (~300 bytes, against 6-9 for the
+	// other APIs), so ns/delta alone overstates its cost; MB/s compares.
+	b.SetBytes(int64(len(spec.Body())))
 	b.ReportAllocs()
 	for b.Loop() {
 		drain(b, c, req)

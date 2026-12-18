@@ -413,12 +413,21 @@ func parseError(b []byte) ErrorBody {
 
 // eventDecoder decodes stream payloads with no per-event setup cost.
 type eventDecoder struct {
+	fast    fast
 	bb      bytes.Buffer
 	dec     jsontext.Decoder
 	scratch []byte
 }
 
+// decode tries the scanner (see fast), then jsontext.
 func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
+	if x.fast.event(data, e) {
+		return nil
+	}
+	return x.slow(data, e)
+}
+
+func (x *eventDecoder) slow(data []byte, e *StreamEvent) error {
 	// bb aliases data; every string decoded from it is copied before
 	// decode returns.
 	x.bb = *bytes.NewBuffer(data)

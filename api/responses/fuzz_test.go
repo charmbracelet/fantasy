@@ -269,6 +269,9 @@ func eventSeeds(f *testing.F) {
 }
 
 // FuzzStreamEvent compares the stream decoder with reflective decoding.
+// decode tries fast.go's scanner first, so this holds the scanner to
+// encoding/json too, wherever it accepts; FuzzFastEvent holds it to the
+// jsontext path on every input.
 func FuzzStreamEvent(f *testing.F) {
 	// Seed with the individual payloads of the recorded streams.
 	files, _ := filepath.Glob("../../testdata/cassettes/TestOpenAIResponses*/*/*streaming.json")

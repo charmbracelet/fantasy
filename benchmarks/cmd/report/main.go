@@ -250,7 +250,7 @@ var families = []struct{ name, what string }{
 	{"EncodeGrowing", "The 40 session prefixes (60 KB to 1.8 MB) in turn, so buffers never see the same size twice in a row. body-bytes is the mean."},
 	{"EncodeLoopback", "The 1.8 MB request over loopback HTTP (real net/http write path); B/op includes the in-process server's per-request cost, the same for every library (see the floor)."},
 	{"EncodeParallel", "GOMAXPROCS goroutines sending the 1.8 MB request through one client; peak-heap-MB is peak heap objects (`/memory/classes/heap/objects:bytes`, live plus not-yet-swept, sampled every 2 ms): what pools retain under concurrency. It depends on GC timing, like pooled B/op."},
-	{"Parse", "The long stream tiled from recorded events (reasoning, text with code, two tool calls; ~5,000 deltas, ~18% needing JSON escapes), served in one write over loopback. Allocation columns include the in-process server (see the floor)."},
+	{"Parse", "The long stream tiled from recorded events (reasoning, text with code, two tool calls; ~5,000 deltas, ~18% needing JSON escapes), served in one write over loopback. Allocation columns include the in-process server (see the floor). ns/delta compares libraries within an API; across APIs compare MB/s (wire body bytes per second), since delta sizes differ: Gemini sends whole sentences (~300 bytes a delta) where the others send 6-9 bytes, and Bedrock's eventstream adds framing and base64."},
 	{"ParseTrickle", "The same stream written and flushed one event at a time."},
 	{"TTFE", "Call to first content delta, small request, one-delta reply, warm connection."},
 	{"TTFEBig", "Call to first content delta with the 1.8 MB request."},
@@ -291,7 +291,7 @@ func timingSection(path string) (string, error) {
 		var extras []string
 		for _, s := range rows {
 			for unit := range s.metrics {
-				if !slices.Contains([]string{"ns/op", "B/op", "allocs/op", "MB/s"}, unit) && !slices.Contains(extras, unit) {
+				if !slices.Contains([]string{"ns/op", "B/op", "allocs/op"}, unit) && !slices.Contains(extras, unit) {
 					extras = append(extras, unit)
 				}
 			}

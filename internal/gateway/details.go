@@ -16,15 +16,16 @@
 package gateway
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
 	"errors"
+	"math/bits"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
+	"charm.land/fantasy/v2/internal/jsonw"
 )
 
 // Detail types.
@@ -190,15 +191,16 @@ func (d *Decoder) parse(value []byte, dst []Detail, reuse string) ([]Detail, err
 		}
 		var det Detail
 		for ok := l.enter('}'); ok; ok = l.more() {
-			d.field(&l, &det, l.key(), reuse)
+			k, kflags := l.key()
+			d.field(&l, &det, k, kflags, reuse)
 		}
 		dst = append(dst, det)
 	}
 	return dst, nil
 }
 
-func (d *Decoder) field(l *lexer, det *Detail, k []byte, reuse string) {
-	if bytes.IndexByte(k, '\\') >= 0 {
+func (d *Decoder) field(l *lexer, det *Detail, k []byte, kflags int, reuse string) {
+	if kflags&strEscaped != 0 {
 		k = d.unquote(k)
 	} else {
 		k = k[1 : len(k)-1]
@@ -220,27 +222,43 @@ func (d *Decoder) field(l *lexer, det *Detail, k []byte, reuse string) {
 	case "signature":
 		dst = &det.Signature
 	case "index":
-		v := l.skip()
-		if n, err := strconv.ParseInt(string(v), 10, 64); err == nil && n == int64(int(n)) {
-			det.Index = int(n)
-		} else {
-			det.Index = 0
-		}
+		det.Index = index(l.skip())
 		return
 	default:
 		l.skip()
 		return
 	}
-	v := l.skip()
-	if len(v) == 0 || v[0] != '"' {
+	if l.peek() != '"' {
+		l.skip()
 		*dst = ""
 		return
 	}
+	v, flags := l.str()
 	b := v[1 : len(v)-1]
-	if bytes.IndexByte(b, '\\') >= 0 || !utf8.Valid(b) {
+	if flags&strEscaped != 0 || flags&strHigh != 0 && !utf8.Valid(b) {
 		b = d.unquote(v)
 	}
 	*dst = d.intern(b, reuse)
+}
+
+// index reads an index as encoding/json reads an int: anything but an
+// integer in range is 0. Indexes are small, so plain digits skip ParseInt.
+func index(v []byte) int {
+	if len(v) > 0 && len(v) < 10 {
+		n := 0
+		for _, c := range v {
+			if c < '0' || c > '9' {
+				goto slow
+			}
+			n = n*10 + int(c-'0')
+		}
+		return n
+	}
+slow:
+	if n, err := strconv.ParseInt(string(v), 10, 64); err == nil && n == int64(int(n)) {
+		return int(n)
+	}
+	return 0
 }
 
 // unquote unescapes a quoted string into scratch, replacing invalid UTF-8
@@ -301,26 +319,58 @@ func (l *lexer) more() bool {
 }
 
 // key reads a member name, quoted, and its colon.
-func (l *lexer) key() []byte {
+func (l *lexer) key() ([]byte, int) {
 	l.peek()
-	k := l.str()
+	k, flags := l.str()
 	l.peek()
 	l.i++
-	return k
+	return k, flags
 }
 
-func (l *lexer) str() []byte {
+// String flags from str.
+const (
+	strEscaped = 1 << iota // contains a backslash escape
+	strHigh                // contains bytes >= 0x80
+)
+
+// str reads a string, quotes included, and reports whether it holds
+// escapes or non-ASCII bytes, so callers skip rescanning plain ones. Plain
+// runs go 8 bytes at a time: the values are mostly reasoning text.
+func (l *lexer) str() ([]byte, int) {
+	b := l.b
 	start := l.i
-	for l.i++; l.i < len(l.b); l.i++ {
-		switch l.b[l.i] {
-		case '\\':
-			l.i++
-		case '"':
-			l.i++
-			return l.b[start:l.i]
+	flags := 0
+	for j := start + 1; j < len(b); {
+		if j+8 <= len(b) {
+			m := jsonw.Dirty8(load8(b[j:]))
+			if m == 0 {
+				j += 8
+				continue
+			}
+			j += bits.TrailingZeros64(m) >> 3
+		}
+		switch c := b[j]; {
+		case c == '"':
+			l.i = j + 1
+			return b[start:l.i], flags
+		case c == '\\':
+			flags |= strEscaped
+			j += 2
+		case c >= utf8.RuneSelf:
+			flags |= strHigh
+			j++
+		default:
+			j++
 		}
 	}
-	return l.b[start:]
+	l.i = len(b)
+	return b[start:], flags
+}
+
+func load8(b []byte) uint64 {
+	_ = b[7]
+	return uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24 |
+		uint64(b[4])<<32 | uint64(b[5])<<40 | uint64(b[6])<<48 | uint64(b[7])<<56
 }
 
 // skip consumes one value and returns its bytes.
@@ -329,7 +379,8 @@ func (l *lexer) skip() []byte {
 	start := l.i
 	switch c {
 	case '"':
-		return l.str()
+		v, _ := l.str()
+		return v
 	case '{', '[':
 		depth := 0
 		for l.i < len(l.b) {
@@ -348,8 +399,13 @@ func (l *lexer) skip() []byte {
 			l.i++
 		}
 	default:
-		for l.i < len(l.b) && !strings.ContainsRune(",]} \t\n\r", rune(l.b[l.i])) {
-			l.i++
+		// A number or literal runs to a delimiter.
+	scalar:
+		for ; l.i < len(l.b); l.i++ {
+			switch l.b[l.i] {
+			case ',', ']', '}', ' ', '\t', '\n', '\r':
+				break scalar
+			}
 		}
 	}
 	return l.b[start:l.i]

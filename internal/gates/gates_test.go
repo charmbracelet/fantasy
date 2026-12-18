@@ -142,21 +142,27 @@ func hasGoMod(dir string) bool {
 // options), which grew every binary by 1-5 KiB: chatcompletions and the
 // gateways most (+5), core and responses least (+1). Measured with
 // go test ./internal/gates -run Size -v.
+//
+// Raised deliberately, for measured speed: the chatcompletions scanner's
+// fully inlined peek (+3 KiB; Parse -12%, DecodeChunk -20%), the gateway
+// reasoning-detail lexer (+1 KiB; hooked reasoning delta -24%), and the
+// responses event scanner, fast.go (+25 KiB; stream decode 2x, TTFE
+// -8 µs).
 var budgets = map[string]int64{
 	"core":             32 << 10,  // measured 30 KiB
-	"chatcompletions":  320 << 10, // measured 316 KiB with adapter hooks
+	"chatcompletions":  328 << 10, // measured 319 KiB with adapter hooks and the inlined peek
 	"messages":         304 << 10, // measured 296 KiB
 	"bedrock":          336 << 10, // messages + eventstream + adapter; measured 325 KiB
-	"bedrock-chat":     320 << 10, // chatcompletions + NewChatCompletions; measured 317 KiB
+	"bedrock-chat":     328 << 10, // chatcompletions + NewChatCompletions; measured 320 KiB
 	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB
 	"generatecontent":  336 << 10, // measured 333 KiB
-	"responses":        320 << 10, // measured 308 KiB
+	"responses":        344 << 10, // measured 333 KiB with fast.go (308 without)
 	"vertex-gemini":    344 << 10, // generatecontent + adapter; measured 341 KiB
 	"vertex-anthropic": 312 << 10, // messages + adapter; measured 305 KiB
-	"azure":            320 << 10, // chatcompletions + URL parsing; measured 318 KiB
-	"openrouter":       352 << 10, // chatcompletions + gateway codec + options; measured 348 KiB
-	"vercel":           352 << 10, // as openrouter; measured 347 KiB
-	"hyper":            328 << 10, // chatcompletions + adapter + Prism; measured 319 KiB, raised from 320 for the same few percent of headroom
+	"azure":            328 << 10, // chatcompletions + URL parsing; measured 321 KiB
+	"openrouter":       360 << 10, // chatcompletions + gateway codec + options; measured 352 KiB
+	"vercel":           360 << 10, // as openrouter; measured 351 KiB
+	"hyper":            328 << 10, // chatcompletions + adapter + Prism; measured 322 KiB, raised from 320 for the same few percent of headroom
 }
 
 func TestBinarySize(t *testing.T) {

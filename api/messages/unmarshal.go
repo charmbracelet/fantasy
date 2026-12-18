@@ -4,26 +4,14 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"fmt"
+
+	"charm.land/fantasy/v2/internal/jsonr"
 )
 
 // The decoders below serve the non-streamed reply, error bodies, and
 // server-side or user code calling json.Unmarshal on the wire types. They
 // walk tokens by hand like the stream decoder, so this package never
 // imports encoding/json/v2 (whose init alone costs ~270 KiB of binary).
-
-// extra stores the value of member name in *m, copied.
-func extra(d *jsontext.Decoder, m *map[string]jsontext.Value, name []byte) error {
-	key := string(name) // name is invalid after the next read
-	v, err := d.ReadValue()
-	if err != nil {
-		return err
-	}
-	if *m == nil {
-		*m = make(map[string]jsontext.Value)
-	}
-	(*m)[key] = bytes.Clone(v)
-	return nil
-}
 
 func readBool(d *jsontext.Decoder) (bool, error) {
 	t, err := d.ReadToken()
@@ -39,16 +27,6 @@ func readBool(d *jsontext.Decoder) (bool, error) {
 	return false, fmt.Errorf("messages: expected boolean, got %s", t.Kind())
 }
 
-// readRaw returns a copy of the next value; null stays a literal null,
-// as reflective decoding into a jsontext.Value keeps it.
-func readRaw(d *jsontext.Decoder) (jsontext.Value, error) {
-	v, err := d.ReadValue()
-	if err != nil {
-		return nil, err
-	}
-	return bytes.Clone(v), nil
-}
-
 // UnmarshalJSONFrom decodes a whole reply.
 func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	*r = Response{}
@@ -61,7 +39,7 @@ func (c *Content) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	switch d.PeekKind() {
 	case '"':
 		var s []byte
-		text, err := readString(d, &s)
+		text, err := jsonr.String(d, &s, API)
 		*c = Content{{Type: BlockText, Text: text}}
 		return err
 	case 'n':
@@ -115,13 +93,13 @@ func (b *ContentBlock) coldMember(d *jsontext.Decoder, s *[]byte, name []byte) (
 		b.Source = new(Source)
 		err = b.Source.decode(d, s)
 	case "title":
-		b.Title, err = readString(d, s)
+		b.Title, err = jsonr.String(d, s, API)
 	case "context":
-		b.Context, err = readString(d, s)
+		b.Context, err = jsonr.String(d, s, API)
 	case "input":
-		b.Input, err = readRaw(d)
+		b.Input, err = jsonr.Raw(d)
 	case "tool_use_id":
-		b.ToolUseID, err = readString(d, s)
+		b.ToolUseID, err = jsonr.String(d, s, API)
 	case "content":
 		err = b.Content.UnmarshalJSONFrom(d)
 	case "is_error":
@@ -131,36 +109,36 @@ func (b *ContentBlock) coldMember(d *jsontext.Decoder, s *[]byte, name []byte) (
 			return d.SkipValue()
 		}
 		b.CacheControl = new(CacheControl)
-		err = object(d, s, func(name []byte) (err error) {
+		err = jsonr.Object(d, s, API, func(name []byte) (err error) {
 			switch string(name) {
 			case "type":
-				b.CacheControl.Type, err = readString(d, s)
+				b.CacheControl.Type, err = jsonr.String(d, s, API)
 			case "ttl":
-				b.CacheControl.TTL, err = readString(d, s)
+				b.CacheControl.TTL, err = jsonr.String(d, s, API)
 			default:
 				err = d.SkipValue()
 			}
 			return err
 		})
 	default:
-		err = extra(d, &b.Extra, name)
+		err = jsonr.Extra(d, &b.Extra, name)
 	}
 	return err
 }
 
 func (src *Source) decode(d *jsontext.Decoder, s *[]byte) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
-			src.Type, err = readString(d, s)
+			src.Type, err = jsonr.String(d, s, API)
 		case "media_type":
-			src.MediaType, err = readString(d, s)
+			src.MediaType, err = jsonr.String(d, s, API)
 		case "data":
-			src.Data, err = readString(d, s)
+			src.Data, err = jsonr.String(d, s, API)
 		case "url":
-			src.URL, err = readString(d, s)
+			src.URL, err = jsonr.String(d, s, API)
 		default:
-			err = extra(d, &src.Extra, name)
+			err = jsonr.Extra(d, &src.Extra, name)
 		}
 		return err
 	})
@@ -172,12 +150,12 @@ func parseError(b []byte) ErrorResponse {
 	var e ErrorResponse
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(b))
-	_ = object(d, &s, func(name []byte) (err error) {
+	_ = jsonr.Object(d, &s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
-			e.Type, err = readString(d, &s)
+			e.Type, err = jsonr.String(d, &s, API)
 		case "request_id":
-			e.RequestID, err = readString(d, &s)
+			e.RequestID, err = jsonr.String(d, &s, API)
 		case "error":
 			err = e.Error.decode(d, &s)
 		default:
@@ -189,12 +167,12 @@ func parseError(b []byte) ErrorResponse {
 }
 
 func (e *ErrorDetail) decode(d *jsontext.Decoder, s *[]byte) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
-			e.Type, err = readString(d, s)
+			e.Type, err = jsonr.String(d, s, API)
 		case "message":
-			e.Message, err = readString(d, s)
+			e.Message, err = jsonr.String(d, s, API)
 		default:
 			err = d.SkipValue()
 		}

@@ -70,12 +70,13 @@ type Request struct {
 	ToolConfig      *ToolConfig      `json:"toolConfig,omitzero"`
 	// AdditionalModelRequestFields are passed to the model as-is: thinking
 	// for Claude, reasoningConfig for Nova 2, top_k, ...
-	AdditionalModelRequestFields      map[string]jsontext.Value `json:"additionalModelRequestFields,omitzero"`
-	AdditionalModelResponseFieldPaths []string                  `json:"additionalModelResponseFieldPaths,omitzero"`
-	OutputConfig                      *OutputConfig             `json:"outputConfig,omitzero"`
+	AdditionalModelRequestFields map[string]jsontext.Value `json:"additionalModelRequestFields,omitzero"`
+	OutputConfig                 *OutputConfig             `json:"outputConfig,omitzero"`
 	// Extra holds members this package does not model (guardrailConfig,
-	// performanceConfig, requestMetadata, serviceTier). A key that names a
-	// modeled member replaces it.
+	// performanceConfig, requestMetadata, serviceTier, and
+	// additionalModelResponseFieldPaths, left out because fantasy events
+	// have no slot for the fields it returns). A key that names a modeled
+	// member replaces it.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
@@ -265,12 +266,12 @@ type JSONSchema struct {
 
 // Response is the body of a non-streaming reply.
 type Response struct {
-	Output                        Output                    `json:"output"`
-	StopReason                    string                    `json:"stopReason"`
-	Usage                         Usage                     `json:"usage"`
-	Metrics                       Metrics                   `json:"metrics,omitzero"`
-	AdditionalModelResponseFields jsontext.Value            `json:"additionalModelResponseFields,omitzero"`
-	Extra                         map[string]jsontext.Value `json:",embed"` // trace, performanceConfig, ...
+	Output     Output `json:"output"`
+	StopReason string `json:"stopReason"`
+	Usage      Usage  `json:"usage"`
+	// Extra holds the rest: metrics, additionalModelResponseFields, trace,
+	// performanceConfig, ...
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Output wraps the reply message.
@@ -288,11 +289,6 @@ type Usage struct {
 	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens,omitzero"`
 }
 
-// Metrics reports latency.
-type Metrics struct {
-	LatencyMs int64 `json:"latencyMs"`
-}
-
 // StreamEvent is one eventstream message. Type comes from the
 // :event-type header, not the payload. Fields are values so the decoder
 // can reuse one StreamEvent for every event.
@@ -306,11 +302,9 @@ type StreamEvent struct {
 	// contentBlockDelta
 	Delta BlockDelta `json:"delta,omitzero"`
 	// messageStop
-	StopReason                    string         `json:"stopReason,omitzero"`
-	AdditionalModelResponseFields jsontext.Value `json:"additionalModelResponseFields,omitzero"`
-	// metadata
-	Usage   Usage   `json:"usage,omitzero"`
-	Metrics Metrics `json:"metrics,omitzero"`
+	StopReason string `json:"stopReason,omitzero"`
+	// metadata; metrics and trace are skipped
+	Usage Usage `json:"usage,omitzero"`
 	// exceptions
 	Message string `json:"message,omitzero"`
 }

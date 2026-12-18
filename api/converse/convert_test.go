@@ -71,8 +71,8 @@ func TestConvert(t *testing.T) {
 			`{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`},
 		{"options and extra", fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")},
 			Extra:   map[string]jsontext.Value{"serviceTier": []byte(`{"type":"priority"}`)},
-			Options: []fantasy.Option{&Options{AdditionalModelRequestFields: map[string]jsontext.Value{"x": []byte(`1`)}, AdditionalModelResponseFieldPaths: []string{"/stop_sequence"}}}},
-			`{"messages":[{"role":"user","content":[{"text":"hi"}]}],"additionalModelRequestFields":{"x":1},"additionalModelResponseFieldPaths":["/stop_sequence"],"serviceTier":{"type":"priority"}}`},
+			Options: []fantasy.Option{&Options{AdditionalModelRequestFields: map[string]jsontext.Value{"x": []byte(`1`)}}}},
+			`{"messages":[{"role":"user","content":[{"text":"hi"}]}],"additionalModelRequestFields":{"x":1},"serviceTier":{"type":"priority"}}`},
 		{"output schema", fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}, Output: &fantasy.OutputSchema{Name: "p", Schema: []byte(`{"type":"object"}`)}},
 			`{"messages":[{"role":"user","content":[{"text":"hi"}]}],"outputConfig":{"textFormat":{"type":"json_schema","structure":{"jsonSchema":{"schema":"{\"type\":\"object\"}","name":"p"}}}}}`},
 	} {
@@ -117,6 +117,102 @@ func TestConvertHistory(t *testing.T) {
 		`"toolConfig":{"tools":[{"toolSpec":{"name":"add","inputSchema":{"json":{"type":"object"}}}}]}}`
 	if got := convert(t, req); got != want {
 		t.Fatalf("\n got %s\nwant %s", got, want)
+	}
+}
+
+// TestConvertHistoryToolStubs: the API refuses tool blocks without a
+// toolConfig, so a history holding them declares a stub per named tool
+// when the request has none.
+func TestConvertHistoryToolStubs(t *testing.T) {
+	call := func(id, name string) fantasy.Part {
+		return fantasy.ToolCallPart(fantasy.ToolCall{ID: id, Name: name, Input: jsontext.Value(`{}`)})
+	}
+	result := func(id, name string) fantasy.Part {
+		return fantasy.ToolResultPart(fantasy.ToolResult{CallID: id, Name: name, Parts: []fantasy.Part{fantasy.TextPart("ok")}})
+	}
+	history := []fantasy.Message{
+		fantasy.User("hi"),
+		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{call("a", "read"), call("b", "grep"), call("c", "read")}},
+		{Role: fantasy.RoleTool, Parts: []fantasy.Part{result("a", "read"), result("b", "grep"), result("c", "read")}},
+	}
+	stubs := `"toolConfig":{"tools":[{"toolSpec":{"name":"read","inputSchema":{"json":{"type":"object"}}}},{"toolSpec":{"name":"grep","inputSchema":{"json":{"type":"object"}}}}]}`
+	full := `"toolConfig":{"tools":[{"toolSpec":{"name":"read","description":"Read.","inputSchema":{"json":{"type":"object"}}}}]}`
+	for _, tc := range []struct {
+		name   string
+		msgs   []fantasy.Message
+		tools  []fantasy.ToolSpec
+		choice fantasy.ToolChoiceMode
+		want   string // the toolConfig member, or "" for none
+	}{
+		{"no tools", history, nil, fantasy.ToolAuto, stubs},
+		{"no tools, required choice dropped", history, nil, fantasy.ToolRequired, stubs},
+		{"none without tools", history, nil, fantasy.ToolNone, stubs},
+		{"none keeps the request's tools", history, []fantasy.ToolSpec{{Name: "read", Description: "Read."}}, fantasy.ToolNone, full},
+		{"results only", history[2:], nil, fantasy.ToolAuto, stubs},
+		{"unnamed results", []fantasy.Message{{Role: fantasy.RoleTool, Parts: []fantasy.Part{result("a", "")}}}, nil, fantasy.ToolAuto, ""},
+		{"no tool blocks", history[:1], nil, fantasy.ToolAuto, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := convert(t, &fantasy.Request{Model: "m", Messages: tc.msgs, Tools: tc.tools, ToolChoice: fantasy.ToolChoice{Mode: tc.choice}})
+			_, cfg, _ := strings.Cut(got, `"toolConfig":`)
+			if cfg != "" {
+				cfg = `"toolConfig":` + strings.TrimSuffix(cfg, "}")
+			}
+			if cfg != tc.want {
+				t.Fatalf("\n got %s\nwant %s", cfg, tc.want)
+			}
+		})
+	}
+}
+
+func TestBaseModel(t *testing.T) {
+	const claude = "anthropic.claude-haiku-4-5-20251001-v1:0"
+	for _, id := range []string{
+		claude,
+		"us." + claude, "eu." + claude, "apac." + claude, "jp." + claude, "au." + claude, "global." + claude, "us-gov." + claude,
+		"arn:aws:bedrock:us-east-1::foundation-model/" + claude,
+		"arn:aws:bedrock:us-east-1:123456789012:inference-profile/us." + claude,
+	} {
+		if got := baseModel(id); got != claude {
+			t.Errorf("%s: %s", id, got)
+		}
+	}
+	for id, want := range map[string]string{
+		"amazon.nova-micro-v1:0":          "amazon.nova-micro-v1:0", // vendor, not a geography
+		"deepseek.v3.2":                   "deepseek.v3.2",
+		"mistral.ministral-3-8b-instruct": "mistral.ministral-3-8b-instruct",
+		"arn:aws:bedrock:us-east-1:1:application-inference-profile/abc123": "abc123",
+		"m": "m",
+	} {
+		if got := baseModel(id); got != want {
+			t.Errorf("%s: %s, want %s", id, got, want)
+		}
+	}
+}
+
+// TestConvertReasoningAcrossProfiles: signed reasoning is replayed when
+// the same model is named through another profile, and dropped for another
+// model.
+func TestConvertReasoningAcrossProfiles(t *testing.T) {
+	const claude = "anthropic.claude-haiku-4-5-20251001-v1:0"
+	signed := func(producer string) fantasy.Message {
+		return fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "hm", Signature: []byte("sig"), Producer: producer}},
+			fantasy.TextPart("ok"),
+		}}
+	}
+	for producer, kept := range map[string]bool{
+		producerFor("us." + claude):                                          true,
+		producerFor("global."+claude) + "#t":                                 true,
+		producerFor("arn:aws:bedrock:us-east-1::foundation-model/" + claude): true,
+		producerFor("us.anthropic.claude-sonnet-4-5-20250929-v1:0"):          false,
+		"messages:" + claude:                                                 false,
+		"converse":                                                           false,
+	} {
+		got := convert(t, &fantasy.Request{Model: "global." + claude, Messages: []fantasy.Message{fantasy.User("hi"), signed(producer)}})
+		if strings.Contains(got, `"signature":"sig"`) != kept {
+			t.Errorf("%s: kept %v: %s", producer, !kept, got)
+		}
 	}
 }
 
@@ -194,10 +290,9 @@ func fullRequest() *Request {
 			},
 			ToolChoice: &ToolChoice{Tool: &SpecificTool{Name: "n"}},
 		},
-		AdditionalModelRequestFields:      map[string]jsontext.Value{"b": []byte(`2`), "a": []byte(`{"x":1}`)},
-		AdditionalModelResponseFieldPaths: []string{"/x"},
-		OutputConfig:                      &OutputConfig{TextFormat: &OutputFormat{Type: "json_schema", Structure: OutputStructure{JSONSchema: JSONSchema{Schema: "{}", Name: "n", Description: "d"}}}},
-		Extra:                             map[string]jsontext.Value{"requestMetadata": []byte(`{"k":"v"}`)},
+		AdditionalModelRequestFields: map[string]jsontext.Value{"b": []byte(`2`), "a": []byte(`{"x":1}`)},
+		OutputConfig:                 &OutputConfig{TextFormat: &OutputFormat{Type: "json_schema", Structure: OutputStructure{JSONSchema: JSONSchema{Schema: "{}", Name: "n", Description: "d"}}}},
+		Extra:                        map[string]jsontext.Value{"requestMetadata": []byte(`{"k":"v"}`)},
 	}
 }
 

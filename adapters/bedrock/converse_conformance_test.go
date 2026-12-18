@@ -14,7 +14,6 @@ import (
 const (
 	skipCache     = "the scenario reads Anthropic cache_control; Converse cachePoint blocks are checked by TestConverseCache"
 	skipThinking  = "no signed reasoning to replay"
-	skipNamedTool = "the model rejects toolChoice.tool (AWS documents it for Claude, Mistral Large and Nova)"
 	skipImage     = "text-only model"
 	skipWebSearch = "Converse has no server-side web search"
 	skipNovaCut   = "Nova answers a tool call cut by maxTokens with a modelStreamErrorException, not stopReason max_tokens"
@@ -44,14 +43,21 @@ func converseTarget(name, model string, skip map[string]string) providertest.Tar
 	}
 }
 
+// signed marks a target whose reasoning carries replayable signatures.
+func signed(t providertest.Target) providertest.Target {
+	t.Reasoning = providertest.ReasoningSigned
+	return t
+}
+
 // TestConverseConformance replays testdata/cassettes/v2/converse-*; record
 // with go test -tags live -run ConverseConformance ./adapters/bedrock.
 func TestConverseConformance(t *testing.T) {
 	for _, tg := range []providertest.Target{
-		converseTarget("converse-claude-haiku-4-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0", nil),
+		signed(converseTarget("converse-claude-haiku-4-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0", nil)),
 		converseTarget("converse-nova-micro", "us.amazon.nova-micro-v1:0", map[string]string{
 			"thinking_tool": skipThinking, "thinking_persist": skipThinking, "image": skipImage,
 			"max_tokens_tool": skipNovaCut,
+			"stop_sequences":  "Nova includes the stop sequence in the returned text",
 		}),
 		converseTarget("converse-ministral-3-8b", "mistral.ministral-3-8b-instruct", map[string]string{
 			"thinking_tool": skipThinking, "thinking_persist": skipThinking,

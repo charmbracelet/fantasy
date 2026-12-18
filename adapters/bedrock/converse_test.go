@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/converse"
 )
 
 func converseFrame(typ, payload string) []byte {
@@ -120,7 +121,7 @@ func TestNewConverseErrors(t *testing.T) {
 				return
 			}
 			fe, ok := errors.AsType[*fantasy.Error](err)
-			if !ok || fe.Kind != tc.kind || (fe.Message == "" && fe.Cause == nil) {
+			if !ok || fe.Kind != tc.kind || (fe.Message == "" && fe.Cause == nil) || fe.API != converse.API {
 				t.Fatalf("%#v", err)
 			}
 		})

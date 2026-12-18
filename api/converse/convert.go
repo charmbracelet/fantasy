@@ -3,6 +3,7 @@ package converse
 import (
 	"encoding/json/jsontext"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,10 +21,9 @@ const minThinkingBudget = 1024
 type Options struct {
 	// AdditionalModelRequestFields are merged into the request's
 	// additionalModelRequestFields, replacing what conversion derived.
+	// There is no additionalModelResponseFieldPaths: fantasy events have
+	// no slot for the fields it returns.
 	AdditionalModelRequestFields map[string]jsontext.Value
-	// AdditionalModelResponseFieldPaths are JSON pointers to model-specific
-	// response fields.
-	AdditionalModelResponseFieldPaths []string
 }
 
 func (*Options) API() string { return API }
@@ -59,6 +59,24 @@ func familyOf(model string) family {
 		return familyGPTOSS
 	}
 	return familyOther
+}
+
+// baseModel strips what varies between ways of naming one model: an ARN's
+// prefix and a cross-region inference profile's geography, so switching
+// from us. to global. keeps signed reasoning.
+func baseModel(id string) string {
+	if i := strings.LastIndexByte(id, '/'); i >= 0 {
+		id = id[i+1:]
+	}
+	geo, rest, ok := strings.Cut(id, ".")
+	if !ok {
+		return id
+	}
+	switch geo {
+	case "us", "us-gov", "eu", "apac", "jp", "au", "ca", "global":
+		return rest
+	}
+	return id
 }
 
 // effortBudget turns an Effort into Claude thinking tokens.
@@ -111,7 +129,7 @@ func NewRequest(r *fantasy.Request) (*Request, error) {
 	if err := c.messages(w, r.Messages); err != nil {
 		return nil, err
 	}
-	if err := toolConfig(w, r, c.toolBlocks); err != nil {
+	if err := toolConfig(w, r, &c); err != nil {
 		return nil, err
 	}
 	fields := map[string]jsontext.Value{}
@@ -123,7 +141,6 @@ func NewRequest(r *fantasy.Request) (*Request, error) {
 	}
 	if o, ok := fantasy.OptionFor[*Options](r); ok {
 		maps.Copy(fields, o.AdditionalModelRequestFields)
-		w.AdditionalModelResponseFieldPaths = o.AdditionalModelResponseFieldPaths
 	}
 	if len(fields) > 0 {
 		w.AdditionalModelRequestFields = fields
@@ -196,13 +213,30 @@ func topK(fields map[string]jsontext.Value, k int, fam family) {
 	}
 }
 
-// toolConfig sets tools and tool choice. Converse has no "none": the tools
-// are left out instead, unless the history holds tool blocks, which the
-// API refuses without a toolConfig.
-func toolConfig(w *Request, r *fantasy.Request, historyTools bool) error {
-	if len(r.Tools) == 0 || (r.ToolChoice.Mode == fantasy.ToolNone && !historyTools) {
+// toolConfig sets tools and tool choice. The API refuses toolUse and
+// toolResult blocks without a toolConfig, so a history holding them always
+// gets one: the request's tools, or else a stub per tool the history
+// names. Converse has no "none" choice and cannot forbid calls: ToolNone
+// leaves the tools out when the history allows it and otherwise sends
+// them with the default auto choice, so the model may still call one.
+func toolConfig(w *Request, r *fantasy.Request, c *converter) error {
+	none := r.ToolChoice.Mode == fantasy.ToolNone
+	switch {
+	case !c.toolBlocks && (len(r.Tools) == 0 || none):
+		return nil
+	case len(r.Tools) == 0:
+		if len(c.toolNames) == 0 {
+			return nil // results without names; nothing to declare
+		}
+		tc := &ToolConfig{}
+		for _, n := range c.toolNames {
+			tc.Tools = append(tc.Tools, Tool{ToolSpec: &ToolSpec{Name: n, InputSchema: ToolInputSchema{JSON: jsontext.Value(defaultToolSchema)}}})
+		}
+		w.ToolConfig = tc
 		return nil
 	}
+	// With ToolNone the request's own tools are kept rather than stubs, so
+	// a cachePoint over them still matches the cached prefix.
 	tc := &ToolConfig{}
 	for i := range r.Tools {
 		t := &r.Tools[i]
@@ -211,17 +245,17 @@ func toolConfig(w *Request, r *fantasy.Request, historyTools bool) error {
 			tc.Tools = append(tc.Tools, Tool{CachePoint: cp})
 		}
 	}
-	switch c := r.ToolChoice; c.Mode {
+	switch ch := r.ToolChoice; ch.Mode {
 	case fantasy.ToolAuto, fantasy.ToolNone:
 		// auto is the default; leaving it out keeps models without
 		// toolChoice support working.
 	case fantasy.ToolRequired:
 		tc.ToolChoice = &ToolChoice{Any: &Empty{}}
 	case fantasy.ToolNamed:
-		if c.Name == "" {
+		if ch.Name == "" {
 			return invalid("toolChoice", "named tool choice without a name")
 		}
-		tc.ToolChoice = &ToolChoice{Tool: &SpecificTool{Name: c.Name}}
+		tc.ToolChoice = &ToolChoice{Tool: &SpecificTool{Name: ch.Name}}
 	default:
 		return invalid("toolChoice", "unknown tool choice mode")
 	}
@@ -244,7 +278,8 @@ func cachePoint(h *fantasy.CacheHint) *CachePoint {
 
 type converter struct {
 	model      string
-	toolBlocks bool // the history has toolUse or toolResult blocks
+	toolBlocks bool     // the history has toolUse or toolResult blocks
+	toolNames  []string // distinct tool names in the history, in order
 	docs       int
 }
 
@@ -309,7 +344,7 @@ func (c *converter) part(blocks []ContentBlock, p *fantasy.Part, role fantasy.Ro
 			if tc.Invalid || input.Kind() != '{' || !input.IsValid() {
 				input = jsontext.Value("{}") // keeps the call paired with its result
 			}
-			c.toolBlocks = true
+			c.tool(tc.Name)
 			blocks = append(blocks, ContentBlock{ToolUse: &ToolUseBlock{ToolUseID: tc.ID, Name: tc.Name, Input: input}})
 		}
 	case fantasy.PartToolResult:
@@ -318,7 +353,7 @@ func (c *converter) part(blocks []ContentBlock, p *fantasy.Part, role fantasy.Ro
 			if err != nil {
 				return nil, err
 			}
-			c.toolBlocks = true
+			c.tool(res.Name)
 			blocks = append(blocks, b)
 		}
 	case fantasy.PartProvider:
@@ -332,8 +367,17 @@ func (c *converter) part(blocks []ContentBlock, p *fantasy.Part, role fantasy.Ro
 	return blocks, nil
 }
 
+// tool notes a tool block in the history and the tool it names.
+func (c *converter) tool(name string) {
+	c.toolBlocks = true
+	if name != "" && !slices.Contains(c.toolNames, name) {
+		c.toolNames = append(c.toolNames, name)
+	}
+}
+
 func (c *converter) reasoning(r *fantasy.Reasoning) (ContentBlock, bool) {
-	if !r.From(API, c.model) {
+	p, _, _ := strings.Cut(r.Producer, "#")
+	if !r.From(API, "") || baseModel(p[len(API)+1:]) != baseModel(c.model) {
 		return ContentBlock{}, false
 	}
 	switch {

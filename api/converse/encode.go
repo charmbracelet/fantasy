@@ -74,9 +74,6 @@ func (e *enc) request(r *Request) {
 		fo := e.Object(r.AdditionalModelRequestFields) // members in sorted order
 		fo.End()
 	}
-	if len(r.AdditionalModelResponseFieldPaths) > 0 && o.Name("additionalModelResponseFieldPaths") {
-		e.strings(r.AdditionalModelResponseFieldPaths)
-	}
 	if c := r.OutputConfig; c != nil && o.Name("outputConfig") {
 		co := e.Object(nil)
 		if f := c.TextFormat; f != nil {

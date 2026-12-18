@@ -6,6 +6,8 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+
+	"charm.land/fantasy/v2/internal/jsonr"
 )
 
 // The decoders walk tokens by hand so this package never imports
@@ -13,58 +15,16 @@ import (
 
 var errTrailing = errors.New("converse: trailing data after the JSON value")
 
-// readStr reads a string (or null) and returns its unescaped bytes. They
-// alias the decoder or scratch and are valid only until the next read.
-func readStr(d *jsontext.Decoder, scratch *[]byte) ([]byte, error) {
-	v, err := d.ReadValue()
-	if err != nil {
-		return nil, err
-	}
-	switch v.Kind() {
-	case '"':
-	case 'n':
-		return nil, nil
-	default:
-		return nil, fmt.Errorf("converse: expected string, got %s", v.Kind())
-	}
-	if bytes.IndexByte(v, '\\') < 0 {
-		return v[1 : len(v)-1], nil
-	}
-	*scratch, err = jsontext.AppendUnquote((*scratch)[:0], v)
-	return *scratch, err
-}
-
-func readString(d *jsontext.Decoder, scratch *[]byte) (string, error) {
-	b, err := readStr(d, scratch)
-	if len(b) == 0 {
-		return "", err
-	}
-	return string(b), err
-}
-
-// names are the strings readName returns without allocating.
+// names are the strings jsonr.Name returns without allocating.
 var names = [...]string{
 	RoleAssistant, RoleUser, StopEndTurn, StopToolUse, StopMaxTokens, StopSequence,
 	StopContentFiltered, StopGuardrailIntervened, StopContextWindowExceeded,
 }
 
-func readName(d *jsontext.Decoder, scratch *[]byte) (string, error) {
-	b, err := readStr(d, scratch)
-	if err != nil || len(b) == 0 {
-		return "", err
-	}
-	for _, n := range names {
-		if string(b) == n {
-			return n, nil
-		}
-	}
-	return string(b), nil
-}
-
 // readBytes reads a base64 string (or null) as []byte does in
 // encoding/json.
 func readBytes(d *jsontext.Decoder, scratch *[]byte) ([]byte, error) {
-	b, err := readStr(d, scratch)
+	b, err := jsonr.Str(d, scratch, API)
 	if err != nil || b == nil {
 		return nil, err
 	}
@@ -73,102 +33,34 @@ func readBytes(d *jsontext.Decoder, scratch *[]byte) ([]byte, error) {
 	return out[:n], err
 }
 
-func readInt(d *jsontext.Decoder) (int64, error) {
-	t, err := d.ReadToken()
-	if err != nil {
-		return 0, err
-	}
-	switch t.Kind() {
-	case '0':
-		return t.Int()
-	case 'n':
-		return 0, nil
-	}
-	return 0, fmt.Errorf("converse: expected number, got %s", t.Kind())
-}
-
-// readRaw returns a copy of the next value.
-func readRaw(d *jsontext.Decoder) (jsontext.Value, error) {
-	v, err := d.ReadValue()
-	if err != nil {
-		return nil, err
-	}
-	return bytes.Clone(v), nil
-}
-
-// object walks the members of the next object, calling f with each name;
-// f must consume the value. name is valid only until f's first read.
-func object(d *jsontext.Decoder, scratch *[]byte, f func(name []byte) error) error {
-	t, err := d.ReadToken()
-	if err != nil {
-		return err
-	}
-	switch t.Kind() {
-	case '{':
-	case 'n':
-		return nil
-	default:
-		return fmt.Errorf("converse: expected object, got %s", t.Kind())
-	}
-	for d.PeekKind() != '}' {
-		name, err := readStr(d, scratch)
-		if err != nil {
-			return err
-		}
-		if err := f(name); err != nil {
-			return err
-		}
-	}
-	_, err = d.ReadToken()
-	return err
-}
-
-// extra stores the value of member name in *m, copied.
-func extra(d *jsontext.Decoder, m *map[string]jsontext.Value, name []byte) error {
-	key := string(name)
-	v, err := d.ReadValue()
-	if err != nil {
-		return err
-	}
-	if *m == nil {
-		*m = make(map[string]jsontext.Value)
-	}
-	(*m)[key] = bytes.Clone(v)
-	return nil
-}
-
 // decode reads one event payload in a single pass, keeping the members the
 // client uses. Type is left as the caller set it.
 func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 	typ := e.Type
 	*e = StreamEvent{Type: typ}
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "contentBlockIndex":
 			var i int64
-			i, err = readInt(d)
+			i, err = jsonr.Int(d, API)
 			e.ContentBlockIndex = int(i)
 		case "delta":
 			err = e.Delta.decode(d, s)
 		case "start":
-			err = object(d, s, func(name []byte) error {
+			err = jsonr.Object(d, s, API, func(name []byte) error {
 				if string(name) != "toolUse" {
 					return d.SkipValue()
 				}
 				return e.Start.ToolUse.decode(d, s)
 			})
 		case "role":
-			e.Role, err = readName(d, s)
+			e.Role, err = jsonr.Name(d, s, API, names[:])
 		case "stopReason":
-			e.StopReason, err = readName(d, s)
-		case "additionalModelResponseFields":
-			e.AdditionalModelResponseFields, err = readRaw(d)
+			e.StopReason, err = jsonr.Name(d, s, API, names[:])
 		case "usage":
 			err = e.Usage.decode(d, s)
-		case "metrics":
-			err = e.Metrics.decode(d, s)
 		case "message":
-			e.Message, err = readString(d, s)
+			e.Message, err = jsonr.String(d, s, API)
 		default:
 			err = d.SkipValue() // "p" is padding against length side channels
 		}
@@ -178,29 +70,29 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 
 //go:noinline
 func (x *BlockDelta) decode(d *jsontext.Decoder, s *[]byte) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "text":
 			x.Kind = DeltaText
-			x.Text, err = readString(d, s)
+			x.Text, err = jsonr.String(d, s, API)
 		case "toolUse":
 			x.Kind = DeltaToolUse
-			err = object(d, s, func(name []byte) (err error) {
+			err = jsonr.Object(d, s, API, func(name []byte) (err error) {
 				if string(name) != "input" {
 					return d.SkipValue()
 				}
-				x.ToolUse.Input, err = readString(d, s)
+				x.ToolUse.Input, err = jsonr.String(d, s, API)
 				return err
 			})
 		case "reasoningContent":
 			x.Kind = DeltaReasoning
 			r := &x.ReasoningContent
-			err = object(d, s, func(name []byte) (err error) {
+			err = jsonr.Object(d, s, API, func(name []byte) (err error) {
 				switch string(name) {
 				case "text":
-					r.Text, err = readString(d, s)
+					r.Text, err = jsonr.String(d, s, API)
 				case "signature":
-					r.Signature, err = readString(d, s)
+					r.Signature, err = jsonr.String(d, s, API)
 				case "redactedContent":
 					r.RedactedContent, err = readBytes(d, s)
 				default:
@@ -216,14 +108,14 @@ func (x *BlockDelta) decode(d *jsontext.Decoder, s *[]byte) error {
 }
 
 func (t *ToolUseStart) decode(d *jsontext.Decoder, s *[]byte) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "toolUseId":
-			t.ToolUseID, err = readString(d, s)
+			t.ToolUseID, err = jsonr.String(d, s, API)
 		case "name":
-			t.Name, err = readString(d, s)
+			t.Name, err = jsonr.String(d, s, API)
 		case "type":
-			t.Type, err = readString(d, s)
+			t.Type, err = jsonr.String(d, s, API)
 		default:
 			err = d.SkipValue()
 		}
@@ -233,31 +125,21 @@ func (t *ToolUseStart) decode(d *jsontext.Decoder, s *[]byte) error {
 
 //go:noinline
 func (u *Usage) decode(d *jsontext.Decoder, s *[]byte) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "inputTokens":
-			u.InputTokens, err = readInt(d)
+			u.InputTokens, err = jsonr.Int(d, API)
 		case "outputTokens":
-			u.OutputTokens, err = readInt(d)
+			u.OutputTokens, err = jsonr.Int(d, API)
 		case "totalTokens":
-			u.TotalTokens, err = readInt(d)
+			u.TotalTokens, err = jsonr.Int(d, API)
 		case "cacheReadInputTokens":
-			u.CacheReadInputTokens, err = readInt(d)
+			u.CacheReadInputTokens, err = jsonr.Int(d, API)
 		case "cacheWriteInputTokens":
-			u.CacheWriteInputTokens, err = readInt(d)
+			u.CacheWriteInputTokens, err = jsonr.Int(d, API)
 		default:
 			err = d.SkipValue() // cacheDetails, serverToolUsage, legacy *Count twins
 		}
-		return err
-	})
-}
-
-func (m *Metrics) decode(d *jsontext.Decoder, s *[]byte) error {
-	return object(d, s, func(name []byte) (err error) {
-		if string(name) != "latencyMs" {
-			return d.SkipValue()
-		}
-		m.LatencyMs, err = readInt(d)
 		return err
 	})
 }
@@ -310,35 +192,31 @@ func eventType(b []byte) string {
 func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	*r = Response{}
 	var s []byte
-	return object(d, &s, func(name []byte) (err error) {
+	return jsonr.Object(d, &s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "output":
-			err = object(d, &s, func(name []byte) error {
+			err = jsonr.Object(d, &s, API, func(name []byte) error {
 				if string(name) != "message" {
 					return d.SkipValue()
 				}
 				return r.Output.Message.decode(d, &s)
 			})
 		case "stopReason":
-			r.StopReason, err = readName(d, &s)
+			r.StopReason, err = jsonr.Name(d, &s, API, names[:])
 		case "usage":
 			err = r.Usage.decode(d, &s)
-		case "metrics":
-			err = r.Metrics.decode(d, &s)
-		case "additionalModelResponseFields":
-			r.AdditionalModelResponseFields, err = readRaw(d)
 		default:
-			err = extra(d, &r.Extra, name)
+			err = jsonr.Extra(d, &r.Extra, name)
 		}
 		return err
 	})
 }
 
 func (m *Message) decode(d *jsontext.Decoder, s *[]byte) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "role":
-			m.Role, err = readName(d, s)
+			m.Role, err = jsonr.Name(d, s, API, names[:])
 		case "content":
 			if d.PeekKind() == 'n' {
 				return d.SkipValue()
@@ -366,23 +244,23 @@ func (b *ContentBlock) decodeReply(d *jsontext.Decoder, s *[]byte) error {
 	if k := d.PeekKind(); k != '{' {
 		return fmt.Errorf("converse: content block must be an object, got %s", k)
 	}
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "text":
-			b.Text, err = readString(d, s)
+			b.Text, err = jsonr.String(d, s, API)
 		case "toolUse":
 			t := new(ToolUseBlock)
 			b.ToolUse = t
-			err = object(d, s, func(name []byte) (err error) {
+			err = jsonr.Object(d, s, API, func(name []byte) (err error) {
 				switch string(name) {
 				case "toolUseId":
-					t.ToolUseID, err = readString(d, s)
+					t.ToolUseID, err = jsonr.String(d, s, API)
 				case "name":
-					t.Name, err = readString(d, s)
+					t.Name, err = jsonr.String(d, s, API)
 				case "input":
-					t.Input, err = readRaw(d)
+					t.Input, err = jsonr.Raw(d)
 				case "type":
-					t.Type, err = readString(d, s)
+					t.Type, err = jsonr.String(d, s, API)
 				default:
 					err = d.SkipValue()
 				}
@@ -391,17 +269,17 @@ func (b *ContentBlock) decodeReply(d *jsontext.Decoder, s *[]byte) error {
 		case "reasoningContent":
 			r := new(ReasoningContentBlock)
 			b.ReasoningContent = r
-			err = object(d, s, func(name []byte) (err error) {
+			err = jsonr.Object(d, s, API, func(name []byte) (err error) {
 				switch string(name) {
 				case "reasoningText":
 					t := new(ReasoningText)
 					r.ReasoningText = t
-					err = object(d, s, func(name []byte) (err error) {
+					err = jsonr.Object(d, s, API, func(name []byte) (err error) {
 						switch string(name) {
 						case "text":
-							t.Text, err = readString(d, s)
+							t.Text, err = jsonr.String(d, s, API)
 						case "signature":
-							t.Signature, err = readString(d, s)
+							t.Signature, err = jsonr.String(d, s, API)
 						default:
 							err = d.SkipValue()
 						}
@@ -415,7 +293,7 @@ func (b *ContentBlock) decodeReply(d *jsontext.Decoder, s *[]byte) error {
 				return err
 			})
 		default:
-			err = extra(d, &b.Extra, name)
+			err = jsonr.Extra(d, &b.Extra, name)
 		}
 		return err
 	})
@@ -426,10 +304,10 @@ func parseMessage(b []byte) string {
 	var msg string
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(b))
-	_ = object(d, &s, func(name []byte) (err error) {
+	_ = jsonr.Object(d, &s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "message", "Message":
-			msg, err = readString(d, &s)
+			msg, err = jsonr.String(d, &s, API)
 		default:
 			err = d.SkipValue()
 		}

@@ -4,37 +4,9 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"errors"
-	"fmt"
+
+	"charm.land/fantasy/v2/internal/jsonr"
 )
-
-// readStr reads a string (or null) and returns its unescaped bytes. They
-// alias the decoder or scratch and are valid only until the next read.
-func readStr(d *jsontext.Decoder, scratch *[]byte) ([]byte, error) {
-	v, err := d.ReadValue()
-	if err != nil {
-		return nil, err
-	}
-	switch v.Kind() {
-	case '"':
-	case 'n':
-		return nil, nil
-	default:
-		return nil, fmt.Errorf("messages: expected string, got %s", v.Kind())
-	}
-	if bytes.IndexByte(v, '\\') < 0 {
-		return v[1 : len(v)-1], nil
-	}
-	*scratch, err = jsontext.AppendUnquote((*scratch)[:0], v)
-	return *scratch, err
-}
-
-func readString(d *jsontext.Decoder, scratch *[]byte) (string, error) {
-	b, err := readStr(d, scratch)
-	if len(b) == 0 {
-		return "", err
-	}
-	return string(b), err
-}
 
 // names are the type names readName returns without allocating, the
 // per-delta ones first since they are checked in order.
@@ -43,63 +15,6 @@ var names = [...]string{
 	EventContentBlockStart, EventContentBlockStop, EventMessageStart, EventMessageDelta,
 	EventMessageStop, EventPing, EventError,
 	BlockText, BlockThinking, BlockRedactedThinking, BlockToolUse,
-}
-
-// readName reads a type name, returning a constant for the per-delta and
-// per-block names so the hot path does not allocate for them. A scan of
-// names is smaller than a switch and as fast with hot names first.
-func readName(d *jsontext.Decoder, scratch *[]byte) (string, error) {
-	b, err := readStr(d, scratch)
-	if err != nil || len(b) == 0 {
-		return "", err
-	}
-	for _, n := range names {
-		if string(b) == n {
-			return n, nil
-		}
-	}
-	return string(b), nil
-}
-
-func readInt(d *jsontext.Decoder) (int64, error) {
-	t, err := d.ReadToken()
-	if err != nil {
-		return 0, err
-	}
-	switch t.Kind() {
-	case '0':
-		return t.Int()
-	case 'n':
-		return 0, nil
-	}
-	return 0, fmt.Errorf("messages: expected number, got %s", t.Kind())
-}
-
-// object walks the members of the next object, calling f with each name;
-// f must consume the value. name is valid only until f's first read.
-func object(d *jsontext.Decoder, scratch *[]byte, f func(name []byte) error) error {
-	t, err := d.ReadToken()
-	if err != nil {
-		return err
-	}
-	switch t.Kind() {
-	case '{':
-	case 'n':
-		return nil
-	default:
-		return fmt.Errorf("messages: expected object, got %s", t.Kind())
-	}
-	for d.PeekKind() != '}' {
-		name, err := readStr(d, scratch)
-		if err != nil {
-			return err
-		}
-		if err := f(name); err != nil {
-			return err
-		}
-	}
-	_, err = d.ReadToken()
-	return err
 }
 
 // UnmarshalJSONFrom decodes one stream payload in a single pass, keeping
@@ -111,13 +26,13 @@ func (e *StreamEvent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 
 func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 	*e = StreamEvent{}
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
-			e.Type, err = readName(d, s)
+			e.Type, err = jsonr.Name(d, s, API, names[:])
 		case "index":
 			var i int64
-			i, err = readInt(d)
+			i, err = jsonr.Int(d, API)
 			e.Index = int(i)
 		case "message":
 			err = e.Message.decode(d, s, false)
@@ -145,16 +60,16 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 //
 //go:noinline
 func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "id":
-			r.ID, err = readString(d, s)
+			r.ID, err = jsonr.String(d, s, API)
 		case "model":
-			r.Model, err = readString(d, s)
+			r.Model, err = jsonr.String(d, s, API)
 		case "role":
-			r.Role, err = readName(d, s)
+			r.Role, err = jsonr.Name(d, s, API, names[:])
 		case "type":
-			r.Type, err = readName(d, s)
+			r.Type, err = jsonr.Name(d, s, API, names[:])
 		case "usage":
 			err = r.Usage.decode(d, s, full)
 		default:
@@ -165,11 +80,11 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 			case "content":
 				err = r.Content.UnmarshalJSONFrom(d)
 			case "stop_reason":
-				r.StopReason, err = readName(d, s)
+				r.StopReason, err = jsonr.Name(d, s, API, names[:])
 			case "stop_sequence":
-				r.StopSequence, err = readString(d, s)
+				r.StopSequence, err = jsonr.String(d, s, API)
 			default:
-				err = extra(d, &r.Extra, name)
+				err = jsonr.Extra(d, &r.Extra, name)
 			}
 		}
 		return err
@@ -217,22 +132,22 @@ func (b *ContentBlock) split(v jsontext.Value, full bool) error {
 // members decodes a block's members: the scalar ones the stream needs,
 // and with full the rest (see coldMember).
 func (b *ContentBlock) members(d *jsontext.Decoder, s *[]byte, full bool) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
-			b.Type, err = readName(d, s)
+			b.Type, err = jsonr.Name(d, s, API, names[:])
 		case "text":
-			b.Text, err = readString(d, s)
+			b.Text, err = jsonr.String(d, s, API)
 		case "thinking":
-			b.Thinking, err = readString(d, s)
+			b.Thinking, err = jsonr.String(d, s, API)
 		case "signature":
-			b.Signature, err = readString(d, s)
+			b.Signature, err = jsonr.String(d, s, API)
 		case "data":
-			b.Data, err = readString(d, s)
+			b.Data, err = jsonr.String(d, s, API)
 		case "id":
-			b.ID, err = readString(d, s)
+			b.ID, err = jsonr.String(d, s, API)
 		case "name":
-			b.Name, err = readString(d, s)
+			b.Name, err = jsonr.String(d, s, API)
 		default:
 			if !full {
 				return d.SkipValue()
@@ -247,22 +162,22 @@ func (b *ContentBlock) members(d *jsontext.Decoder, s *[]byte, full bool) error 
 //
 //go:noinline
 func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
-			x.Type, err = readName(d, s)
+			x.Type, err = jsonr.Name(d, s, API, names[:])
 		case "text":
-			x.Text, err = readString(d, s)
+			x.Text, err = jsonr.String(d, s, API)
 		case "thinking":
-			x.Thinking, err = readString(d, s)
+			x.Thinking, err = jsonr.String(d, s, API)
 		case "signature":
-			x.Signature, err = readString(d, s)
+			x.Signature, err = jsonr.String(d, s, API)
 		case "partial_json":
-			x.PartialJSON, err = readString(d, s)
+			x.PartialJSON, err = jsonr.String(d, s, API)
 		case "stop_reason":
-			x.StopReason, err = readName(d, s)
+			x.StopReason, err = jsonr.Name(d, s, API, names[:])
 		case "stop_sequence":
-			x.StopSequence, err = readString(d, s)
+			x.StopSequence, err = jsonr.String(d, s, API)
 		default:
 			err = d.SkipValue()
 		}
@@ -274,21 +189,21 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
 //
 //go:noinline
 func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
-	return object(d, s, func(name []byte) (err error) {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "input_tokens":
-			u.InputTokens, err = readInt(d)
+			u.InputTokens, err = jsonr.Int(d, API)
 		case "output_tokens":
-			u.OutputTokens, err = readInt(d)
+			u.OutputTokens, err = jsonr.Int(d, API)
 		case "cache_creation_input_tokens":
-			u.CacheCreationInputTokens, err = readInt(d)
+			u.CacheCreationInputTokens, err = jsonr.Int(d, API)
 		case "cache_read_input_tokens":
-			u.CacheReadInputTokens, err = readInt(d)
+			u.CacheReadInputTokens, err = jsonr.Int(d, API)
 		default:
 			if !full {
 				return d.SkipValue()
 			}
-			err = extra(d, &u.Extra, name)
+			err = jsonr.Extra(d, &u.Extra, name)
 		}
 		return err
 	})

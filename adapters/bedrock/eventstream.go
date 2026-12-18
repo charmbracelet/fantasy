@@ -172,6 +172,7 @@ type Decoder struct {
 	err   error
 	raw   bool   // payloads are the events (Converse), not base64 chunks
 	event []byte // :event-type, in raw mode
+	api   string // reported on errors instead of API; empty means API
 }
 
 var _ sse.Source = (*Decoder)(nil)
@@ -208,7 +209,12 @@ func (d *Decoder) Event() []byte {
 
 // Err is the error that stopped Next as a *fantasy.Error, or nil at a
 // clean end of stream.
-func (d *Decoder) Err() error { return d.err }
+func (d *Decoder) Err() error {
+	if fe, ok := d.err.(*fantasy.Error); ok && d.api != "" && fe.API == API {
+		fe.API = d.api
+	}
+	return d.err
+}
 
 // Next advances to the next chunk event (every event, from
 // NewEventDecoder). Other event types are skipped; exceptions end the

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"io"
 
+	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/converse"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
@@ -22,9 +23,20 @@ func NewConverse(region string, auth transport.Authorizer) *converse.Client {
 }
 
 // ConverseAdapter returns the Bedrock hooks for a converse.Client built by
-// hand: eventstream framing and AWS error classification.
+// hand: eventstream framing and AWS error classification. Errors report
+// API "converse", as the client's own do.
 func ConverseAdapter() converse.Adapter {
-	return converse.Adapter{Events: converseEvents, Error: ClassifyStatus}
+	return converse.Adapter{Events: converseEvents, Error: converseStatus}
 }
 
-func converseEvents(body io.Reader) sse.Source { return NewEventDecoder(body) }
+func converseEvents(body io.Reader) sse.Source {
+	d := NewEventDecoder(body)
+	d.api = converse.API
+	return d
+}
+
+func converseStatus(se *transport.StatusError) *fantasy.Error {
+	fe := ClassifyStatus(se)
+	fe.API = converse.API
+	return fe
+}

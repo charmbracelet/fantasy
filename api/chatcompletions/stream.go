@@ -17,7 +17,7 @@ import (
 func Events(src sse.Source, model string, header http.Header) iter.Seq2[fantasy.Event, error] {
 	return func(yield func(fantasy.Event, error) bool) {
 		s := newStream(model, header, yield)
-		s.run(src, nil)
+		s.run(src, nil, nil)
 	}
 }
 
@@ -46,6 +46,7 @@ type stream struct {
 	reasoning int // open reasoning part, -1 if none
 	tools     tracker
 	finish    string
+	tags      *tagSplitter // nil unless Options.ReasoningTags is set
 }
 
 func newStream(model string, header http.Header, yield func(fantasy.Event, error) bool) *stream {
@@ -76,15 +77,27 @@ func (s *stream) fail(err error) {
 	}
 }
 
-// run reads src to the end. trailer, when set, is read after the body.
-func (s *stream) run(src sse.Source, trailer func() http.Header) {
+// run reads src to the end. With a nil src it handles reply instead: a
+// whole non-streamed body, which some servers send despite stream:true.
+// trailer, when set, is read after the body.
+func (s *stream) run(src sse.Source, reply []byte, trailer func() http.Header) {
 	s.trailer = trailer
-	for !s.stopped && src.Next() {
-		data := bytes.TrimSpace(src.Data())
-		if string(src.Event()) == "error" {
-			s.fail(streamError(data))
-			return
+	for !s.stopped {
+		data := reply
+		if src != nil {
+			if !src.Next() {
+				break
+			}
+			data = src.Data()
+			if string(src.Event()) == "error" {
+				s.fail(streamError(data))
+				return
+			}
+		} else if reply == nil {
+			break
 		}
+		reply = nil
+		data = bytes.TrimSpace(data)
 		// Keep-alives, blank events and [DONE] carry no JSON object.
 		if len(data) == 0 || data[0] != '{' {
 			if string(data) == "[DONE]" {
@@ -107,9 +120,11 @@ func (s *stream) run(src sse.Source, trailer func() http.Header) {
 	if s.stopped {
 		return
 	}
-	if err := src.Err(); err != nil {
-		s.fail(netError(err))
-		return
+	if src != nil {
+		if err := src.Err(); err != nil {
+			s.fail(netError(err))
+			return
+		}
 	}
 	s.finishStream()
 }
@@ -135,8 +150,14 @@ func (s *stream) handle(c *Chunk) bool {
 		if t := d.Thinking(); t != "" && !s.appendText(fantasy.PartReasoning, t) {
 			return false
 		}
-		if d.Content != "" && !s.appendText(fantasy.PartText, d.Content) {
-			return false
+		if d.Content != "" {
+			if s.tags != nil {
+				if !s.tags.split(d.Content, s) {
+					return false
+				}
+			} else if !s.appendText(fantasy.PartText, d.Content) {
+				return false
+			}
 		}
 		if d.Refusal != "" && !s.appendText(fantasy.PartText, d.Refusal) {
 			return false
@@ -322,6 +343,9 @@ func (s *stream) finishStream() {
 		s.fail(&fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "empty response stream"})
 		return
 	}
+	if s.tags != nil && !s.tags.flush(s) {
+		return
+	}
 	invalid := 0
 	for _, at := range s.tools.order {
 		if _, bad := normalizeToolInput(s.parts[at].text.String()); bad {
@@ -371,17 +395,33 @@ func finishDecision(finish string, calls, invalid int) (fantasy.FinishReason, er
 	return r, nil
 }
 
+// finishReasons maps finish_reason values, lowercased. A table, not a
+// switch, to keep the binary small.
+var finishReasons = [...]struct {
+	name   string
+	reason fantasy.FinishReason
+}{
+	{"stop", fantasy.FinishStop},
+	{"end_turn", fantasy.FinishStop},
+	{"stop_sequence", fantasy.FinishStop},
+	{"eos", fantasy.FinishStop},
+	{"length", fantasy.FinishLength},
+	{"max_tokens", fantasy.FinishLength},
+	{"model_length", fantasy.FinishLength},
+	{"tool_calls", fantasy.FinishToolCalls},
+	{"function_call", fantasy.FinishToolCalls},
+	{"tool_use", fantasy.FinishToolCalls},
+	{"content_filter", fantasy.FinishContentFilter},
+	{"safety", fantasy.FinishContentFilter},
+}
+
 // MapFinish maps a finish_reason; unknown values give FinishUnknown.
 func MapFinish(r string) fantasy.FinishReason {
-	switch strings.ToLower(r) {
-	case "stop", "end_turn", "stop_sequence", "eos":
-		return fantasy.FinishStop
-	case "length", "max_tokens", "model_length":
-		return fantasy.FinishLength
-	case "tool_calls", "function_call", "tool_use":
-		return fantasy.FinishToolCalls
-	case "content_filter", "safety":
-		return fantasy.FinishContentFilter
+	r = strings.ToLower(r)
+	for _, f := range finishReasons {
+		if f.name == r {
+			return f.reason
+		}
 	}
 	return fantasy.FinishUnknown
 }

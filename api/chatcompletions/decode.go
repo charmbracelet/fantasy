@@ -111,7 +111,8 @@ func (d *ChunkDecoder) choice(ch *Choice) {
 		switch string(k) {
 		case "index":
 			ch.Index = int(s.int())
-		case "delta":
+		case "delta", "message":
+			// "message" is a non-streamed reply read as one chunk.
 			d.delta(&ch.Delta, prevRole)
 		case "finish_reason":
 			ch.FinishReason = s.str(prevFinish)

@@ -198,3 +198,31 @@ func BenchmarkQuote(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkEventsTags is BenchmarkEvents with ReasoningTags on: the same
+// deltas, with reasoning wrapped per chunk as Bedrock's gpt-oss sends it.
+func BenchmarkEventsTags(b *testing.B) {
+	var buf strings.Builder
+	for i := range benchDeltas {
+		d := fmt.Sprintf(" token%d", i)
+		if i < benchDeltas/2 {
+			d = "<reasoning>" + d + "</reasoning>"
+		}
+		fmt.Fprintf(&buf, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":%q},"finish_reason":null}]}`+"\n\n", d)
+	}
+	buf.WriteString(`data: {"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n")
+	body := []byte(buf.String())
+	tags := &Tags{Open: "<reasoning>", Close: "</reasoning>"}
+	b.ReportAllocs()
+	for b.Loop() {
+		s := newStream("m", nil, func(_ fantasy.Event, err error) bool {
+			if err != nil {
+				b.Fatal(err)
+			}
+			return true
+		})
+		s.tags = newTagSplitter(tags)
+		s.run(sse.NewReader(bytes.NewReader(body)), nil, nil)
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/benchDeltas, "ns/delta")
+}

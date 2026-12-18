@@ -10,25 +10,44 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// codeKind classifies an error code or type shared across compatible servers.
+// codeKinds classifies error codes and types shared across compatible
+// servers. A table, not a switch: the switch compiled to 4 KiB of code.
+var codeKinds = [...]struct {
+	code string
+	kind fantasy.ErrorKind
+}{
+	{"context_length_exceeded", fantasy.ErrContextOverflow},
+	{"string_above_max_length", fantasy.ErrContextOverflow},
+	{"request_too_large", fantasy.ErrContextOverflow},
+	{"insufficient_quota", fantasy.ErrQuota},
+	{"billing_hard_limit_reached", fantasy.ErrQuota},
+	{"insufficient_balance", fantasy.ErrQuota},
+	{"rate_limit_exceeded", fantasy.ErrRateLimit},
+	{"rate_limit_error", fantasy.ErrRateLimit},
+	{"tokens", fantasy.ErrRateLimit},
+	{"requests", fantasy.ErrRateLimit},
+	{"invalid_api_key", fantasy.ErrAuth},
+	{"authentication_error", fantasy.ErrAuth},
+	{"permission_error", fantasy.ErrAuth},
+	{"invalid_authentication", fantasy.ErrAuth},
+	{"unauthorized", fantasy.ErrAuth},
+	{"content_filter", fantasy.ErrContentFilter},
+	{"content_policy_violation", fantasy.ErrContentFilter},
+	{"model_not_found", fantasy.ErrNotFound},
+	{"not_found_error", fantasy.ErrNotFound},
+	{"server_error", fantasy.ErrTransient},
+	{"internal_error", fantasy.ErrTransient},
+	{"api_error", fantasy.ErrTransient},
+	{"overloaded_error", fantasy.ErrOverloaded},
+	{"overloaded", fantasy.ErrOverloaded},
+	{"service_unavailable", fantasy.ErrOverloaded},
+}
+
 func codeKind(code string) (fantasy.ErrorKind, bool) {
-	switch code {
-	case "context_length_exceeded", "string_above_max_length", "request_too_large":
-		return fantasy.ErrContextOverflow, true
-	case "insufficient_quota", "billing_hard_limit_reached", "insufficient_balance":
-		return fantasy.ErrQuota, true
-	case "rate_limit_exceeded", "rate_limit_error", "tokens", "requests":
-		return fantasy.ErrRateLimit, true
-	case "invalid_api_key", "authentication_error", "permission_error", "invalid_authentication", "unauthorized":
-		return fantasy.ErrAuth, true
-	case "content_filter", "content_policy_violation":
-		return fantasy.ErrContentFilter, true
-	case "model_not_found", "not_found_error":
-		return fantasy.ErrNotFound, true
-	case "server_error", "internal_error", "api_error":
-		return fantasy.ErrTransient, true
-	case "overloaded_error", "overloaded", "service_unavailable":
-		return fantasy.ErrOverloaded, true
+	for _, c := range codeKinds {
+		if c.code == code {
+			return c.kind, true
+		}
 	}
 	return 0, false
 }

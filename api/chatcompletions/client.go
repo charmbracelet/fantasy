@@ -6,6 +6,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/sse"
@@ -80,13 +81,22 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			return
 		}
 		defer resp.Body.Close()
+		s := newStream(wire.Model, resp.Header, yield)
+		s.tags = newTagSplitter(opts.ReasoningTags)
+		// Some servers ignore stream:true and send one JSON reply.
 		var src sse.Source
-		if c.Adapter.Events != nil {
+		var reply []byte
+		switch {
+		case strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json"):
+			if reply, err = io.ReadAll(resp.Body); err != nil {
+				yield(fantasy.Event{}, netError(err))
+				return
+			}
+		case c.Adapter.Events != nil:
 			src = c.Adapter.Events(resp.Body)
-		} else {
+		default:
 			src = sse.NewReader(resp.Body)
 		}
-		s := newStream(wire.Model, resp.Header, yield)
-		s.run(src, func() http.Header { return resp.Trailer })
+		s.run(src, reply, func() http.Header { return resp.Trailer })
 	}
 }

@@ -18,6 +18,10 @@ type Options struct {
 	// reasoning_content. Without it only reasoning this API produced for the
 	// same model is replayed. Lenient servers (vLLM, llama.cpp) accept it.
 	ReplayReasoning bool
+	// ReasoningTags extracts reasoning the server writes inline in content
+	// between tags, e.g. &Tags{Open: "<think>", Close: "</think>"}. It is
+	// replayed as reasoning_content under the rules above, never as tags.
+	ReasoningTags *Tags
 	// ParallelToolCalls sets parallel_tool_calls when non-nil.
 	ParallelToolCalls *bool
 	// StrictTools sets function.strict on every tool when non-nil.

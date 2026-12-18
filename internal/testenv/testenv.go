@@ -24,6 +24,14 @@ func Key(t testing.TB, name string) string {
 	return ""
 }
 
+// Lookup is Key without the skip: "" when name is set nowhere.
+func Lookup(name string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return dotenv(name)
+}
+
 func dotenv(name string) string {
 	dir, err := os.Getwd()
 	if err != nil {

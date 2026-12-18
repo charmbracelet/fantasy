@@ -399,6 +399,10 @@ func TestClientHTTPErrors(t *testing.T) {
 		{400, `[{"error":{"code":400,"message":"bad schema","status":"INVALID_ARGUMENT"}}]`, fantasy.ErrInvalidRequest, "400", "", "bad schema"},
 		{502, `<html>bad gateway</html>`, fantasy.ErrTransient, "", "", "<html>bad gateway</html>"},
 		{404, `{"message":"model not found","type":"not_found_error"}`, fantasy.ErrNotFound, "not_found_error", "", "model not found"},
+		// Gateways out of money say so only in the message, under any status.
+		{403, `{"error":{"message":"Insufficient credits: top up to continue","type":"invalid_request_error","code":null}}`, fantasy.ErrQuota, "invalid_request_error", "", "Insufficient credits: top up to continue"},
+		{429, `{"error":{"message":"You are out of credits","type":"rate_limit_error"}}`, fantasy.ErrQuota, "rate_limit_error", "", "You are out of credits"},
+		{400, `{"error":{"message":"invalid token: token is malformed","type":"authentication_error","code":null}}`, fantasy.ErrAuth, "authentication_error", "", "invalid token: token is malformed"},
 	}
 	for _, tt := range tests {
 		rt := &fixedRT{status: tt.status, body: tt.body, header: http.Header{"X-Request-Id": {"req_9"}}}

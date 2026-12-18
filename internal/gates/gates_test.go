@@ -151,6 +151,7 @@ var budgets = map[string]int64{
 	"azure":            320 << 10, // chatcompletions + URL parsing; measured 311 KiB
 	"openrouter":       344 << 10, // chatcompletions + gateway codec + options; measured 336 KiB
 	"vercel":           344 << 10, // as openrouter; measured 335 KiB
+	"hyper":            320 << 10, // chatcompletions + adapter + Prism; measured 303 KiB
 }
 
 func TestBinarySize(t *testing.T) {

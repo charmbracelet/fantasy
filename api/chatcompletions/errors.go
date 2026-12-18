@@ -66,9 +66,23 @@ var overflowPhrases = [...]string{
 	"exceeds the context window",
 }
 
-func isOverflow(msg string) bool {
+// quotaPhrases are how gateways that send no code say the account is out
+// of money, whatever status they answer with (Hyper, OpenRouter).
+var quotaPhrases = [...]string{
+	"insufficient credit",
+	"insufficient balance",
+	"insufficient funds",
+	"not enough credit",
+	"out of credit",
+	"credits exhausted",
+	"credit balance is too low",
+}
+
+func isOverflow(msg string) bool { return hasPhrase(msg, overflowPhrases[:]) }
+
+func hasPhrase(msg string, phrases []string) bool {
 	msg = strings.ToLower(msg)
-	for _, p := range overflowPhrases {
+	for _, p := range phrases {
 		if strings.Contains(msg, p) {
 			return true
 		}
@@ -128,6 +142,13 @@ func classify(fe *fantasy.Error, e ErrorBody) {
 	case fantasy.ErrInvalidRequest, fantasy.ErrUnknown, fantasy.ErrTransient:
 		if isOverflow(fe.Message) {
 			fe.Kind = fantasy.ErrContextOverflow
+			return
+		}
+	}
+	switch fe.Kind {
+	case fantasy.ErrInvalidRequest, fantasy.ErrUnknown, fantasy.ErrAuth, fantasy.ErrRateLimit:
+		if hasPhrase(fe.Message, quotaPhrases[:]) {
+			fe.Kind = fantasy.ErrQuota
 		}
 	}
 }

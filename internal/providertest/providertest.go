@@ -64,6 +64,10 @@ type Target struct {
 	WebSearch []fantasy.Option
 	// Skip maps scenario names to why they do not apply.
 	Skip map[string]string
+	// Upstream is the transport below the recorder when recording; nil
+	// means http.DefaultTransport. It may send requests elsewhere (a
+	// staging host) while the cassette keeps the URL the client built.
+	Upstream http.RoundTripper
 }
 
 // ReasoningMode is how a target's reasoning round-trips.
@@ -115,7 +119,7 @@ func newEnv(t *testing.T, tg *Target, scenario string) *Env {
 		if tg.KeyEnv != "" {
 			e.key = testenv.Key(t, tg.KeyEnv)
 		}
-		rec := &cassette.Recorder{}
+		rec := &cassette.Recorder{Next: tg.Upstream}
 		t.Cleanup(func() {
 			if err := rec.Save(path); err != nil {
 				t.Error(err)

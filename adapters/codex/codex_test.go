@@ -28,7 +28,7 @@ func (c *capture) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestNew(t *testing.T) {
 	var c capture
-	m := New("tok", "acct")
+	m := New(Config{AccessToken: "tok", AccountID: "acct"})
 	m.Transport.HTTP = &http.Client{Transport: &c}
 	_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: "gpt-6-luna", MaxTokens: 100, Messages: []fantasy.Message{fantasy.User("hi")}})
 	if err != nil {
@@ -46,7 +46,7 @@ func TestNew(t *testing.T) {
 func TestRejected(t *testing.T) {
 	yes := true
 	var c capture
-	m := New("tok", "acct")
+	m := New(Config{AccessToken: "tok", AccountID: "acct"})
 	m.Transport.HTTP = &http.Client{Transport: &c}
 	_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: "m", Options: []fantasy.Option{&responses.Options{Store: &yes}}})
 	if fe, ok := errors.AsType[*fantasy.Error](err); !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.Param != "store" || c.req != nil {
@@ -62,7 +62,7 @@ func TestDropped(t *testing.T) {
 		"user":        {Options: []fantasy.Option{&responses.Options{User: "u"}}},
 	} {
 		var c capture
-		m := New("tok", "acct")
+		m := New(Config{AccessToken: "tok", AccountID: "acct"})
 		m.Transport.HTTP = &http.Client{Transport: &c}
 		r.Model = "m"
 		if _, err := fantasy.Generate(t.Context(), m, &r); err != nil {

@@ -38,10 +38,12 @@ func auth(apiKey string) transport.Authorizer { return transport.Header("Api-Key
 // hosts are the Azure domains whose resources serve the OpenAI v1 API.
 var hosts = [...]string{".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"}
 
-// BaseURL maps "res", "res.openai.azure.com", or an https URL on any
-// openai, cognitiveservices or services.ai host of resource res (with any
-// path) to https://res.openai.azure.com/openai/v1. Other endpoints are
-// used as they are, with https:// added when they lack a scheme.
+// BaseURL maps "res", "res.openai.azure.com", "res/" (a resource name with
+// any path after it), or an http or https URL on any openai,
+// cognitiveservices or services.ai host of resource res (with any path) to
+// https://res.openai.azure.com/openai/v1. Other endpoints are used as they
+// are, without a trailing slash, with https:// added when they lack a
+// scheme.
 func BaseURL(endpoint string) string {
 	rest, scheme := strings.CutPrefix(endpoint, "https://")
 	if !scheme {
@@ -49,7 +51,10 @@ func BaseURL(endpoint string) string {
 	}
 	host, _, _ := strings.Cut(rest, "/")
 	res := ""
-	if !scheme && host == rest && resource(host) {
+	// A resource name with a path after it ("res-1/", "res-1/openai/v1")
+	// names the resource too; the host check must not require the whole
+	// endpoint.
+	if !scheme && resource(host) {
 		res = host
 	}
 	for _, h := range hosts {
@@ -61,9 +66,9 @@ func BaseURL(endpoint string) string {
 	case res != "":
 		return "https://" + res + ".openai.azure.com/openai/v1"
 	case !scheme:
-		return "https://" + strings.TrimSuffix(endpoint, "/")
+		return "https://" + strings.TrimRight(endpoint, "/")
 	}
-	return strings.TrimSuffix(endpoint, "/")
+	return strings.TrimRight(endpoint, "/")
 }
 
 // resource reports whether s is a resource name: letters, digits, dashes.

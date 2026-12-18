@@ -31,7 +31,8 @@ type Call struct {
 	// key, with canonical keys. Prepare may set or delete any of them.
 	Header http.Header
 	// Path is where the body is POSTed, relative to the base URL. It starts
-	// as DefaultPath.
+	// as DefaultPath and must begin with "/"; anything else is rejected
+	// as ErrInvalidRequest before anything is sent.
 	Path string
 }
 
@@ -43,10 +44,13 @@ type Adapter struct {
 	Prepare func(ctx context.Context, c *Call) error
 	// Events reads a 2xx streaming response; nil means SSE. A body with
 	// Content-Type application/json is always read as one reply instead.
+	// Returning nil from a non-nil Events fails the request with an
+	// ErrUnknown fantasy.Error rather than reading the body as SSE.
 	Events func(*http.Response) sse.Source
 	// Error classifies a non-2xx response. When it is nil or returns nil
-	// the package's own classification applies; a result that is not a
-	// *fantasy.Error becomes the Cause of that classification.
+	// the package's own classification applies; a *fantasy.Error, wrapped
+	// or not, is honoured as returned; any other error becomes the Cause
+	// of the default classification.
 	Error func(*transport.StatusError) error
 	// Hooks, when set, returns the conversion and decoding hooks for one
 	// request. It sees the fantasy request, so adapters can read their
@@ -69,9 +73,13 @@ type Hooks struct {
 
 // PartFunc sees part p after conversion: m is the wire message it went
 // into and extra the Extra of the element it became (m.Extra for string
-// content, else its content part's or tool call's). Reasoning parts come
-// last in their message, and returning true for one claims it from the
-// default reasoning_content replay.
+// content, else its content part's or tool call's). p is a copy, valid
+// only during the call: edit m or *extra to change the wire request, as
+// edits to p reach neither the request nor the caller's history. Values p
+// points to (Reasoning, ToolCall, ToolResult, File) are shared with the
+// history and must not be edited. Reasoning parts come last in their
+// message, and returning true for one claims it from the default
+// reasoning_content replay.
 type PartFunc func(p *fantasy.Part, m *Message, extra *map[string]jsontext.Value) bool
 
 // Client is a fantasy.Model over a chat-completions endpoint.
@@ -81,7 +89,8 @@ type Client struct {
 	Transport transport.Client
 	Adapter   Adapter
 	// Options apply to requests that carry no *Options. They are not
-	// merged: a request's own *Options replaces them entirely.
+	// merged: a request's own *Options replaces them entirely, not field
+	// by field.
 	Options Options
 }
 
@@ -166,6 +175,10 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			}
 		case c.Adapter.Events != nil:
 			src = c.Adapter.Events(resp)
+			if src == nil {
+				s.fail(noEventSource())
+				return
+			}
 		default:
 			r := sse.NewReader(resp.Body)
 			r.Comments = true // keepalives
@@ -196,12 +209,23 @@ func (c *Client) httpError(err error) error {
 				return e
 			}
 		default:
+			// A wrapped *fantasy.Error is honoured as it is; a typed nil
+			// inside counts as nil and falls through to the default.
+			if fe, ok := errors.AsType[*fantasy.Error](e); ok && fe != nil {
+				return e
+			}
 			fe := statusError(se)
 			fe.Cause = e
 			return fe
 		}
 	}
 	return statusError(se)
+}
+
+// noEventSource is the error for an Adapter.Events that returns nil for a
+// response it was given; reading the body as SSE would only misreport it.
+func noEventSource() error {
+	return &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "adapter returned no event source"}
 }
 
 // prepareError reports a failed Adapter.Prepare.

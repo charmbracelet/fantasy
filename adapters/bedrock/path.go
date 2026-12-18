@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"os"
 	"strings"
+
+	"charm.land/fantasy/v2/transport"
 )
 
 // Name names this adapter, as Description and logs may want it; errors
@@ -73,6 +75,25 @@ func BaseURL(region string) string {
 
 // Region reads AWS_REGION, then AWS_DEFAULT_REGION; empty if neither is set.
 func Region() string { return cmp.Or(os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION")) }
+
+// regionAuthorizer is an Authorizer that knows the region it signs for, as
+// awsauth.Auth does.
+type regionAuthorizer interface{ SigningRegion() string }
+
+// regionOf resolves the constructors' region argument: the caller's, else
+// the Authorizer's signing region when it exposes one, else the
+// environment. BaseURL falls back to us-east-1 for an empty result.
+func regionOf(region string, auth transport.Authorizer) string {
+	if region != "" {
+		return region
+	}
+	if a, ok := auth.(regionAuthorizer); ok {
+		if r := a.SigningRegion(); r != "" {
+			return r
+		}
+	}
+	return Region()
+}
 
 // ProfileID prefixes a bare model id with the cross-region inference
 // profile for region, as newer Claude models require. Ids that already

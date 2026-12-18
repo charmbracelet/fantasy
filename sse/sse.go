@@ -6,12 +6,18 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 )
 
 // ErrTooLarge reports an event or line bigger than Reader.MaxEvent: a
 // stream that never ends an event is treated as hostile rather than
 // buffered without bound.
 var ErrTooLarge = errors.New("sse: event exceeds the size limit")
+
+// ErrNewline reports an event name or data containing a newline, which
+// Writer.Event refuses because it would end the line and start another
+// event.
+var ErrNewline = errors.New("sse: event contains a newline")
 
 // DefaultMaxEvent is the limit used when Reader.MaxEvent is zero. It is
 // far above any legitimate provider event (the largest recorded ones are
@@ -166,9 +172,14 @@ func NewWriter(w io.Writer) *Writer {
 	return &Writer{w: w, f: f}
 }
 
-// Event writes one event. An empty name writes an unnamed event. data must
-// not contain newlines; JSON from encoding/json never does.
+// Event writes one event. An empty name writes an unnamed event. A
+// newline in name or data would start a second event, so Event writes
+// nothing and returns ErrNewline for it; JSON from encoding/json never
+// contains one.
 func (w *Writer) Event(name string, data []byte) error {
+	if strings.ContainsAny(name, "\r\n") || bytes.IndexAny(data, "\r\n") >= 0 {
+		return ErrNewline
+	}
 	b := w.buf[:0]
 	if name != "" {
 		b = append(append(append(b, "event: "...), name...), '\n')

@@ -35,7 +35,7 @@ func TestConformance(t *testing.T) {
 		Model: "gpt-6-luna",
 		Key:   testenv.LiveKey(t, "FANTASY_OPENAI_OAUTH_ACCESS_TOKEN"),
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
-			c := codex.New(key, account)
+			c := codex.New(codex.Config{AccessToken: key, AccountID: account})
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},

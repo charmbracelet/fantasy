@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -61,6 +62,10 @@ type Client struct {
 // the api package to classify. Network failures come back as
 // *fantasy.Error with Kind ErrTransient or ErrCanceled.
 //
+// BaseURL must be an absolute http or https URL and path must begin with
+// "/"; anything else is rejected before anything is sent, as
+// *fantasy.Error with Kind ErrInvalidRequest.
+//
 // release, if non-nil, is called exactly once when the transport no
 // longer reads body, so the caller may reuse its buffer: after the HTTP
 // client has closed every request body it made over body (which may be
@@ -80,6 +85,9 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	ref := &bodyRef{release: release}
 	ref.n.Store(1)
 	defer ref.drop()
+	if err := checkTarget(c.BaseURL, path); err != nil {
+		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Message: err.Error()}
+	}
 	// pending is a body not yet handed to the HTTP client, which would
 	// otherwise close it; this also runs if Compress or Auth panics.
 	var pending io.Closer
@@ -156,6 +164,21 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return nil, &StatusError{Status: resp.StatusCode, Header: resp.Header, Body: b}
+}
+
+// checkTarget reports a BaseURL or path that cannot make a request URL.
+func checkTarget(baseURL, path string) error {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Opaque != "" {
+		return errors.New("BaseURL must be an absolute http or https URL")
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("BaseURL must be an absolute http or https URL")
+	}
+	if path == "" || path[0] != '/' {
+		return errors.New("path must begin with /")
+	}
+	return nil
 }
 
 // MergeHeader copies each of srcs into dst in order, a later source's

@@ -84,7 +84,9 @@ func BaseURL(location string) string {
 }
 
 // NewGenerateContent returns a generateContent client for project and
-// location.
+// location. project is required: an empty project fails the request as
+// ErrInvalidRequest (Param "project") rather than switching to express
+// mode, which NewGenerateContentExpress selects.
 func NewGenerateContent(project, location string, auth transport.Authorizer) *generatecontent.Client {
 	return &generatecontent.Client{
 		Transport: transport.Client{BaseURL: BaseURL(location), Auth: auth},
@@ -92,7 +94,9 @@ func NewGenerateContent(project, location string, auth transport.Authorizer) *ge
 	}
 }
 
-// NewMessages returns a Messages client for project and location.
+// NewMessages returns a Messages client for project and location. project
+// is required: an empty project fails the request as ErrInvalidRequest
+// (Param "project").
 func NewMessages(project, location string, auth transport.Authorizer) *messages.Client {
 	return &messages.Client{
 		Transport: transport.Client{BaseURL: BaseURL(location), Auth: auth},
@@ -107,17 +111,23 @@ func NewMessages(project, location string, auth transport.Authorizer) *messages.
 func NewGenerateContentExpress(apiKey string) *generatecontent.Client {
 	return &generatecontent.Client{
 		Transport: transport.Client{BaseURL: BaseURL("global"), Auth: transport.Header("x-goog-api-key", apiKey)},
-		Adapter:   GenerateContentAdapter("", ""),
+		Adapter:   generateContentAdapter("", "", true),
 	}
 }
 
 // GenerateContentAdapter returns the Vertex hooks for generateContent, for
-// clients built by hand (a private endpoint, a custom http.Client). An
-// empty project and location mean express mode: model paths without a
-// project. Errors share the Gemini API's google.rpc.Status body, so the
-// default classifier applies.
+// clients built by hand (a private endpoint, a custom http.Client). project
+// is required: an empty project fails the request as ErrInvalidRequest
+// (Param "project"), never as express mode, which only
+// NewGenerateContentExpress builds. Errors share the Gemini API's
+// google.rpc.Status body, so the default classifier applies.
 func GenerateContentAdapter(project, location string) generatecontent.Adapter {
-	express := project == "" && location == ""
+	return generateContentAdapter(project, location, false)
+}
+
+// generateContentAdapter builds the hooks; express leaves the project out
+// of the model path.
+func generateContentAdapter(project, location string, express bool) generatecontent.Adapter {
 	return generatecontent.Adapter{Prepare: func(_ context.Context, c *generatecontent.Call) error {
 		w := c.Request
 		name, err := resource(generatecontent.API, project, location, "google", w.Model, express)

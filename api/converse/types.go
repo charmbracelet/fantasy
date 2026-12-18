@@ -66,8 +66,9 @@ type Request struct {
 	// Extra holds members this package does not model (guardrailConfig,
 	// performanceConfig, requestMetadata, serviceTier, and
 	// additionalModelResponseFieldPaths, left out because fantasy events
-	// have no slot for the fields it returns). A key that names a modeled
-	// member replaces it.
+	// have no slot for the fields it returns).
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
@@ -81,14 +82,15 @@ type Message struct {
 // block is an empty text block. Unmodeled members (video, citations,
 // guardContent) are kept in Extra.
 type ContentBlock struct {
-	Text             string                    `json:"text,omitzero"`
-	Image            *ImageBlock               `json:"image,omitzero"`
-	Document         *DocumentBlock            `json:"document,omitzero"`
-	ToolUse          *ToolUseBlock             `json:"toolUse,omitzero"`
-	ToolResult       *ToolResultBlock          `json:"toolResult,omitzero"`
-	ReasoningContent *ReasoningContentBlock    `json:"reasoningContent,omitzero"`
-	CachePoint       *CachePoint               `json:"cachePoint,omitzero"`
-	Extra            map[string]jsontext.Value `json:",embed"`
+	Text             string                 `json:"text,omitzero"`
+	Image            *ImageBlock            `json:"image,omitzero"`
+	Document         *DocumentBlock         `json:"document,omitzero"`
+	ToolUse          *ToolUseBlock          `json:"toolUse,omitzero"`
+	ToolResult       *ToolResultBlock       `json:"toolResult,omitzero"`
+	ReasoningContent *ReasoningContentBlock `json:"reasoningContent,omitzero"`
+	CachePoint       *CachePoint            `json:"cachePoint,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // isText reports whether b is a text block: no other member is set.
@@ -150,11 +152,12 @@ type ToolResultBlock struct {
 
 // ToolResultContent is the tool result union: text, json, image or document.
 type ToolResultContent struct {
-	Text     string                    `json:"text,omitzero"`
-	JSON     jsontext.Value            `json:"json,omitzero"`
-	Image    *ImageBlock               `json:"image,omitzero"`
-	Document *DocumentBlock            `json:"document,omitzero"`
-	Extra    map[string]jsontext.Value `json:",embed"`
+	Text     string         `json:"text,omitzero"`
+	JSON     jsontext.Value `json:"json,omitzero"`
+	Image    *ImageBlock    `json:"image,omitzero"`
+	Document *DocumentBlock `json:"document,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ReasoningContentBlock is model reasoning: signed text, or redacted bytes.
@@ -177,10 +180,11 @@ type CachePoint struct {
 
 // SystemBlock is the system prompt union: text, guardContent or cachePoint.
 type SystemBlock struct {
-	Text         string                    `json:"text,omitzero"`
-	GuardContent jsontext.Value            `json:"guardContent,omitzero"`
-	CachePoint   *CachePoint               `json:"cachePoint,omitzero"`
-	Extra        map[string]jsontext.Value `json:",embed"`
+	Text         string         `json:"text,omitzero"`
+	GuardContent jsontext.Value `json:"guardContent,omitzero"`
+	CachePoint   *CachePoint    `json:"cachePoint,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // InferenceConfig holds the portable sampling parameters.
@@ -199,17 +203,23 @@ type ToolConfig struct {
 
 // Tool is the tool union: a toolSpec or a cachePoint.
 type Tool struct {
-	ToolSpec   *ToolSpec                 `json:"toolSpec,omitzero"`
-	CachePoint *CachePoint               `json:"cachePoint,omitzero"`
-	Extra      map[string]jsontext.Value `json:",embed"` // systemTool, ...
+	ToolSpec   *ToolSpec   `json:"toolSpec,omitzero"`
+	CachePoint *CachePoint `json:"cachePoint,omitzero"`
+	// Extra holds members this struct does not model (systemTool,).
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ToolSpec describes a client tool.
 type ToolSpec struct {
-	Name        string                    `json:"name"`
-	Description string                    `json:"description,omitzero"`
-	InputSchema ToolInputSchema           `json:"inputSchema"`
-	Extra       map[string]jsontext.Value `json:",embed"` // strict, ...
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitzero"`
+	InputSchema ToolInputSchema `json:"inputSchema"`
+	// Extra holds members this struct does not model (strict,).
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ToolInputSchema wraps the JSON Schema of a tool's input.
@@ -260,6 +270,8 @@ type Response struct {
 	Usage      Usage  `json:"usage"`
 	// Extra holds the rest: metrics, additionalModelResponseFields, trace,
 	// performanceConfig, ...
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 

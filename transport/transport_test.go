@@ -183,3 +183,52 @@ func TestMergeHeader(t *testing.T) {
 		t.Errorf("keys %v, want canonical Accept, X-A, X-B only", h)
 	}
 }
+
+// TestPostRejectsTarget: an empty or relative BaseURL, one that is not
+// http or https, and a path that is empty or lacks its leading "/" are
+// ErrInvalidRequest, sent nowhere, and release the body; before the check
+// they were ErrTransient, so callers retried them, or reached a mangled
+// host.
+func TestPostRejectsTarget(t *testing.T) {
+	called := false
+	c := &Client{HTTP: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, errors.New("unreachable")
+	})}}
+	for _, tc := range []struct{ name, base, path string }{
+		{"empty base", "", "/chat"},
+		{"no scheme", "api.openai.com/v1", "/chat"},
+		{"host only", "localhost:8080/v1", "/chat"},
+		{"scheme only", "https://", "/chat"},
+		{"ftp", "ftp://example.com/v1", "/chat"},
+		{"other scheme", "c:\\models", "/chat"},
+		{"empty path", "http://127.0.0.1:1/v1", ""},
+		{"relative path", "http://127.0.0.1:1/v1", "chat/completions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.BaseURL = tc.base
+			released := false
+			_, err := c.Post(t.Context(), "test", tc.path, []byte(`{}`), nil, func() { released = true })
+			fe, ok := errors.AsType[*fantasy.Error](err)
+			if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.API != "test" || fe.Message == "" {
+				t.Fatalf("got %#v, want ErrInvalidRequest", err)
+			}
+			if !released {
+				t.Error("release was not called")
+			}
+		})
+	}
+	if called {
+		t.Error("an invalid target reached the HTTP client")
+	}
+	// What the check accepts still reaches the server.
+	c.BaseURL = "http://127.0.0.1:1/v1/"
+	_, err := c.Post(t.Context(), "test", "/chat", nil, nil, nil)
+	if fe, ok := errors.AsType[*fantasy.Error](err); !ok || fe.Kind != fantasy.ErrTransient {
+		t.Fatalf("valid target: got %v, want a network error", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

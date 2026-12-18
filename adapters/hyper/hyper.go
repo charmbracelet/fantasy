@@ -39,7 +39,9 @@ import (
 )
 
 const (
-	// DefaultBaseURL is the production gateway. Point
+	// DefaultBaseURL is the production gateway, with no /v1: the adapter
+	// adds the version to the path (see the package comment for building
+	// messages and responses clients on it). Point
 	// Client.Transport.BaseURL elsewhere for another deployment; Crush
 	// reads it from HYPER_URL.
 	DefaultBaseURL = "https://hyper.charm.land"

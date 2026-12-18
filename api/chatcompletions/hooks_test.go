@@ -272,3 +272,45 @@ func TestReasoningPartIDs(t *testing.T) {
 		t.Fatalf("parts %q, want %q", got, want)
 	}
 }
+
+// TestPartHookGetsCopy: the hook sees a copy of the part, so editing it
+// corrupts neither the caller's history nor pretends to change the wire:
+// the request changes through m and extra.
+func TestPartHookGetsCopy(t *testing.T) {
+	var sent []byte
+	rt := &fixedRT{status: 200, body: sseBody(`{"id":"r","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)}
+	var saw string
+	c := &Client{
+		Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: spyRT{rt, &sent}}},
+		Adapter: Adapter{Hooks: func(*fantasy.Request) Hooks {
+			return Hooks{Part: func(p *fantasy.Part, m *Message, extra *map[string]jsontext.Value) bool {
+				if p.Kind != fantasy.PartText {
+					return false
+				}
+				saw = p.Text
+				p.Text = "edited by hook"
+				if *extra == nil {
+					*extra = map[string]jsontext.Value{}
+				}
+				(*extra)["via_extra"] = jsontext.Value(`true`)
+				return false
+			}}
+		}},
+	}
+	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{{Role: fantasy.RoleUser, Parts: []fantasy.Part{fantasy.TextPart("hello")}}}}
+	if _, err := fantasy.Generate(t.Context(), c, req); err != nil {
+		t.Fatal(err)
+	}
+	if saw != "hello" {
+		t.Errorf("hook saw %q, want %q", saw, "hello")
+	}
+	if got := req.Messages[0].Parts[0].Text; got != "hello" {
+		t.Errorf("hook edit reached the caller's history: %q", got)
+	}
+	if bytes.Contains(sent, []byte("edited by hook")) || !bytes.Contains(sent, []byte(`"content":"hello"`)) {
+		t.Errorf("sent %s", sent)
+	}
+	if !bytes.Contains(sent, []byte(`"via_extra":true`)) {
+		t.Errorf("extra edit did not reach the wire: %s", sent)
+	}
+}

@@ -99,7 +99,7 @@ openrouter.New(key)
 vercel.New(key)
 azure.New(endpoint, key)
 hyper.New(key)
-codex.New(accessToken, accountID)          // ChatGPT sign-in
+codex.New(codex.Config{AccessToken: accessToken, AccountID: accountID}) // ChatGPT sign-in
 
 bedrock.NewMessages(region, auth)          // Claude on Bedrock
 bedrock.NewConverse(region, auth)          // Nova, Llama, Mistral, DeepSeek...

@@ -20,7 +20,6 @@ package bedrock
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -37,12 +36,16 @@ import (
 )
 
 // NewMessages returns a Messages client for Bedrock in region (empty
-// means AWS_REGION, AWS_DEFAULT_REGION, then us-east-1). Model ids go in
-// fantasy.Request.Model as Bedrock names them, e.g.
-// "us.anthropic.claude-sonnet-4-5-20250929-v1:0" or an ARN.
+// means the Authorizer's signing region when it exposes one, as
+// awsauth.Auth does, then AWS_REGION, AWS_DEFAULT_REGION, then
+// us-east-1). Model ids go in fantasy.Request.Model as Bedrock names
+// them, e.g. "us.anthropic.claude-sonnet-4-5-20250929-v1:0" or an ARN.
+// An explicit region must match the region the Authorizer signs for:
+// the request goes to region's host while the signature covers the
+// Authorizer's region, and Bedrock rejects the mismatch.
 func NewMessages(region string, auth transport.Authorizer) *messages.Client {
 	return &messages.Client{
-		Transport: transport.Client{BaseURL: BaseURL(cmp.Or(region, Region())), Auth: auth},
+		Transport: transport.Client{BaseURL: BaseURL(regionOf(region, auth)), Auth: auth},
 		Adapter:   MessagesAdapter(),
 	}
 }

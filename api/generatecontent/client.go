@@ -28,7 +28,8 @@ type Call struct {
 	// canonical keys; deleting one keeps it off the wire.
 	Header http.Header
 	// Path is where the body is POSTed, relative to the base URL; it
-	// starts as Path(model).
+	// starts as Path(model) and must begin with "/": anything else is
+	// rejected as ErrInvalidRequest before anything is sent.
 	Path string
 }
 
@@ -41,10 +42,13 @@ type Adapter struct {
 	// Events reads a 2xx streaming response; nil means SSE. A 2xx body
 	// with Content-Type application/json is always one Response or an
 	// array of them.
+	// A nil result fails the request with an ErrUnknown fantasy.Error
+	// instead of reading the body as SSE.
 	Events func(resp *http.Response) sse.Source
 	// Error classifies a non-2xx response. Nil, or a nil result, means
-	// the google.rpc.Status body; a result that is not a *fantasy.Error
-	// becomes the Cause of that default classification.
+	// the google.rpc.Status body; a *fantasy.Error, wrapped or not, is
+	// honoured as returned; any other error becomes the Cause of that default
+	// classification.
 	Error func(se *transport.StatusError) error
 }
 
@@ -53,8 +57,8 @@ type Client struct {
 	// Transport posts requests: base URL, auth, HTTP client and headers.
 	Transport transport.Client
 	Adapter   Adapter
-	// Options apply when a request carries no *Options of its own. A
-	// request's Options replace these wholesale; fields are not merged.
+	// Options apply when a request carries no *Options of its own. A request's own Options replace
+	// the client's whole, not field by field.
 	Options Options
 }
 
@@ -68,9 +72,14 @@ func (c *Client) Describe() fantasy.Description {
 	return fantasy.Description{API: API, BaseURL: c.Transport.BaseURL}
 }
 
-// New returns a client for the Gemini API authorized with apiKey.
+// New returns a client for the Gemini API authorized with apiKey. An
+// empty apiKey sends no x-goog-api-key header.
 func New(apiKey string) *Client {
-	return &Client{Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Header("x-goog-api-key", apiKey)}}
+	c := &Client{Transport: transport.Client{BaseURL: DefaultBaseURL}}
+	if apiKey != "" {
+		c.Transport.Auth = transport.Header("x-goog-api-key", apiKey)
+	}
+	return c
 }
 
 // Path is the streaming path for model. A bare id goes under models/; a
@@ -102,7 +111,12 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			}
 			s.replay(rs, yield)
 		case c.Adapter.Events != nil:
-			s.run(c.Adapter.Events(resp), yield)
+			src := c.Adapter.Events(resp)
+			if src == nil {
+				yield(fantasy.Event{}, s.fail(noEventSource()))
+				return
+			}
+			s.run(src, yield)
 		default:
 			src := sse.NewReader(resp.Body)
 			src.Comments = true
@@ -153,12 +167,23 @@ func (c *Client) httpError(err error) error {
 				return e
 			}
 		default:
+			// A wrapped *fantasy.Error is honoured as it is; a typed nil
+			// inside counts as nil and falls through to the default.
+			if fe, ok := errors.AsType[*fantasy.Error](e); ok && fe != nil {
+				return e
+			}
 			fe := statusError(se)
 			fe.Cause = e
 			return fe
 		}
 	}
 	return statusError(se)
+}
+
+// noEventSource is the error for an Adapter.Events that returns nil for a
+// response it was given; reading the body as SSE would only misreport it.
+func noEventSource() error {
+	return &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "adapter returned no event source"}
 }
 
 // prepareError reports a failed Adapter.Prepare.

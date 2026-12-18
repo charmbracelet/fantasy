@@ -2,6 +2,7 @@ package chatcompletions
 
 import (
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"maps"
 	"strings"
 
@@ -189,6 +190,16 @@ type converter struct {
 	media []ContentPart
 }
 
+// hookPart passes the hook a copy of p, so an edit to p can neither
+// corrupt the caller's history nor silently fail to reach the wire: the
+// hook changes the request through m and extra.
+//
+//go:noinline // inlining the part copy at its six call sites costs ~0.7 KiB
+func (c *converter) hookPart(p *fantasy.Part, m *Message, extra *map[string]jsontext.Value) bool {
+	cp := *p
+	return c.hook(&cp, m, extra)
+}
+
 // add appends m and returns the stored copy.
 func (c *converter) add(m Message) *Message {
 	c.r.Messages = append(c.r.Messages, m)
@@ -258,7 +269,7 @@ func (c *converter) user(m *fantasy.Message) error {
 	if simple {
 		out := c.add(Message{Role: RoleUser, Content: TextContent(m.Parts[0].Text)})
 		if c.hook != nil {
-			c.hook(&m.Parts[0], out, &out.Extra)
+			c.hookPart(&m.Parts[0], out, &out.Extra)
 		}
 		return nil
 	}
@@ -291,7 +302,7 @@ func (c *converter) user(m *fantasy.Message) error {
 		out := c.add(Message{Role: RoleUser, Content: Content{Parts: parts}})
 		if c.hook != nil {
 			for j, i := range from {
-				c.hook(&m.Parts[i], out, &out.Content.Parts[j].Extra)
+				c.hookPart(&m.Parts[i], out, &out.Content.Parts[j].Extra)
 			}
 		}
 	}
@@ -338,17 +349,17 @@ func (c *converter) assistant(m *fantasy.Message) error {
 		p := &m.Parts[i]
 		switch {
 		case p.Kind == fantasy.PartText && c.hook != nil:
-			c.hook(p, &out, &out.Extra)
+			c.hookPart(p, &out, &out.Extra)
 		case p.Kind == fantasy.PartToolCall && p.ToolCall != nil:
 			if c.hook != nil {
-				c.hook(p, &out, &out.ToolCalls[calls].Extra)
+				c.hookPart(p, &out, &out.ToolCalls[calls].Extra)
 			}
 			calls++
 		}
 	}
 	for i := range m.Parts {
 		p := &m.Parts[i]
-		if p.Kind != fantasy.PartReasoning || c.hook != nil && c.hook(p, &out, &out.Extra) {
+		if p.Kind != fantasy.PartReasoning || c.hook != nil && c.hookPart(p, &out, &out.Extra) {
 			continue
 		}
 		r := p.Reasoning
@@ -412,7 +423,7 @@ func (c *converter) toolResult(p *fantasy.Part) error {
 func (c *converter) addResult(p *fantasy.Part, m Message) {
 	out := c.add(m)
 	if c.hook != nil {
-		c.hook(p, out, &out.Extra)
+		c.hookPart(p, out, &out.Extra)
 	}
 }
 

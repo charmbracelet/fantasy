@@ -158,16 +158,16 @@ var budgets = map[string]int64{
 	"chatcompletions":  328 << 10, // measured 319 KiB with adapter hooks and the inlined peek
 	"messages":         304 << 10, // measured 296 KiB
 	"bedrock":          336 << 10, // messages + eventstream + adapter; measured 325 KiB
-	"bedrock-chat":     328 << 10, // chatcompletions + NewChatCompletions; measured 320 KiB
+	"bedrock-chat":     336 << 10, // chatcompletions + NewChatCompletions; measured 328 KiB, raised from 320 after the footgun fixes
 	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB
 	"generatecontent":  344 << 10, // measured 336 KiB; raised from 336 for EncodeCache's hook (see above)
 	"responses":        344 << 10, // measured 333 KiB with fast.go (308 without)
 	"vertex-gemini":    352 << 10, // generatecontent + adapter; measured 344 KiB, raised from 344 with generatecontent
-	"vertex-anthropic": 312 << 10, // messages + adapter; measured 305 KiB
-	"azure":            328 << 10, // chatcompletions + URL parsing; measured 321 KiB
+	"vertex-anthropic": 320 << 10, // messages + adapter; measured 312 KiB, raised from 312 after the footgun fixes
+	"azure":            336 << 10, // chatcompletions + URL parsing; measured 328 KiB, raised from 328 for request-target validation
 	"openrouter":       360 << 10, // chatcompletions + gateway codec + options; measured 352 KiB
 	"vercel":           360 << 10, // as openrouter; measured 351 KiB
-	"hyper":            328 << 10, // chatcompletions + adapter + Prism; measured 322 KiB, raised from 320 for the same few percent of headroom
+	"hyper":            336 << 10, // chatcompletions + adapter + Prism; measured 329 KiB, raised from 328 after the footgun fixes
 }
 
 func TestBinarySize(t *testing.T) {

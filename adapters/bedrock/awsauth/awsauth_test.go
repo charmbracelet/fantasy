@@ -340,3 +340,25 @@ func streamPath(id string, _ bool) string {
 	}
 	return "/model/" + b.String() + "/invoke-with-response-stream"
 }
+
+// TestSigningRegionFeedsBedrock: Auth exposes the region it signs for, so
+// the bedrock constructors build that region's host when their region
+// argument is empty; before, they built a us-east-1 host under a signature
+// over another region.
+func TestSigningRegionFeedsBedrock(t *testing.T) {
+	isolate(t)
+	t.Setenv("AWS_REGION", "us-east-1")
+	a, err := Default(context.Background(), Config{Region: "eu-west-1", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.SigningRegion() != "eu-west-1" || a.SigningRegion() != a.Region {
+		t.Fatalf("signing region %q", a.SigningRegion())
+	}
+	if got := bedrock.NewMessages("", a).Transport.BaseURL; got != bedrock.BaseURL("eu-west-1") {
+		t.Errorf("NewMessages(\"\"): %s", got)
+	}
+	if got := bedrock.NewConverse("", a).Transport.BaseURL; got != bedrock.BaseURL("eu-west-1") {
+		t.Errorf("NewConverse(\"\"): %s", got)
+	}
+}

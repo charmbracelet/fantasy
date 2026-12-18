@@ -45,17 +45,18 @@ type Request struct {
 	ReasoningEffort     string          `json:"reasoning_effort,omitzero"`
 	ResponseFormat      *ResponseFormat `json:"response_format,omitzero"`
 	User                string          `json:"user,omitzero"`
-	// Extra holds members this struct does not model; on encode a key here
-	// replaces the modeled field of the same name, and a nil or empty
-	// value deletes it, model and messages included. Every Extra in this
+	// Extra holds members this struct does not model: a key naming a
+	// modeled member replaces it; a nil or empty value deletes it (modeled
+	// members included); JSON null is sent as null. Every Extra in this
 	// package encodes the same way.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // StreamOptions configures a streamed response.
 type StreamOptions struct {
-	IncludeUsage bool                      `json:"include_usage,omitzero"`
-	Extra        map[string]jsontext.Value `json:",embed"`
+	IncludeUsage bool `json:"include_usage,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Stop is one or more stop sequences; the wire accepts a string or an array.
@@ -68,11 +69,12 @@ type Message struct {
 	Name    string  `json:"name,omitzero"`
 	// ReasoningContent is the thinking text that compatible servers
 	// (DeepSeek, vLLM, llama.cpp, xAI, Z.ai) return and accept back.
-	ReasoningContent string                    `json:"reasoning_content,omitzero"`
-	Refusal          string                    `json:"refusal,omitzero"`
-	ToolCalls        []ToolCall                `json:"tool_calls,omitzero"`
-	ToolCallID       string                    `json:"tool_call_id,omitzero"`
-	Extra            map[string]jsontext.Value `json:",embed"`
+	ReasoningContent string     `json:"reasoning_content,omitzero"`
+	Refusal          string     `json:"refusal,omitzero"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitzero"`
+	ToolCallID       string     `json:"tool_call_id,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Content is a message's content: Text, or Parts when Parts is non-nil.
@@ -116,13 +118,14 @@ const (
 
 // ContentPart is one element of array content; Type says which field is set.
 type ContentPart struct {
-	Type       string                    `json:"type"`
-	Text       string                    `json:"text,omitzero"`
-	Refusal    string                    `json:"refusal,omitzero"`
-	ImageURL   *ImageURL                 `json:"image_url,omitzero"`
-	InputAudio *InputAudio               `json:"input_audio,omitzero"`
-	File       *FileData                 `json:"file,omitzero"`
-	Extra      map[string]jsontext.Value `json:",embed"`
+	Type       string      `json:"type"`
+	Text       string      `json:"text,omitzero"`
+	Refusal    string      `json:"refusal,omitzero"`
+	ImageURL   *ImageURL   `json:"image_url,omitzero"`
+	InputAudio *InputAudio `json:"input_audio,omitzero"`
+	File       *FileData   `json:"file,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ImageURL is an http(s) URL or a data: URI.
@@ -147,11 +150,12 @@ type FileData struct {
 // ToolCall is a function call in an assistant message or a stream delta.
 // Index is set only in stream deltas, and is nil when the server omits it.
 type ToolCall struct {
-	Index    *int                      `json:"index,omitzero"`
-	ID       string                    `json:"id,omitzero"`
-	Type     string                    `json:"type,omitzero"`
-	Function FunctionCall              `json:"function"`
-	Extra    map[string]jsontext.Value `json:",embed"`
+	Index    *int         `json:"index,omitzero"`
+	ID       string       `json:"id,omitzero"`
+	Type     string       `json:"type,omitzero"`
+	Function FunctionCall `json:"function"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // FunctionCall names a function and carries its JSON arguments as a string.
@@ -162,9 +166,10 @@ type FunctionCall struct {
 
 // Tool declares a function the model may call.
 type Tool struct {
-	Type     string                    `json:"type"`
-	Function Function                  `json:"function"`
-	Extra    map[string]jsontext.Value `json:",embed"`
+	Type     string   `json:"type"`
+	Function Function `json:"function"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Function describes a callable function. Parameters is passed verbatim.
@@ -217,30 +222,33 @@ type Chunk struct {
 	// Usage is set on the final chunk when stream_options.include_usage is on.
 	Usage *Usage `json:"usage,omitzero"`
 	// Error is set when the server reports a failure mid-stream.
-	Error *ErrorBody                `json:"error,omitzero"`
+	Error *ErrorBody `json:"error,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Choice is one streamed choice.
 type Choice struct {
-	Index        int                       `json:"index"`
-	Delta        Delta                     `json:"delta"`
-	FinishReason string                    `json:"finish_reason,omitzero"`
-	Extra        map[string]jsontext.Value `json:",embed"`
+	Index        int    `json:"index"`
+	Delta        Delta  `json:"delta"`
+	FinishReason string `json:"finish_reason,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Delta is the increment carried by a streamed choice. Reasoning text
 // arrives in ReasoningContent, Reasoning or ReasoningText depending on the
 // server.
 type Delta struct {
-	Role             string                    `json:"role,omitzero"`
-	Content          string                    `json:"content,omitzero"`
-	ReasoningContent string                    `json:"reasoning_content,omitzero"`
-	Reasoning        string                    `json:"reasoning,omitzero"`
-	ReasoningText    string                    `json:"reasoning_text,omitzero"`
-	Refusal          string                    `json:"refusal,omitzero"`
-	ToolCalls        []ToolCall                `json:"tool_calls,omitzero"`
-	Extra            map[string]jsontext.Value `json:",embed"`
+	Role             string     `json:"role,omitzero"`
+	Content          string     `json:"content,omitzero"`
+	ReasoningContent string     `json:"reasoning_content,omitzero"`
+	Reasoning        string     `json:"reasoning,omitzero"`
+	ReasoningText    string     `json:"reasoning_text,omitzero"`
+	Refusal          string     `json:"refusal,omitzero"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 	// ReasoningParts are reasoning pieces an adapter's MemberFunc decoded
 	// from vendor members (OpenRouter's reasoning_details). When set they
 	// replace the reasoning text fields: each piece's Text extends the open
@@ -262,22 +270,24 @@ func (d *Delta) thinking() string {
 
 // Response is a non-streamed "chat.completion".
 type Response struct {
-	ID                string                    `json:"id"`
-	Object            string                    `json:"object,omitzero"`
-	Created           int64                     `json:"created,omitzero"`
-	Model             string                    `json:"model"`
-	SystemFingerprint string                    `json:"system_fingerprint,omitzero"`
-	Choices           []ResponseChoice          `json:"choices"`
-	Usage             *Usage                    `json:"usage,omitzero"`
-	Extra             map[string]jsontext.Value `json:",embed"`
+	ID                string           `json:"id"`
+	Object            string           `json:"object,omitzero"`
+	Created           int64            `json:"created,omitzero"`
+	Model             string           `json:"model"`
+	SystemFingerprint string           `json:"system_fingerprint,omitzero"`
+	Choices           []ResponseChoice `json:"choices"`
+	Usage             *Usage           `json:"usage,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ResponseChoice is one non-streamed choice.
 type ResponseChoice struct {
-	Index        int                       `json:"index"`
-	Message      Message                   `json:"message"`
-	FinishReason string                    `json:"finish_reason,omitzero"`
-	Extra        map[string]jsontext.Value `json:",embed"`
+	Index        int     `json:"index"`
+	Message      Message `json:"message"`
+	FinishReason string  `json:"finish_reason,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Usage counts tokens. PromptTokens includes cached tokens; whether
@@ -291,7 +301,8 @@ type Usage struct {
 	// Cost is the charge in USD, reported by OpenRouter and Vercel as a
 	// number and by Hyper as an object {"usd": ..., "hypercredits": ...},
 	// whose usd member the decoder reads. It encodes as a number.
-	Cost  float64                   `json:"cost,omitzero"`
+	Cost float64 `json:"cost,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 

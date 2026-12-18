@@ -9,6 +9,7 @@ package vercel
 
 import (
 	"context"
+	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
@@ -49,13 +50,26 @@ const (
 
 // Producer is the fantasy.Reasoning.Producer of reasoning this gateway
 // returned in format for model; such reasoning is replayed only to the
-// same model through the same gateway.
+// same model through the same gateway. format must be one of the exported
+// Format* constants: it is a Producer part, so ":" and "#" in it are
+// written as "_", as the decoder reads them, rather than splitting the
+// Producer.
 func Producer(format, model string) string {
+	if strings.ContainsAny(format, ":#") {
+		b := []byte(format)
+		for i, c := range b {
+			if c == ':' || c == '#' {
+				b[i] = '_'
+			}
+		}
+		format = string(b)
+	}
 	return fantasy.ProducerOf(Name+"/"+format, model)
 }
 
 // Adapter returns the gateway hooks, for clients built by hand. defaults
-// apply to requests that carry no *Options; it may be nil.
+// apply to requests that carry no *Options; it may be nil. A request's own
+// Options replace them whole, not field by field.
 func Adapter(defaults *Options) chatcompletions.Adapter {
 	return chatcompletions.Adapter{
 		Prepare: func(_ context.Context, c *chatcompletions.Call) error {
@@ -75,7 +89,8 @@ func Adapter(defaults *Options) chatcompletions.Adapter {
 }
 
 // Options are AI Gateway request settings; put one in
-// fantasy.Request.Options. Members set in Request.Extra win.
+// fantasy.Request.Options; a request's own Options replace the client's
+// defaults whole, not field by field. Members set in Request.Extra win.
 type Options struct {
 	// Gateway is providerOptions.gateway: routing and fallbacks.
 	Gateway *Gateway

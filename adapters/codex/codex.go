@@ -36,18 +36,27 @@ const DefaultBaseURL = "https://chatgpt.com/backend-api/codex"
 // c.Transport.Header.Set("Originator", name).
 const DefaultOriginator = "fantasy"
 
-// New returns a Responses client for the Codex backend authorized with an
-// OAuth access token and the ChatGPT account it belongs to. Unlike the
-// other constructors the credential comes first: the account ID is a
-// routing header that travels with the token. Access tokens expire;
-// refresh them and swap Transport.Auth, or set it to a refreshing
-// transport.Authorizer.
-func New(accessToken, accountID string) *responses.Client {
+// Config is the Codex backend credential: an OAuth access token and the
+// ChatGPT account it belongs to. The account ID is a routing header that
+// travels with the token.
+type Config struct {
+	// AccessToken is the ChatGPT OAuth access token. Access tokens expire;
+	// refresh them and swap Transport.Auth, or set it to a refreshing
+	// transport.Authorizer.
+	AccessToken string
+	// AccountID is the ChatGPT account the token belongs to, sent as
+	// ChatGPT-Account-Id.
+	AccountID string
+}
+
+// New returns a Responses client for the Codex backend authorized with
+// o.AccessToken and the ChatGPT account o.AccountID it belongs to.
+func New(o Config) *responses.Client {
 	return &responses.Client{
 		Transport: transport.Client{
 			BaseURL: DefaultBaseURL,
-			Auth:    transport.Bearer(accessToken),
-			Header:  http.Header{"Chatgpt-Account-Id": {accountID}, "Originator": {DefaultOriginator}},
+			Auth:    transport.Bearer(o.AccessToken),
+			Header:  http.Header{"Chatgpt-Account-Id": {o.AccountID}, "Originator": {DefaultOriginator}},
 		},
 		Adapter: Adapter(),
 	}

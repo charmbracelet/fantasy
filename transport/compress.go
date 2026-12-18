@@ -20,7 +20,9 @@ const gzipLevel = 6
 type Compressor interface {
 	// Compress returns body encoded for the wire and its Content-Encoding,
 	// or ok false to send body as is. It may set headers on req that
-	// describe the encoding; Auth sees them.
+	// describe the encoding; Auth sees them. The returned slice must stay
+	// valid and unchanged until the request finishes: net/http may still be
+	// writing it after Post returns, and a redirect or resend reads it again.
 	Compress(req *http.Request, body []byte) (out []byte, encoding string, ok bool)
 }
 

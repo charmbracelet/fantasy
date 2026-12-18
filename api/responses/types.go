@@ -95,7 +95,8 @@ type Request struct {
 	ServiceTier        string      `json:"service_tier,omitzero"`
 	Stream             bool        `json:"stream,omitzero"`
 	// Extra holds members this package does not model. A key that names a
-	// modeled member replaces it.
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
@@ -121,6 +122,7 @@ type Item struct {
 	Summary          []ContentPart `json:"summary,omitzero"`
 	EncryptedContent string        `json:"encrypted_content,omitzero"`
 
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 	Raw   jsontext.Value            `json:"-"`
 }
@@ -149,27 +151,29 @@ func (c Content) String() string {
 
 // ContentPart is one element of a content, summary or output list.
 type ContentPart struct {
-	Type     string                    `json:"type"`
-	Text     string                    `json:"text,omitzero"`
-	Refusal  string                    `json:"refusal,omitzero"`
-	ImageURL string                    `json:"image_url,omitzero"`
-	Detail   string                    `json:"detail,omitzero"`
-	FileID   string                    `json:"file_id,omitzero"`
-	FileData string                    `json:"file_data,omitzero"`
-	FileURL  string                    `json:"file_url,omitzero"`
-	Filename string                    `json:"filename,omitzero"`
-	Extra    map[string]jsontext.Value `json:",embed"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitzero"`
+	Refusal  string `json:"refusal,omitzero"`
+	ImageURL string `json:"image_url,omitzero"`
+	Detail   string `json:"detail,omitzero"`
+	FileID   string `json:"file_id,omitzero"`
+	FileData string `json:"file_data,omitzero"`
+	FileURL  string `json:"file_url,omitzero"`
+	Filename string `json:"filename,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Tool is a function tool, or a built-in tool (web_search, ...) when Type
 // is not "function"; built-in settings go in Extra.
 type Tool struct {
-	Type        string                    `json:"type"`
-	Name        string                    `json:"name,omitzero"`
-	Description string                    `json:"description,omitzero"`
-	Parameters  jsontext.Value            `json:"parameters,omitzero"`
-	Strict      *bool                     `json:"strict,omitzero"`
-	Extra       map[string]jsontext.Value `json:",embed"`
+	Type        string         `json:"type"`
+	Name        string         `json:"name,omitzero"`
+	Description string         `json:"description,omitzero"`
+	Parameters  jsontext.Value `json:"parameters,omitzero"`
+	Strict      *bool          `json:"strict,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ToolChoice is a mode ("auto", "none", "required"), a function by Name,
@@ -203,16 +207,17 @@ type Format struct {
 
 // Response is a whole reply, and the response object in lifecycle events.
 type Response struct {
-	ID                string                    `json:"id"`
-	Object            string                    `json:"object,omitzero"`
-	Model             string                    `json:"model"`
-	Status            string                    `json:"status,omitzero"` // completed | incomplete | failed | in_progress
-	Output            []Item                    `json:"output"`
-	Usage             Usage                     `json:"usage,omitzero"`
-	Error             ErrorBody                 `json:"error,omitzero"`
-	IncompleteDetails IncompleteDetails         `json:"incomplete_details,omitzero"`
-	ServiceTier       string                    `json:"service_tier,omitzero"`
-	Extra             map[string]jsontext.Value `json:",embed"`
+	ID                string            `json:"id"`
+	Object            string            `json:"object,omitzero"`
+	Model             string            `json:"model"`
+	Status            string            `json:"status,omitzero"` // completed | incomplete | failed | in_progress
+	Output            []Item            `json:"output"`
+	Usage             Usage             `json:"usage,omitzero"`
+	Error             ErrorBody         `json:"error,omitzero"`
+	IncompleteDetails IncompleteDetails `json:"incomplete_details,omitzero"`
+	ServiceTier       string            `json:"service_tier,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // IncompleteDetails says why a response stopped early.

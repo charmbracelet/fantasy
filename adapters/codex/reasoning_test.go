@@ -46,7 +46,7 @@ func client(t *testing.T) (*responses.Client, *bodies) {
 		rt = fantasytest.Replay(t, path)
 	}
 	b := &bodies{rt: rt}
-	c := codex.New(tok, account)
+	c := codex.New(codex.Config{AccessToken: tok, AccountID: account})
 	c.Transport.HTTP = &http.Client{Transport: b}
 	return c, b
 }

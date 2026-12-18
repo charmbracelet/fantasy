@@ -87,8 +87,9 @@ type Request struct {
 	GenerationConfig  *GenerationConfig `json:"generationConfig,omitzero"`
 	CachedContent     string            `json:"cachedContent,omitzero"`
 	// Extra holds members this package does not model (safetySettings,
-	// labels, serviceTier, ...). A key that names a modeled member
-	// replaces it.
+	// labels, serviceTier, ...).
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
@@ -112,6 +113,8 @@ type Part struct {
 	FunctionResponse *FunctionResponse `json:"functionResponse,omitzero"`
 	// Extra holds unmodeled members (executableCode, codeExecutionResult,
 	// videoMetadata, ...).
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 	// Raw, when set, is written verbatim instead of the fields: a provider
 	// part replayed as received.
@@ -140,9 +143,10 @@ type FileData struct {
 // FunctionCall is a tool call made by the model. ID is set by Gemini 3
 // and later; older models leave it empty.
 type FunctionCall struct {
-	ID    string                    `json:"id,omitzero"`
-	Name  string                    `json:"name"`
-	Args  jsontext.Value            `json:"args,omitzero"`
+	ID   string         `json:"id,omitzero"`
+	Name string         `json:"name"`
+	Args jsontext.Value `json:"args,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
@@ -153,10 +157,13 @@ type FunctionCall struct {
 // multi-megabyte results dominated encoding; a Response set by an
 // Adapter wins.
 type FunctionResponse struct {
-	ID       string                    `json:"id,omitzero"`
-	Name     string                    `json:"name"`
-	Response jsontext.Value            `json:"response"`
-	Extra    map[string]jsontext.Value `json:",embed"` // parts, willContinue, scheduling
+	ID       string         `json:"id,omitzero"`
+	Name     string         `json:"name"`
+	Response jsontext.Value `json:"response"`
+	// Extra holds members this struct does not model (parts, willContinue, scheduling).
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 
 	text  string // result text when Response is empty
 	isErr bool
@@ -165,24 +172,27 @@ type FunctionResponse struct {
 // Tool holds function declarations, or a built-in tool in Extra
 // ({"googleSearch":{}}, {"codeExecution":{}}, {"urlContext":{}}).
 type Tool struct {
-	FunctionDeclarations []FunctionDeclaration     `json:"functionDeclarations,omitzero"`
-	Extra                map[string]jsontext.Value `json:",embed"`
+	FunctionDeclarations []FunctionDeclaration `json:"functionDeclarations,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // FunctionDeclaration describes a client tool. ParametersJSONSchema takes
 // JSON Schema; Parameters is the older OpenAPI subset.
 type FunctionDeclaration struct {
-	Name                 string                    `json:"name"`
-	Description          string                    `json:"description,omitzero"`
-	ParametersJSONSchema jsontext.Value            `json:"parametersJsonSchema,omitzero"`
-	Parameters           jsontext.Value            `json:"parameters,omitzero"`
-	Extra                map[string]jsontext.Value `json:",embed"`
+	Name                 string         `json:"name"`
+	Description          string         `json:"description,omitzero"`
+	ParametersJSONSchema jsontext.Value `json:"parametersJsonSchema,omitzero"`
+	Parameters           jsontext.Value `json:"parameters,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ToolConfig says how the model may use tools.
 type ToolConfig struct {
-	FunctionCallingConfig *FunctionCallingConfig    `json:"functionCallingConfig,omitzero"`
-	Extra                 map[string]jsontext.Value `json:",embed"`
+	FunctionCallingConfig *FunctionCallingConfig `json:"functionCallingConfig,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // FunctionCallingConfig is the function calling mode and, for ANY, the
@@ -194,15 +204,16 @@ type FunctionCallingConfig struct {
 
 // GenerationConfig holds sampling, output format and thinking settings.
 type GenerationConfig struct {
-	MaxOutputTokens    int                       `json:"maxOutputTokens,omitzero"`
-	Temperature        *float64                  `json:"temperature,omitzero"`
-	TopP               *float64                  `json:"topP,omitzero"`
-	TopK               *int                      `json:"topK,omitzero"`
-	StopSequences      []string                  `json:"stopSequences,omitzero"`
-	ResponseMimeType   string                    `json:"responseMimeType,omitzero"`
-	ResponseJSONSchema jsontext.Value            `json:"responseJsonSchema,omitzero"`
-	ThinkingConfig     *ThinkingConfig           `json:"thinkingConfig,omitzero"`
-	Extra              map[string]jsontext.Value `json:",embed"`
+	MaxOutputTokens    int             `json:"maxOutputTokens,omitzero"`
+	Temperature        *float64        `json:"temperature,omitzero"`
+	TopP               *float64        `json:"topP,omitzero"`
+	TopK               *int            `json:"topK,omitzero"`
+	StopSequences      []string        `json:"stopSequences,omitzero"`
+	ResponseMimeType   string          `json:"responseMimeType,omitzero"`
+	ResponseJSONSchema jsontext.Value  `json:"responseJsonSchema,omitzero"`
+	ThinkingConfig     *ThinkingConfig `json:"thinkingConfig,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ThinkingConfig sets a token budget (Gemini 2.5) or a level (Gemini 3
@@ -225,24 +236,29 @@ type Response struct {
 	// chunk repeats the running totals, so only the last is parsed.
 	usageRaw []byte
 	// Error is an in-stream failure; it is not part of a normal response.
-	Error *Status                   `json:"error,omitzero"`
+	Error *Status `json:"error,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Candidate is one generated reply; the client reads only the first.
 type Candidate struct {
-	Content       Content                   `json:"content,omitzero"`
-	FinishReason  string                    `json:"finishReason,omitzero"`
-	FinishMessage string                    `json:"finishMessage,omitzero"`
-	Index         int                       `json:"index,omitzero"`
-	Extra         map[string]jsontext.Value `json:",embed"` // safetyRatings, groundingMetadata, ...
+	Content       Content `json:"content,omitzero"`
+	FinishReason  string  `json:"finishReason,omitzero"`
+	FinishMessage string  `json:"finishMessage,omitzero"`
+	Index         int     `json:"index,omitzero"`
+	// Extra holds members this struct does not model (safetyRatings, groundingMetadata,).
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // PromptFeedback reports a prompt blocked before generation.
 type PromptFeedback struct {
-	BlockReason        string                    `json:"blockReason,omitzero"`
-	BlockReasonMessage string                    `json:"blockReasonMessage,omitzero"`
-	Extra              map[string]jsontext.Value `json:",embed"`
+	BlockReason        string `json:"blockReason,omitzero"`
+	BlockReasonMessage string `json:"blockReasonMessage,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // UsageMetadata counts tokens, cumulatively per chunk. PromptTokenCount

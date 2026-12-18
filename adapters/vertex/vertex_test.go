@@ -362,3 +362,27 @@ func TestErrors(t *testing.T) {
 		})
 	}
 }
+
+// TestNoProject: NewGenerateContent("", "", auth) no longer means express
+// mode, which is NewGenerateContentExpress's job: both constructors
+// require a project and fail the request before sending it.
+func TestNoProject(t *testing.T) {
+	for _, location := range []string{"", "us-east5"} {
+		g := &fake{status: 200, body: geminiOK}
+		gc := vertex.NewGenerateContent("", location, static("tok"))
+		gc.Transport.HTTP = &http.Client{Transport: g}
+		a := &fake{status: 200, body: claudeOK}
+		ac := vertex.NewMessages("", location, static("tok"))
+		ac.Transport.HTTP = &http.Client{Transport: a}
+		for _, m := range []fantasy.Model{gc, ac} {
+			_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: "gemini-2.5-flash", MaxTokens: 1, Messages: history()})
+			fe, ok := errors.AsType[*fantasy.Error](err)
+			if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.Param != "project" {
+				t.Errorf("%T location %q: %#v", m, location, err)
+			}
+		}
+		if g.n != 0 || a.n != 0 {
+			t.Errorf("location %q: sent %d and %d requests", location, g.n, a.n)
+		}
+	}
+}

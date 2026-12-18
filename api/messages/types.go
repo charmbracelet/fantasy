@@ -65,8 +65,9 @@ type Request struct {
 	Thinking      *Thinking     `json:"thinking,omitzero"`
 	OutputConfig  *OutputConfig `json:"output_config,omitzero"`
 	Metadata      *Metadata     `json:"metadata,omitzero"`
-	// Extra holds members this package does not model. A key that names a
-	// modeled member replaces it.
+	// Extra holds members this package does not model.
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
@@ -113,8 +114,9 @@ type ContentBlock struct {
 
 	CacheControl *CacheControl `json:"cache_control,omitzero"`
 
-	// Extra holds unmodeled members of a modeled block (citations, caller);
-	// a key that names a modeled member replaces it.
+	// Extra holds unmodeled members of a modeled block (citations, caller):
+	// A key naming a modeled member replaces it; a nil or empty value
+	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 	// Raw is the whole block when Type is not modeled (server_tool_use,
 	// web_search_tool_result, computer use, ...); see opaque.
@@ -126,8 +128,9 @@ type Source struct {
 	Type      string `json:"type"` // base64 | url | text
 	MediaType string `json:"media_type,omitzero"`
 	// Data is base64 for type base64 and plain text for type text.
-	Data  string                    `json:"data,omitzero"`
-	URL   string                    `json:"url,omitzero"`
+	Data string `json:"data,omitzero"`
+	URL  string `json:"url,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
 
@@ -143,9 +146,10 @@ type Tool struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitzero"`
 	// InputSchema is sent verbatim.
-	InputSchema  jsontext.Value            `json:"input_schema,omitzero"`
-	CacheControl *CacheControl             `json:"cache_control,omitzero"`
-	Extra        map[string]jsontext.Value `json:",embed"`
+	InputSchema  jsontext.Value `json:"input_schema,omitzero"`
+	CacheControl *CacheControl  `json:"cache_control,omitzero"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // ToolChoice says how the model may use tools.
@@ -181,24 +185,26 @@ type Metadata struct {
 
 // Response is a non-streaming reply, and the message in message_start.
 type Response struct {
-	ID           string                    `json:"id"`
-	Type         string                    `json:"type"`
-	Role         string                    `json:"role"`
-	Model        string                    `json:"model"`
-	Content      Content                   `json:"content"`
-	StopReason   string                    `json:"stop_reason,omitzero"`
-	StopSequence string                    `json:"stop_sequence,omitzero"`
-	Usage        Usage                     `json:"usage"`
-	Extra        map[string]jsontext.Value `json:",embed"`
+	ID           string  `json:"id"`
+	Type         string  `json:"type"`
+	Role         string  `json:"role"`
+	Model        string  `json:"model"`
+	Content      Content `json:"content"`
+	StopReason   string  `json:"stop_reason,omitzero"`
+	StopSequence string  `json:"stop_sequence,omitzero"`
+	Usage        Usage   `json:"usage"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // Usage counts tokens. InputTokens excludes cache reads and writes.
 type Usage struct {
-	InputTokens              int64                     `json:"input_tokens,omitzero"`
-	CacheCreationInputTokens int64                     `json:"cache_creation_input_tokens,omitzero"`
-	CacheReadInputTokens     int64                     `json:"cache_read_input_tokens,omitzero"`
-	OutputTokens             int64                     `json:"output_tokens"`
-	Extra                    map[string]jsontext.Value `json:",embed"`
+	InputTokens              int64 `json:"input_tokens,omitzero"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens,omitzero"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens,omitzero"`
+	OutputTokens             int64 `json:"output_tokens"`
+	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // StreamEvent is one SSE payload. Fields are values, not pointers, so the

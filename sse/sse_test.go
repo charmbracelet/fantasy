@@ -2,6 +2,7 @@ package sse
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -133,6 +134,37 @@ func TestReaderCommentsMidEvent(t *testing.T) {
 		}
 		if r.Err() != nil || strings.Join(got, ",") != want {
 			t.Errorf("comments %v: %q %v", comments, got, r.Err())
+		}
+	}
+}
+
+// TestWriterRejectsNewlines: a newline in the name or data would end the
+// line and start a second event, so nothing is written and ErrNewline is
+// returned.
+func TestWriterRejectsNewlines(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"e", "a\nb"},
+		{"e", "a\r\nb"},
+		{"e", "a\rb"},
+		{"a\nb", "ok"},
+		{"a\rb", "ok"},
+	} {
+		var buf bytes.Buffer
+		w := NewWriter(&buf)
+		err := w.Event(tc.name, []byte(tc.data))
+		if !errors.Is(err, ErrNewline) {
+			t.Errorf("Event(%q, %q): got %v, want ErrNewline", tc.name, tc.data, err)
+		}
+		r := NewReader(&buf)
+		if r.Next() {
+			t.Errorf("Event(%q, %q) wrote an event: %q", tc.name, tc.data, buf.Bytes())
+		}
+		// The writer still works afterwards.
+		if err := w.Event("e", []byte("ok")); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

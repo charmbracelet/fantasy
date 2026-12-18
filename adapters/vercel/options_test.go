@@ -76,3 +76,20 @@ func TestToolCache(t *testing.T) {
 		}
 	}
 }
+
+// TestProducerSanitizes: ":" and "#" delimit a Producer's parts, so a
+// format carrying them is written with "_" in their place, exactly as the
+// decoder's producer does; before, Producer("a:b", m) built a Producer
+// that split into other parts and never matched on replay.
+func TestProducerSanitizes(t *testing.T) {
+	for format, safe := range map[string]string{
+		vercel.FormatAnthropic:  vercel.FormatAnthropic,
+		"anthropic-claude-v1:x": "anthropic-claude-v1_x",
+		"a:b#c":                 "a_b_c",
+		"##":                    "__",
+	} {
+		if got, want := vercel.Producer(format, "m"), fantasy.ProducerOf(vercel.Name+"/"+safe, "m"); got != want {
+			t.Errorf("Producer(%q) = %q, want %q", format, got, want)
+		}
+	}
+}

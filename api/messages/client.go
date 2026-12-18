@@ -34,7 +34,8 @@ type Adapter struct {
 	// Events reads a 2xx streaming body; nil means SSE. A 2xx body with
 	// Content-Type application/json is always one Response.
 	Events func(body io.Reader) sse.Source
-	// Error classifies a non-2xx response; nil means Anthropic's error body.
+	// Error classifies a non-2xx response; nil, or a nil result, means
+	// Anthropic's error body.
 	Error func(*transport.StatusError) *fantasy.Error
 }
 
@@ -118,7 +119,9 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	resp, err := tc.Post(ctx, API, path, body, h, release)
 	if err != nil {
 		if se, ok := errors.AsType[*transport.StatusError](err); ok && c.Adapter.Error != nil {
-			return nil, c.Adapter.Error(se)
+			if fe := c.Adapter.Error(se); fe != nil {
+				return nil, fe
+			}
 		}
 		return nil, statusError(err)
 	}

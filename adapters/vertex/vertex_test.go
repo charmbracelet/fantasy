@@ -74,11 +74,14 @@ func history() []fantasy.Message {
 }
 
 func TestGeminiRequest(t *testing.T) {
-	for _, tc := range []struct{ location, model, url string }{
-		{"us-east5", "gemini-2.5-flash", "https://us-east5-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-east5/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse"},
-		{"global", "gemini-2.5-pro", "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"},
-		{"us", "publishers/google/models/gemini-3-pro", "https://aiplatform.us.rep.googleapis.com/v1beta1/projects/p/locations/us/publishers/google/models/gemini-3-pro:streamGenerateContent?alt=sse"},
-		{"us-central1", "projects/q/locations/us-central1/endpoints/123", "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/q/locations/us-central1/endpoints/123:streamGenerateContent?alt=sse"},
+	for _, tc := range []struct {
+		location, model, url string
+		ids                  bool // Gemini 3 and later keep call ids
+	}{
+		{"us-east5", "gemini-2.5-flash", "https://us-east5-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-east5/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse", false},
+		{"global", "gemini-3.1-flash-lite", "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google/models/gemini-3.1-flash-lite:streamGenerateContent?alt=sse", true},
+		{"us", "publishers/google/models/gemini-3-pro", "https://aiplatform.us.rep.googleapis.com/v1beta1/projects/p/locations/us/publishers/google/models/gemini-3-pro:streamGenerateContent?alt=sse", true},
+		{"us-central1", "projects/q/locations/us-central1/endpoints/123", "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/q/locations/us-central1/endpoints/123:streamGenerateContent?alt=sse", false},
 	} {
 		f := &fake{status: 200, body: geminiOK}
 		c := vertex.NewGemini("p", tc.location, static("tok"))
@@ -106,10 +109,14 @@ func TestGeminiRequest(t *testing.T) {
 		if err := json.Unmarshal(f.sent, &body); err != nil {
 			t.Fatalf("%v: %s", err, f.sent)
 		}
+		call, res := `{"name":"weather","args":{"city":"Paris"}}`, `{"name":"weather","response":{"output":"40 C"}}`
+		if tc.ids {
+			call, res = `{"id":"call_1",`+call[1:], `{"id":"call_1",`+res[1:]
+		}
 		if len(body.Contents) != 3 || body.Labels["team"] != "x" ||
-			string(body.Contents[1].Parts[0]["functionCall"]) != `{"name":"weather","args":{"city":"Paris"}}` ||
-			string(body.Contents[2].Parts[0]["functionResponse"]) != `{"name":"weather","response":{"output":"40 C"}}` {
-			t.Errorf("body %s", f.sent)
+			string(body.Contents[1].Parts[0]["functionCall"]) != call ||
+			string(body.Contents[2].Parts[0]["functionResponse"]) != res {
+			t.Errorf("%s body %s", tc.model, f.sent)
 		}
 	}
 }
@@ -176,7 +183,7 @@ func TestExpress(t *testing.T) {
 	const base = "https://aiplatform.googleapis.com/v1beta1/"
 	for _, tc := range []struct{ model, cache, url, sentCache string }{
 		{"gemini-2.5-flash-lite", "c", base + "publishers/google/models/gemini-2.5-flash-lite:streamGenerateContent?alt=sse", "cachedContents/c"},
-		{"models/gemini-3-flash", "cachedContents/c", base + "publishers/google/models/gemini-3-flash:streamGenerateContent?alt=sse", "cachedContents/c"},
+		{"models/gemini-3-flash", "cachedContents/c", base + "models/gemini-3-flash:streamGenerateContent?alt=sse", "cachedContents/c"},
 		{"google/gemini-3-flash", "", base + "publishers/google/models/gemini-3-flash:streamGenerateContent?alt=sse", ""},
 		{"projects/q/locations/l/endpoints/1", "projects/q/locations/l/cachedContents/c", base + "projects/q/locations/l/endpoints/1:streamGenerateContent?alt=sse", "projects/q/locations/l/cachedContents/c"},
 	} {
@@ -196,7 +203,8 @@ func TestExpress(t *testing.T) {
 		var body struct {
 			CachedContent string `json:"cachedContent"`
 		}
-		if err := json.Unmarshal(f.sent, &body); err != nil || body.CachedContent != tc.sentCache || bytes.Contains(f.sent, []byte(`"id"`)) {
+		ids := !strings.Contains(tc.model, "endpoints") && !strings.Contains(tc.model, "2.5")
+		if err := json.Unmarshal(f.sent, &body); err != nil || body.CachedContent != tc.sentCache || bytes.Contains(f.sent, []byte(`"id"`)) != ids {
 			t.Errorf("body %s", f.sent)
 		}
 	}
@@ -310,6 +318,9 @@ func TestErrors(t *testing.T) {
 	const quota = `{"error":{"code":429,"message":"Quota exceeded for aiplatform.googleapis.com/generate_content_requests_per_minute_per_project_per_base_model.","status":"RESOURCE_EXHAUSTED"}}`
 	const denied = `{"error":{"code":403,"message":"Permission 'aiplatform.endpoints.predict' denied on resource.","status":"PERMISSION_DENIED"}}`
 	const missing = `{"error":{"code":404,"message":"Publisher Model ` + "`x`" + ` was not found.","status":"NOT_FOUND"}}`
+	// Recorded live from streamRawPredict: Vertex wraps its own errors in an array.
+	const noAccess = "[{\n  \"error\": {\n    \"code\": 404,\n    \"message\": \"Publisher model `projects/p/locations/us-east5/publishers/anthropic/models/claude-haiku-4-5@20251001` was not found or your project does not have access to it.\",\n    \"status\": \"NOT_FOUND\"\n  }\n}\n]"
+	const badToken = "[{\n  \"error\": {\n    \"code\": 401,\n    \"message\": \"Request had invalid authentication credentials.\",\n    \"status\": \"UNAUTHENTICATED\",\n    \"details\": [{\"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\", \"reason\": \"CREDENTIALS_MISSING\"}]\n  }\n}\n]"
 	const overloaded = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
 	const long = `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}`
 	for _, tc := range []struct {
@@ -326,6 +337,8 @@ func TestErrors(t *testing.T) {
 		{"claude quota", true, 429, quota, messages.API, fantasy.ErrRateLimit},
 		{"claude denied", true, 403, denied, messages.API, fantasy.ErrAuth},
 		{"claude not found", true, 404, missing, messages.API, fantasy.ErrNotFound},
+		{"claude no access", true, 404, noAccess, messages.API, fantasy.ErrNotFound},
+		{"claude bad token", true, 401, badToken, messages.API, fantasy.ErrAuth},
 		{"claude overloaded", true, 529, overloaded, messages.API, fantasy.ErrOverloaded},
 		{"claude too long", true, 400, long, messages.API, fantasy.ErrContextOverflow},
 	} {
@@ -343,7 +356,7 @@ func TestErrors(t *testing.T) {
 			}
 			_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: "x", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}})
 			fe, ok := errors.AsType[*fantasy.Error](err)
-			if !ok || fe.Kind != tc.kind || fe.API != tc.api || fe.Status != tc.status || fe.Message == "" {
+			if !ok || fe.Kind != tc.kind || fe.API != tc.api || fe.Status != tc.status || fe.Message == "" || fe.Message == http.StatusText(tc.status) {
 				t.Errorf("%#v", err)
 			}
 		})

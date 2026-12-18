@@ -32,7 +32,7 @@ func TestConformanceGemini(t *testing.T) {
 	providertest.Run(t, providertest.Target{
 		Name:   "vertex-gemini",
 		API:    generatecontent.API,
-		Model:  "gemini-2.5-flash",
+		Model:  "gemini-3.1-flash-lite",
 		KeyEnv: tokenEnv,
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
 			c := vertex.NewGemini(project(), "global", static(key))
@@ -50,13 +50,17 @@ func TestConformanceGemini(t *testing.T) {
 	})
 }
 
-// TestConformanceExpress replays testdata/cassettes/v2/vertex-gemini-express,
-// recorded with a Vertex express-mode key in FANTASY_VERTEX_API_KEY.
+// TestConformanceExpress records testdata/cassettes/v2/vertex-gemini-express
+// with a Vertex express-mode key in FANTASY_VERTEX_API_KEY. It is live-only
+// until a key Vertex accepts exists and cassettes are committed.
 func TestConformanceExpress(t *testing.T) {
+	if !providertest.Recording() {
+		t.Skip("live only: no vertex-gemini-express cassettes yet; record with -tags live and a Vertex express key in FANTASY_VERTEX_API_KEY")
+	}
 	providertest.Run(t, providertest.Target{
 		Name:   "vertex-gemini-express",
 		API:    generatecontent.API,
-		Model:  "gemini-2.5-flash-lite",
+		Model:  "gemini-3.1-flash-lite",
 		KeyEnv: "FANTASY_VERTEX_API_KEY",
 		New: func(key string, rt http.RoundTripper) fantasy.Model {
 			c := vertex.NewGeminiExpress(key)

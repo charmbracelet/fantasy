@@ -121,16 +121,19 @@ func geminiAdapter(project, location string, express bool) generatecontent.Adapt
 		if err != nil {
 			return "", err
 		}
-		// Vertex answers 400 to function call and response ids (v1 strips
-		// them too); calls pair with responses by order and name.
-		for i := range w.Contents {
-			for j := range w.Contents[i].Parts {
-				p := &w.Contents[i].Parts[j]
-				if p.FunctionCall != nil {
-					p.FunctionCall.ID = ""
-				}
-				if p.FunctionResponse != nil {
-					p.FunctionResponse.ID = ""
+		// Gemini 3 issues ids and takes them back (checked live); v1 found
+		// Vertex answering 400 to ids before that, so older models and
+		// unversioned endpoints get them stripped and pair by order and name.
+		if generatecontent.Generation(w.Model) < 3 {
+			for i := range w.Contents {
+				for j := range w.Contents[i].Parts {
+					p := &w.Contents[i].Parts[j]
+					if p.FunctionCall != nil {
+						p.FunctionCall.ID = ""
+					}
+					if p.FunctionResponse != nil {
+						p.FunctionResponse.ID = ""
+					}
 				}
 			}
 		}
@@ -141,10 +144,10 @@ func geminiAdapter(project, location string, express bool) generatecontent.Adapt
 
 // AnthropicAdapter returns the Vertex hooks for Messages. Like Anthropic's
 // Vertex SDK middleware, it moves the model into the path, removes any
-// model member and adds anthropic_version to the body; anthropic-beta stays a header, which
-// Vertex reads.
+// model member and adds anthropic_version to the body; anthropic-beta stays
+// a header, which Vertex reads.
 func AnthropicAdapter(project, location string) messages.Adapter {
-	return messages.Adapter{Prepare: func(_ context.Context, w *messages.Request, _ http.Header) (string, error) {
+	return messages.Adapter{Error: anthropicError, Prepare: func(_ context.Context, w *messages.Request, _ http.Header) (string, error) {
 		name, err := resource(project, location, "anthropic", w.Model, false)
 		if err != nil {
 			return "", err
@@ -171,7 +174,8 @@ func AnthropicAdapter(project, location string) messages.Adapter {
 // resource is the model's resource name, resolved as genai's tModel and
 // tModelFullName do: "projects/..." as given, "publishers/..." under the
 // project, "models/x" and a bare id under publisher, and "pub/x" as
-// publishers/pub/models/x. Express mode leaves the project out.
+// publishers/pub/models/x. Express mode leaves the project out and keeps
+// "models/x" as given.
 func resource(project, location, publisher, model string, express bool) (string, error) {
 	switch {
 	case model == "":
@@ -186,7 +190,9 @@ func resource(project, location, publisher, model string, express bool) (string,
 	switch {
 	case strings.HasPrefix(model, "publishers/"):
 	case strings.HasPrefix(model, "models/"):
-		model = "publishers/" + publisher + "/" + model
+		if !express { // genai keeps models/x when there is no project
+			model = "publishers/" + publisher + "/" + model
+		}
 	case strings.Contains(model, "/"):
 		pub, id, _ := strings.Cut(model, "/")
 		model = "publishers/" + pub + "/models/" + id

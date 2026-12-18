@@ -21,7 +21,7 @@ const skipThinking = "gpt-6-luna spends no reasoning tokens on 'What is 2 + 3?' 
 // TestConformance replays testdata/cassettes/v2/codex-*; record with
 // go test -tags live -run Conformance ./adapters/codex. Recording reads
 // FANTASY_OPENAI_OAUTH_ACCESS_TOKEN and FANTASY_OPENAI_OAUTH_ACCOUNT_ID;
-// the recorder scrubs both headers.
+// the recorder scrubs both headers and the user id the backend echoes.
 func TestConformance(t *testing.T) {
 	account := "replay-account"
 	if providertest.Recording() {
@@ -54,8 +54,7 @@ func TestConformance(t *testing.T) {
 }
 
 // TestCassettesScrubbed guards the recordings: the backend echoes the
-// ChatGPT user id as safety_identifier, which must be redacted by hand
-// after recording (user-redacted).
+// ChatGPT user id as safety_identifier, which cassette.Recorder redacts.
 func TestCassettesScrubbed(t *testing.T) {
 	userID := regexp.MustCompile(`user-[A-Za-z0-9]{16,}`)
 	files, _ := filepath.Glob("../../testdata/cassettes/v2/codex*/*.json")
@@ -65,7 +64,7 @@ func TestCassettesScrubbed(t *testing.T) {
 			t.Fatal(err)
 		}
 		if m := userID.Find(b); m != nil {
-			t.Errorf("%s holds a ChatGPT user id; replace it with user-redacted", f)
+			t.Errorf("%s holds a ChatGPT user id; check cassette.Recorder.Redact", f)
 		}
 	}
 }

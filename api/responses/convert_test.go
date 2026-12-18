@@ -105,7 +105,7 @@ func TestConvertOptions(t *testing.T) {
 	sameJSON(t, got, `{"model":"m","input":[{"role":"developer","content":"a\n\nb"},{"role":"user","content":[{"type":"input_text","text":"hi"}]}],
 		"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{}},"strict":true},{"type":"web_search","search_context_size":"low"}],
 		"tool_choice":{"type":"function","name":"f"},"parallel_tool_calls":false,"max_output_tokens":100,"max_tool_calls":2,"temperature":0.5,
-		"reasoning":{"effort":"minimal"},"text":{"verbosity":"low"},"store":true,"user":"u","safety_identifier":"s","prompt_cache_key":"k","service_tier":"flex","truncation":"auto"}`)
+		"reasoning":{"effort":"minimal","summary":"auto"},"text":{"verbosity":"low"},"store":true,"user":"u","safety_identifier":"s","prompt_cache_key":"k","service_tier":"flex","truncation":"auto"}`)
 }
 
 func TestConvertStored(t *testing.T) {
@@ -126,7 +126,6 @@ func TestConvertStored(t *testing.T) {
 }
 
 func TestConvertErrors(t *testing.T) {
-	yes := true
 	topK := 3
 	asst := fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.TextPart("a")}}
 	for name, tc := range map[string]struct {
@@ -136,8 +135,7 @@ func TestConvertErrors(t *testing.T) {
 	}{
 		"stop":                 {fantasy.Request{Stop: []string{"x"}}, nil, "stop"},
 		"top_k":                {fantasy.Request{TopK: &topK}, nil, "top_k"},
-		"previous unstored":    {fantasy.Request{}, &Options{PreviousResponseID: "resp_1"}, "previous_response_id"},
-		"previous and history": {fantasy.Request{Messages: []fantasy.Message{fantasy.User("q"), asst}}, &Options{PreviousResponseID: "resp_1", Store: &yes}, "previous_response_id"},
+		"previous and history": {fantasy.Request{Messages: []fantasy.Message{fantasy.User("q"), asst}}, &Options{PreviousResponseID: "resp_1"}, "previous_response_id"},
 		"named without name":   {fantasy.Request{ToolChoice: fantasy.ToolChoice{Mode: fantasy.ToolNamed}}, nil, "tool_choice"},
 		"system file":          {fantasy.Request{System: []fantasy.Part{fantasy.FilePart("image/png", nil)}}, nil, "instructions"},
 		"audio":                {fantasy.Request{Messages: []fantasy.Message{{Role: fantasy.RoleUser, Parts: []fantasy.Part{fantasy.FilePart("audio/wav", nil)}}}}, nil, "input"},
@@ -150,9 +148,56 @@ func TestConvertErrors(t *testing.T) {
 			}
 		})
 	}
-	r := fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("next")}}
-	if w, err := NewRequest(&r, &Options{PreviousResponseID: "resp_1", Store: &yes}); err != nil || w.PreviousResponseID != "resp_1" {
-		t.Fatalf("%v", err)
+}
+
+// TestPreviousResponse covers continuing a stored parent: store applies to
+// the new response only, and tool results may answer the parent's calls.
+func TestPreviousResponse(t *testing.T) {
+	yes := true
+	result := fantasy.Message{Role: fantasy.RoleTool, Parts: []fantasy.Part{fantasy.ToolResultPart(fantasy.ToolResult{CallID: "call_1", Parts: []fantasy.Part{fantasy.TextPart("2")}})}}
+	for name, tc := range map[string]struct {
+		msgs  []fantasy.Message
+		store *bool
+		want  string
+	}{
+		"user turn, unstored": {[]fantasy.Message{fantasy.User("next")}, nil,
+			`{"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"next"}]}],"store":false,"previous_response_id":"resp_1"}`},
+		"tool results, stored": {[]fantasy.Message{result, fantasy.User("and then?")}, &yes,
+			`{"model":"m","input":[{"type":"function_call_output","call_id":"call_1","output":"2"},{"role":"user","content":[{"type":"input_text","text":"and then?"}]}],"store":true,"previous_response_id":"resp_1"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &fantasy.Request{Model: "m", Messages: tc.msgs}
+			sameJSON(t, encodeJSON(t, r, &Options{PreviousResponseID: "resp_1", Store: tc.store}), tc.want)
+		})
+	}
+}
+
+// TestReasoningConfig checks include follows the effective reasoning
+// config, whichever of Request.Reasoning and Options.Effort set it.
+func TestReasoningConfig(t *testing.T) {
+	yes := true
+	none := &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}
+	for name, tc := range map[string]struct {
+		rc   *fantasy.ReasoningConfig
+		opts Options
+		want string
+	}{
+		"effort option alone":    {nil, Options{Effort: "xhigh"}, `"reasoning":{"effort":"xhigh","summary":"auto"},"include":["reasoning.encrypted_content"]`},
+		"effort overrides none":  {none, Options{Effort: "low"}, `"reasoning":{"effort":"low","summary":"auto"},"include":["reasoning.encrypted_content"]`},
+		"none":                   {none, Options{}, `"reasoning":{"effort":"none"},"store"`},
+		"none with summary none": {none, Options{ReasoningSummary: "none"}, `"reasoning":{"effort":"none"},"store"`},
+		"none overrides level":   {&fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}, Options{Effort: "none"}, `"reasoning":{"effort":"none"},"store"`},
+		"default level":          {&fantasy.ReasoningConfig{}, Options{}, `"reasoning":{"summary":"auto"},"include":["reasoning.encrypted_content"]`},
+		"summary none":           {&fantasy.ReasoningConfig{}, Options{ReasoningSummary: "none"}, `"reasoning":{},"include":["reasoning.encrypted_content"]`},
+		"stored":                 {nil, Options{Effort: "low", Store: &yes}, `"reasoning":{"effort":"low","summary":"auto"},"store":true`},
+		"include not doubled":    {&fantasy.ReasoningConfig{}, Options{Include: []string{IncludeEncryptedReasoning}}, `"include":["reasoning.encrypted_content"],"store"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := encodeJSON(t, &fantasy.Request{Model: "m", Reasoning: tc.rc}, &tc.opts)
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("%s\nwant %s", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -19,8 +19,10 @@ type Options struct {
 	// Store asks the API to keep the response. Nil sends false: history is
 	// replayed statelessly, with reasoning as encrypted_content.
 	Store *bool
-	// PreviousResponseID continues a stored response; it requires Store and
-	// a request holding only the new turn (no assistant or tool messages).
+	// PreviousResponseID continues a stored response. The request then
+	// holds only what is new: user messages, and tool results when the
+	// parent ended in calls; assistant history is rejected. Store applies to
+	// the new response, not the parent, so it may stay false.
 	PreviousResponseID string
 	// Include adds include values; reasoning.encrypted_content is added
 	// automatically when reasoning is requested without Store.
@@ -28,8 +30,8 @@ type Options struct {
 	// ReasoningSummary is auto, concise or detailed; empty is auto when
 	// Request.Reasoning is set. "none" omits it.
 	ReasoningSummary string
-	// Effort overrides the mapped reasoning effort, for levels fantasy has
-	// no name for.
+	// Effort sets reasoning.effort, overriding Request.Reasoning's level,
+	// for levels fantasy has no name for; it turns reasoning on by itself.
 	Effort string
 	// ReplayReasoningText sends reasoning that has no encrypted content
 	// back as reasoning_text, for servers that accept it (gpt-oss on vLLM,
@@ -94,12 +96,11 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 		Extra:              maps.Clone(r.Extra),
 	}
 	if w.PreviousResponseID != "" {
-		if !store {
-			return nil, invalid("previous_response_id", "previous_response_id needs Options.Store: an unstored response cannot be continued")
-		}
+		// The parent holds the history; replaying assistant turns would
+		// duplicate it. Tool results answer a parent that ended in calls.
 		for _, m := range r.Messages {
-			if m.Role != fantasy.RoleUser {
-				return nil, invalid("previous_response_id", "previous_response_id replaces history: send only the new user turn")
+			if m.Role == fantasy.RoleAssistant {
+				return nil, invalid("previous_response_id", "previous_response_id replaces history: send only new user and tool messages")
 			}
 		}
 	}
@@ -120,24 +121,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	if err := toolChoice(w, r.ToolChoice); err != nil {
 		return nil, err
 	}
-	if rc := r.Reasoning; rc != nil {
-		w.Reasoning = &Reasoning{Effort: effort(rc.Effort), Summary: opts.ReasoningSummary}
-		if w.Reasoning.Summary == "" && rc.Effort != fantasy.EffortNone {
-			w.Reasoning.Summary = "auto"
-		}
-		if w.Reasoning.Summary == "none" {
-			w.Reasoning.Summary = ""
-		}
-		if !store && rc.Effort != fantasy.EffortNone && !hasString(w.Include, IncludeEncryptedReasoning) {
-			w.Include = append(w.Include, IncludeEncryptedReasoning)
-		}
-	}
-	if opts.Effort != "" {
-		if w.Reasoning == nil {
-			w.Reasoning = &Reasoning{}
-		}
-		w.Reasoning.Effort = opts.Effort
-	}
+	reasoning(w, r.Reasoning, opts, store)
 	if o := r.Output; o != nil || opts.Verbosity != "" {
 		w.Text = &Text{Verbosity: opts.Verbosity}
 		if o != nil {
@@ -149,6 +133,33 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 		}
 	}
 	return w, nil
+}
+
+// reasoning sets reasoning and include from the effective config:
+// Request.Reasoning with Options.Effort overriding its level. Reasoning
+// that is on gets a summary, and without Store its encrypted content, so
+// stateless replay has something to send back.
+func reasoning(w *Request, rc *fantasy.ReasoningConfig, opts *Options, store bool) {
+	if rc == nil && opts.Effort == "" {
+		return
+	}
+	level := opts.Effort
+	if level == "" {
+		level = effort(rc.Effort)
+	}
+	w.Reasoning = &Reasoning{Effort: level, Summary: opts.ReasoningSummary}
+	if w.Reasoning.Summary == "none" {
+		w.Reasoning.Summary = "" // omitted, whatever the level
+	}
+	if level == "none" {
+		return
+	}
+	if w.Reasoning.Summary == "" && opts.ReasoningSummary == "" {
+		w.Reasoning.Summary = "auto"
+	}
+	if !store && !hasString(w.Include, IncludeEncryptedReasoning) {
+		w.Include = append(w.Include, IncludeEncryptedReasoning)
+	}
 }
 
 func hasString(s []string, v string) bool {

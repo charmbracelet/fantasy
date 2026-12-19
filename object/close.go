@@ -4,6 +4,8 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"unicode/utf8"
+
+	"charm.land/fantasy/v2/internal/jsonshape"
 )
 
 // closer turns a growing prefix of a JSON document into the longest valid
@@ -31,8 +33,8 @@ import (
 // verified) between calls. Bytes after the root value are ignored, or an
 // error when strict is set.
 type closer struct {
-	root   *shape // nil: any document
-	strict bool   // bytes after the root value are an error, not ignored
+	root   *jsonshape.Shape // nil: any document
+	strict bool             // bytes after the root value are an error, not ignored
 
 	buf     []byte // fed bytes not yet consumed
 	off     int    // start of the unconsumed token in buf
@@ -53,12 +55,12 @@ type closer struct {
 	err   error
 
 	key      []byte // raw token of the pending member name, quotes included
-	keyShape *shape
+	keyShape *jsonshape.Shape
 	name     []byte // scratch for decoded names
 }
 
 type frame struct {
-	shape *shape
+	shape *jsonshape.Shape
 	array bool
 	n     int // members emitted
 }
@@ -77,16 +79,10 @@ const (
 // maxDepth is encoding/json/jsontext's own nesting limit.
 const maxDepth = 10000
 
-func newCloser(schema jsontext.Value) (*closer, error) {
-	c := &closer{}
-	if len(schema) > 0 {
-		s, err := parseShape(schema)
-		if err != nil {
-			return nil, fmt.Errorf("object: schema: %w", err)
-		}
-		c.root = s
-	}
-	return c, nil
+// newCloser returns a closer for documents matching the parsed schema sh.
+// A nil shape accepts any document.
+func newCloser(sh *jsonshape.Shape) *closer {
+	return &closer{root: sh}
 }
 
 // reset starts a new document, keeping buffers and the schema.
@@ -253,12 +249,12 @@ func (c *closer) closeFrame() {
 }
 
 // valueShape is the schema of the value about to start.
-func (c *closer) valueShape() *shape {
+func (c *closer) valueShape() *jsonshape.Shape {
 	if len(c.stack) == 0 {
 		return c.root
 	}
 	if f := c.top(); f.array {
-		return f.shape.elem()
+		return f.shape.Elem()
 	}
 	return c.keyShape
 }
@@ -283,28 +279,28 @@ func (c *closer) prefix() {
 // value scans one value starting with b. It reports false when the value
 // is incomplete and the scan must wait for more bytes.
 func (c *closer) value(b byte) (done bool, err error) {
-	k := kindOf(b)
+	k := jsonshape.KindOf(b)
 	if k == 0 {
 		return false, c.fail("unexpected %q", b)
 	}
 	if s := c.valueShape(); s != nil {
-		if s.never {
+		if s.Never {
 			return false, c.fail("the schema allows no value here")
 		}
-		if k != kNull && !s.kinds.accepts(k) {
-			return false, c.fail("%s where the schema wants %s", k, s.kinds)
+		if k != jsonshape.KindNull && !s.Kinds.Accepts(k) {
+			return false, c.fail("%s where the schema wants %s", k, s.Kinds)
 		}
 	}
 	switch k {
-	case kObject, kArray:
+	case jsonshape.KindObject, jsonshape.KindArray:
 		if len(c.stack) >= maxDepth {
 			return false, c.fail("nesting too deep")
 		}
 		c.prefix()
 		c.out = append(c.out, b)
-		c.stack = append(c.stack, frame{shape: c.valueShape(), array: k == kArray})
+		c.stack = append(c.stack, frame{shape: c.valueShape(), array: k == jsonshape.KindArray})
 		c.state = sObjFirst
-		if k == kArray {
+		if k == jsonshape.KindArray {
 			c.state = sArrFirst
 		}
 		c.off++
@@ -313,9 +309,9 @@ func (c *closer) value(b byte) (done bool, err error) {
 	var tok []byte
 	var ok bool
 	switch k {
-	case kString:
+	case jsonshape.KindString:
 		tok, ok, err = c.str()
-	case kNumber:
+	case jsonshape.KindNumber:
 		tok, ok, err = c.number()
 	default:
 		tok, ok, err = c.literal()
@@ -323,9 +319,9 @@ func (c *closer) value(b byte) (done bool, err error) {
 	if err != nil || !ok {
 		return false, err
 	}
-	if k == kNumber {
-		if s := c.valueShape(); s != nil && s.kinds != 0 && s.kinds&kNumber == 0 && !validIntegral(tok) {
-			return false, c.fail("number %s where the schema wants %s", tok, s.kinds)
+	if k == jsonshape.KindNumber {
+		if s := c.valueShape(); s != nil && s.Kinds != 0 && s.Kinds&jsonshape.KindNumber == 0 && !jsonshape.ValidIntegral(tok) {
+			return false, c.fail("number %s where the schema wants %s", tok, s.Kinds)
 		}
 	}
 	c.prefix()
@@ -568,7 +564,7 @@ func (c *closer) setKey(tok []byte) error {
 		name = c.name
 	}
 	s := c.top().shape
-	child, ok := s.member(name)
+	child, ok := s.Member(name)
 	if !ok {
 		return c.fail("member %q is not in the schema", name)
 	}

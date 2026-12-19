@@ -1,4 +1,13 @@
-package object
+// Package jsonshape reads and checks the part of a JSON Schema that can be
+// enforced on JSON text without a Go type: kinds, members, required names,
+// items, additionalProperties and the anyOf/oneOf/allOf combinators.
+// Everything else (formats, bounds, enums, patterns) is left to the
+// provider or the caller.
+//
+// It uses encoding/json/jsontext alone, never encoding/json/v2's
+// reflection, so a program that validates JSON without decoding into a Go
+// type does not link that machinery.
+package jsonshape
 
 import (
 	"bytes"
@@ -9,46 +18,51 @@ import (
 	"strings"
 )
 
-// kindSet is a set of JSON value kinds a schema allows. The empty set
+// KindSet is a set of JSON value kinds a schema allows. The empty set
 // means the schema does not constrain the kind.
-type kindSet uint8
+type KindSet uint8
 
+// Kind is one JSON value kind: a KindSet with a single bit set.
+type Kind = KindSet
+
+// The JSON value kinds. Integer is a number with no fraction (JSON Schema
+// "integer"); Number is any number.
 const (
-	kNull kindSet = 1 << iota
-	kBool
-	kString
-	kNumber  // any number
-	kInteger // a number with no fraction (JSON Schema "integer")
-	kObject
-	kArray
+	KindNull KindSet = 1 << iota
+	KindBool
+	KindString
+	KindNumber
+	KindInteger
+	KindObject
+	KindArray
 )
 
-// kindOf returns the kind bit of the JSON value whose first byte is b, or
+// KindOf returns the kind bit of the JSON value whose first byte is b, or
 // 0 when b starts no value.
-func kindOf(b byte) kindSet {
+func KindOf(b byte) Kind {
 	switch {
 	case b == '{':
-		return kObject
+		return KindObject
 	case b == '[':
-		return kArray
+		return KindArray
 	case b == '"':
-		return kString
+		return KindString
 	case b == 't' || b == 'f':
-		return kBool
+		return KindBool
 	case b == 'n':
-		return kNull
+		return KindNull
 	case b == '-' || '0' <= b && b <= '9':
-		return kNumber
+		return KindNumber
 	}
 	return 0
 }
 
-func (k kindSet) String() string {
+func (k KindSet) String() string {
 	var names []string
 	for _, e := range [...]struct {
-		bit  kindSet
+		bit  KindSet
 		name string
-	}{{kNull, "null"}, {kBool, "boolean"}, {kString, "string"}, {kNumber, "number"}, {kInteger, "integer"}, {kObject, "object"}, {kArray, "array"}} {
+	}{{KindNull, "null"}, {KindBool, "boolean"}, {KindString, "string"}, {KindNumber, "number"}, {KindInteger, "integer"}, {KindObject, "object"}, {KindArray, "array"}} {
 		if k&e.bit != 0 {
 			names = append(names, e.name)
 		}
@@ -56,72 +70,77 @@ func (k kindSet) String() string {
 	return strings.Join(names, " or ")
 }
 
-// accepts reports whether a value of kind got (a single bit) is allowed.
-func (k kindSet) accepts(got kindSet) bool {
+// Accepts reports whether a value of kind got (a single bit) is allowed.
+func (k KindSet) Accepts(got Kind) bool {
 	if k == 0 {
 		return true
 	}
-	if got == kNumber {
-		return k&(kNumber|kInteger) != 0
+	if got == KindNumber {
+		return k&(KindNumber|KindInteger) != 0
 	}
 	return k&got != 0
 }
 
-// shape is the part of a JSON Schema that streaming and validation use:
+// Shape is the part of a JSON Schema that streaming and validation use:
 // kinds, members, required names, items, additionalProperties and the
-// anyOf/oneOf/allOf combinators. Everything else (formats, bounds,
-// enums, patterns) is left to the provider and to Call.Validate.
-type shape struct {
-	kinds    kindSet
-	nullable bool // null is explicitly allowed; an unconstrained schema does not allow it
-	never    bool // the schema is false: no value matches
+// anyOf/oneOf/allOf combinators. Recursive $refs become cycles through
+// shared nodes, so a recursive schema is built once and checked over a
+// finite value.
+type Shape struct {
+	// Kinds are the kinds a value may have; zero means unconstrained.
+	Kinds KindSet
+	// Nullable says null is explicitly allowed; an unconstrained schema
+	// does not allow it.
+	Nullable bool
+	// Never says the schema is false: no value matches.
+	Never bool
 	// nullType says the schema names null (type null, or an anyOf branch
 	// that does), as a Go pointer's does. A required member of such a type
 	// may be omitted: omitted and null both decode to nil. A schema that
 	// merely does not constrain the type is not nullType.
 	nullType bool
-	props    map[string]*shape
+	props    map[string]*Shape
 	required []string
 	closed   bool   // additionalProperties is false
-	extra    *shape // additionalProperties is a schema
-	items    *shape
-	anyOf    []*shape
-	allOf    []*shape
+	extra    *Shape // additionalProperties is a schema
+	items    *Shape
+	anyOf    []*Shape
+	allOf    []*Shape
 	// single is the one alternative of an anyOf that is not just null: the
 	// shape of a nullable type, whose members and items stand for the
 	// whole.
-	single *shape
+	single *Shape
 }
 
-// shapeBuilder resolves local $refs into one shared node per target, so
-// recursive schemas become cyclic shapes. It reads schemas with jsontext
-// alone, so a program that never decodes into a Go type (GenerateValue)
-// does not link encoding/json/v2's reflection.
-type shapeBuilder struct {
+// builder resolves local $refs into one shared node per target, so
+// recursive schemas become cyclic shapes.
+type builder struct {
 	root  jsontext.Value
-	memo  map[string]*shape
+	memo  map[string]*Shape
 	nodes int
 }
 
 // maxShapeNodes bounds the work a hostile or runaway schema can cause.
 const maxShapeNodes = 100000
 
-func parseShape(schema jsontext.Value) (*shape, error) {
+// Parse reads schema into a Shape. A $ref loop resolves to the shared
+// node it starts from instead of being followed forever.
+func Parse(schema jsontext.Value) (*Shape, error) {
 	root := bytes.TrimSpace(schema)
 	if len(root) == 0 {
 		return nil, errors.New("empty schema")
 	}
-	b := &shapeBuilder{root: root, memo: map[string]*shape{}}
+	b := &builder{root: root, memo: map[string]*Shape{}}
 	return b.build(root)
 }
 
-func (b *shapeBuilder) build(sch jsontext.Value) (*shape, error) {
+func (b *builder) build(sch jsontext.Value) (*Shape, error) {
 	sch = bytes.TrimSpace(sch)
 	switch string(sch) {
 	case "true":
-		return &shape{nullable: true}, nil
+		return &Shape{Nullable: true}, nil
 	case "false":
-		return &shape{never: true}, nil
+		return &Shape{Never: true}, nil
 	}
 	if b.nodes++; b.nodes > maxShapeNodes {
 		return nil, errors.New("schema too large")
@@ -130,7 +149,7 @@ func (b *shapeBuilder) build(sch jsontext.Value) (*shape, error) {
 	if tok, err := d.ReadToken(); err != nil || tok.Kind() != '{' {
 		return nil, errors.New("a schema must be an object or a boolean")
 	}
-	s := &shape{}
+	s := &Shape{}
 	var ref string
 	enum, enumNull := false, false
 	for d.PeekKind() != '}' {
@@ -195,7 +214,7 @@ func (b *shapeBuilder) build(sch jsontext.Value) (*shape, error) {
 }
 
 // ref returns the shape ref points to, shared with every other use.
-func (b *shapeBuilder) ref(ref string) (*shape, error) {
+func (b *builder) ref(ref string) (*Shape, error) {
 	if s, ok := b.memo[ref]; ok {
 		return s, nil
 	}
@@ -203,7 +222,9 @@ func (b *shapeBuilder) ref(ref string) (*shape, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &shape{}
+	// The placeholder allows null until the target fills it in: a cycle of
+	// pure $refs resolves to this empty, unconstrained node.
+	s := &Shape{Nullable: true}
 	b.memo[ref] = s // before building, so a cycle finds it
 	t, err := b.build(target)
 	if err != nil {
@@ -215,7 +236,7 @@ func (b *shapeBuilder) ref(ref string) (*shape, error) {
 
 // readOne reads one schema value into *dst when it starts with one of
 // kinds (an array-form items, for one, is ignored).
-func (b *shapeBuilder) readOne(d *jsontext.Decoder, dst **shape, kinds ...jsontext.Kind) error {
+func (b *builder) readOne(d *jsontext.Decoder, dst **Shape, kinds ...jsontext.Kind) error {
 	v, err := d.ReadValue()
 	if err != nil {
 		return err
@@ -227,7 +248,7 @@ func (b *shapeBuilder) readOne(d *jsontext.Decoder, dst **shape, kinds ...jsonte
 	return err
 }
 
-func (b *shapeBuilder) readList(d *jsontext.Decoder, dst *[]*shape) error {
+func (b *builder) readList(d *jsontext.Decoder, dst *[]*Shape) error {
 	if d.PeekKind() != '[' {
 		return d.SkipValue()
 	}
@@ -247,12 +268,12 @@ func (b *shapeBuilder) readList(d *jsontext.Decoder, dst *[]*shape) error {
 	return err
 }
 
-func (b *shapeBuilder) properties(d *jsontext.Decoder, s *shape) error {
+func (b *builder) properties(d *jsontext.Decoder, s *Shape) error {
 	if d.PeekKind() != '{' {
 		return d.SkipValue()
 	}
 	d.ReadToken()
-	s.props = map[string]*shape{}
+	s.props = map[string]*Shape{}
 	for d.PeekKind() != '}' {
 		t, err := d.ReadToken()
 		if err != nil {
@@ -308,50 +329,50 @@ func enumHasNull(v jsontext.Value) bool {
 }
 
 // setTypes sets the kinds a "type" value names.
-func (s *shape) setTypes(v jsontext.Value) {
+func (s *Shape) setTypes(v jsontext.Value) {
 	for _, t := range schemaTypes(v) {
 		switch t {
 		case "null":
-			s.kinds |= kNull
-			s.nullable, s.nullType = true, true
+			s.Kinds |= KindNull
+			s.Nullable, s.nullType = true, true
 		case "boolean":
-			s.kinds |= kBool
+			s.Kinds |= KindBool
 		case "string":
-			s.kinds |= kString
+			s.Kinds |= KindString
 		case "number":
-			s.kinds |= kNumber
+			s.Kinds |= KindNumber
 		case "integer":
-			s.kinds |= kInteger
+			s.Kinds |= KindInteger
 		case "object":
-			s.kinds |= kObject
+			s.Kinds |= KindObject
 		case "array":
-			s.kinds |= kArray
+			s.Kinds |= KindArray
 		}
 	}
 }
 
-// finish folds the combinators into kinds and nullable: a union over
+// finish folds the combinators into Kinds and Nullable: a union over
 // anyOf alternatives, and allOf's alternatives must all allow what the
 // schema itself does. A schema that names no type allows null, as JSON
 // Schema does, unless its enum leaves null out.
-func (s *shape) finish(enum, enumNull bool) {
+func (s *Shape) finish(enum, enumNull bool) {
 	if len(s.anyOf) > 0 {
-		var u kindSet
+		var u KindSet
 		nullable, constrained := false, true
 		for _, a := range s.anyOf {
-			if a.kinds == 0 {
+			if a.Kinds == 0 {
 				constrained = false
 			}
-			u |= a.kinds
-			nullable = nullable || a.nullable
+			u |= a.Kinds
+			nullable = nullable || a.Nullable
 		}
-		if s.kinds == 0 && constrained {
-			s.kinds = u
+		if s.Kinds == 0 && constrained {
+			s.Kinds = u
 		}
-		s.nullable = s.nullable || nullable
+		s.Nullable = s.Nullable || nullable
 		for _, a := range s.anyOf {
 			s.nullType = s.nullType || a.nullType
-			if a.kinds == kNull {
+			if a.Kinds == KindNull {
 				continue
 			}
 			if s.single != nil {
@@ -360,15 +381,15 @@ func (s *shape) finish(enum, enumNull bool) {
 			}
 			s.single = a
 		}
-	} else if s.kinds == 0 {
-		s.nullable = !enum || enumNull
+	} else if s.Kinds == 0 {
+		s.Nullable = !enum || enumNull
 	}
 	for _, a := range s.allOf {
-		s.nullable = s.nullable && a.nullable
+		s.Nullable = s.Nullable && a.Nullable
 	}
 }
 
-func (b *shapeBuilder) lookup(ref string) (jsontext.Value, error) {
+func (b *builder) lookup(ref string) (jsontext.Value, error) {
 	if ref == "#" {
 		return b.root, nil
 	}
@@ -437,9 +458,9 @@ func schemaTypes(v jsontext.Value) []string {
 	}
 }
 
-// member returns the shape of member name, and false when the schema is
+// Member returns the shape of member name, and false when the schema is
 // closed and has no such member. A nil shape allows everything.
-func (s *shape) member(name []byte) (*shape, bool) {
+func (s *Shape) Member(name []byte) (*Shape, bool) {
 	if s = s.eff(); s == nil {
 		return nil, true
 	}
@@ -452,7 +473,9 @@ func (s *shape) member(name []byte) (*shape, bool) {
 	return nil, !s.closed
 }
 
-func (s *shape) elem() *shape {
+// Elem returns the shape of an array element, nil when elements are
+// unconstrained.
+func (s *Shape) Elem() *Shape {
 	if s = s.eff(); s == nil {
 		return nil
 	}
@@ -461,7 +484,7 @@ func (s *shape) elem() *shape {
 
 // eff returns the shape whose members and items apply: a nullable type's
 // own. The chain is bounded, in case a schema is its own alternative.
-func (s *shape) eff() *shape {
+func (s *Shape) eff() *Shape {
 	for range 8 {
 		if s == nil || s.single == nil || s.props != nil || s.items != nil {
 			break
@@ -471,10 +494,10 @@ func (s *shape) eff() *shape {
 	return s
 }
 
-// validIntegral reports whether the valid JSON number tok has an integral
+// ValidIntegral reports whether the valid JSON number tok has an integral
 // value, in any notation: 1, 1.0, 10e-1 and 1e20 all do, 1.5 and 25e-1 do
 // not. It reads the digits, so it is exact where a float would round.
-func validIntegral(tok []byte) bool {
+func ValidIntegral(tok []byte) bool {
 	tok = bytes.TrimPrefix(tok, []byte("-"))
 	mant, exp, _ := bytes.Cut(bytes.ToLower(tok), []byte("e"))
 	ip, frac, _ := bytes.Cut(mant, []byte("."))

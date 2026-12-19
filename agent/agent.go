@@ -97,7 +97,9 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 		var resp *fantasy.Response
 		for {
 			if len(s.Pending) > 0 {
-				b := a.RunTools(ctx, s.Pending, emit)
+				// RunTools would validate the tools again; Run did at its
+				// start and the Agent does not change during a run.
+				b := a.runToolsMany(ctx, s.Pending, emit)
 				err := s.Apply(b)
 				if stopped {
 					return

@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonshape"
 	"charm.land/fantasy/v2/schema"
 )
 
@@ -114,7 +115,7 @@ type driver struct {
 	m     fantasy.Model
 	c     Call
 	name  string
-	shape *shape
+	shape *jsonshape.Shape
 	// tool says the schema can be a tool's input, which needs an object root.
 	tool bool
 	// check decodes a reply that passed the schema checks into the typed
@@ -143,11 +144,11 @@ type outcome struct {
 const maxNameLen = 64
 
 func newDriver(m fantasy.Model, c Call) (*driver, error) {
-	sh, err := parseShape(c.Schema)
+	sh, err := jsonshape.Parse(c.Schema)
 	if err != nil {
 		return nil, invalid("schema", err)
 	}
-	d := &driver{m: m, c: c, name: c.Name, shape: sh, tool: sh.kinds == kObject}
+	d := &driver{m: m, c: c, name: c.Name, shape: sh, tool: sh.Kinds == jsonshape.KindObject}
 	if d.name == "" {
 		d.name = "object"
 	}
@@ -174,8 +175,8 @@ func (d *driver) checkCall() error {
 	usesTool := d.c.Mode == ModeTool || d.c.Mode == ModeAuto && d.tool
 	if d.c.Mode == ModeTool && !d.tool {
 		have := "has no type"
-		if d.shape.kinds != 0 {
-			have = "is " + d.shape.kinds.String()
+		if d.shape.Kinds != 0 {
+			have = "is " + d.shape.Kinds.String()
 		}
 		return bad("schema", "ModeTool needs a schema whose root is an object (type \"object\"), but the root %s; use ModeNative or ModeText", have)
 	}
@@ -256,7 +257,7 @@ func (d *driver) run(ctx context.Context) (out outcome, err error) {
 			}
 			v, kind, err := d.accept(raw)
 			switch {
-			case err == nil && kindOf(v[0]) != kNumber:
+			case err == nil && jsonshape.KindOf(v[0]) != jsonshape.KindNumber:
 				// A number is valid before it is complete (12 may be 123);
 				// every other root ends with a byte that proves it whole.
 				out.raw = v
@@ -357,8 +358,8 @@ func (d *driver) reply(resp *fantasy.Response, mode Mode) (raw jsontext.Value, c
 	return nil, false
 }
 
-// failKind says what kind of check a reply failed: Repair may help with
-// the first two, which are about the reply's form, not its content.
+// failKind says what kind of check a reply failed: Repair applies to the
+// first two, which are about the reply's form (see [Call.Repair]).
 type failKind uint8
 
 const (
@@ -367,8 +368,8 @@ const (
 	failDecode                  // valid JSON that the Go type refuses
 )
 
-// verify accepts raw or says why not, repairing it once when it failed to
-// parse or decode. repaired says the accepted value is Repair's output (or,
+// verify accepts raw or says why not, trying Repair once when the reply's
+// form is wrong. repaired says the accepted value is Repair's output (or,
 // with err, that a repair was tried and the failure is the repaired
 // reply's).
 func (d *driver) verify(ctx context.Context, raw jsontext.Value, mode Mode) (v jsontext.Value, repaired bool, kind failKind, err error) {
@@ -388,6 +389,9 @@ func (d *driver) verify(ctx context.Context, raw jsontext.Value, mode Mode) (v j
 	return nil, false, kind, err
 }
 
+// errNotJSON is the cause of a reply that is not one JSON value.
+var errNotJSON = errors.New("reply is not one valid JSON value")
+
 // accept checks one candidate: JSON of the root's kind, schema, strict
 // decode, Validate. It returns the JSON value, without the whitespace
 // around it, and what kind of check failed.
@@ -403,10 +407,10 @@ func (d *driver) accept(raw jsontext.Value) (jsontext.Value, failKind, error) {
 		}
 		return nil, failParse, errNotJSON
 	}
-	if k := kindOf(v[0]); (k == kNull && !d.shape.nullable) || (k != kNull && !d.shape.kinds.accepts(k)) {
-		return nil, failParse, fmt.Errorf("the reply is %s, the schema wants %s", k, d.shape.kinds)
+	if k := jsonshape.KindOf(v[0]); (k == jsonshape.KindNull && !d.shape.Nullable) || (k != jsonshape.KindNull && !d.shape.Kinds.Accepts(k)) {
+		return nil, failParse, fmt.Errorf("the reply is %s, the schema wants %s", k, d.shape.Kinds)
 	}
-	if err := d.shape.check(v); err != nil {
+	if err := d.shape.Check(v, "the object"); err != nil {
 		return nil, failContent, err
 	}
 	if err := d.check(v); err != nil {

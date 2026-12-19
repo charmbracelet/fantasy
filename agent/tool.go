@@ -10,6 +10,7 @@ import (
 	"reflect"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonshape"
 	"charm.land/fantasy/v2/schema"
 )
 
@@ -146,13 +147,13 @@ func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context
 		panic(fmt.Sprintf("agent.NewTool %q: input type %v is not a JSON object", name, reflect.TypeFor[In]()))
 	}
 	sch := schema.For[In]()
-	validator, err := newInputSchema(sch)
+	shape, err := jsonshape.Parse(sch)
 	if err != nil {
 		panic(fmt.Sprintf("agent.NewTool %q: invalid schema: %v", name, err))
 	}
 	return Tool{Name: name, Description: desc, Schema: sch, Run: func(ctx context.Context, c fantasy.ToolCall) (Result, error) {
 		var in In
-		if err := decodeToolInput(c.Input, validator, &in); err != nil {
+		if err := decodeToolInput(c.Input, shape, &in); err != nil {
 			return Result{}, err
 		}
 		out, err := fn(ctx, in)
@@ -173,8 +174,10 @@ func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context
 // absent input is {} (the zero value) only when the schema requires nothing;
 // null, non-objects, unknown members, missing required members at any level
 // and nulls the schema does not allow are errors so a model typo never runs
-// the tool on zero values.
-func decodeToolInput(raw jsontext.Value, validator *inputSchema, out any) error {
+// the tool on zero values. The schema's own rules are checked once by
+// jsonshape; unknown members are then left to json.Unmarshal's
+// RejectUnknownMembers, which works at every level.
+func decodeToolInput(raw jsontext.Value, shape *jsonshape.Shape, out any) error {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		raw = jsontext.Value("{}")
@@ -189,10 +192,8 @@ func decodeToolInput(raw jsontext.Value, validator *inputSchema, out any) error 
 	default:
 		return fmt.Errorf("invalid input: expected a JSON object, got %s", raw.Kind())
 	}
-	if validator != nil {
-		if err := validator.validate(raw); err != nil {
-			return err
-		}
+	if err := shape.Check(raw, "input"); err != nil {
+		return fmt.Errorf("invalid input: %w", err)
 	}
 	if err := json.Unmarshal(raw, out, json.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("invalid input: %w", err)

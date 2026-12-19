@@ -50,10 +50,11 @@ type Middleware func(Model) Model
 //
 // When that would leave an idle-timeout wrapper directly outside a retry
 // wrapper (WithIdleTimeout listed before WithRetry, say), Wrap swaps the
-// two, so retry wraps idle: otherwise an idle attempt could never be
-// retried, since WithRetry would see the timeout as the attempt's own
-// result after the timer had already ended it. Middleware between the two
-// hides the pair from this correction, so list WithRetry first.
+// two so retry wraps idle. Only that order lets an idle attempt be
+// retried: any other way, WithRetry would see the timeout as the
+// attempt's own result, after the timer had already ended it. Middleware
+// between the two hides the pair from this correction, so list WithRetry
+// first, then WithIdleTimeout.
 func Wrap(m Model, mw ...Middleware) Model {
 	for _, w := range slices.Backward(mw) {
 		m = w(m)

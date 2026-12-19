@@ -16,6 +16,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/internal/jsonshape"
 )
 
 // Tests for the review of the first version: leaks, quadratic partials,
@@ -469,7 +470,7 @@ func TestIntegerNotations(t *testing.T) {
 		if !ok {
 			t.Fatal(tok)
 		}
-		if got := validIntegral([]byte(tok)); got != rat.IsInt() {
+		if got := jsonshape.ValidIntegral([]byte(tok)); got != rat.IsInt() {
 			t.Fatalf("validIntegral(%s) = %v, exact value is integral: %v", tok, got, rat.IsInt())
 		}
 	}

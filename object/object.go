@@ -15,15 +15,15 @@
 // members the schema does not name, none of its required members missing,
 // no null where the schema does not allow one, then [Call.Validate]. A
 // reply that is not JSON, or cannot be decoded, is repaired once
-// ([Call.Repair]) and, when
-// [Call.Attempts] allows, asked for again. Whatever happens, the error
-// carries the usage of every attempt: see [Error].
+// ([Call.Repair]) and, when [Call.Attempts] allows, asked for again.
+// Whatever happens, the error carries the usage of every attempt: see
+// [Error].
 //
 // Images and any other parts ride in Call.Request like in any request.
 //
 // [Stream] does the same while folding the reply's deltas into partial
-// objects as they arrive. The package imports only fantasy, schema and
-// jsonrepair, so it adds no API client to a binary.
+// objects as they arrive. The package imports only fantasy, schema,
+// jsonrepair and internal/jsonshape, so it adds no API client to a binary.
 package object
 
 import (
@@ -121,14 +121,15 @@ type Call struct {
 	// "object".
 	Name string
 	Mode Mode
-	// Repair fixes a reply that is not JSON of the root's kind or that the
-	// Go type refuses to decode, once per attempt. It is not tried for
-	// replies that break the schema or Validate: those are the model's
-	// mistakes in content, which only another attempt can fix. nil means
-	// the mode's default: JSONRepair for ModeTool and ModeText, none for
-	// ModeNative, whose text should already be exactly JSON. Set
-	// DisableRepair to take every reply exactly as sent. Result.Repaired
-	// and Error.Repaired say when it was used.
+	// Repair fixes a reply that fails in form, not in content: it is not
+	// JSON of the root's kind, or it is valid JSON that the Go type refuses
+	// to decode. It is tried once per attempt. A reply that breaks the
+	// schema or Validate is never repaired: only another attempt can fix a
+	// model's mistake in content. nil means the mode's default: JSONRepair
+	// for ModeTool and ModeText, none for ModeNative, whose text should
+	// already be exactly JSON. Set DisableRepair to take every reply
+	// exactly as sent. Result.Repaired and Error.Repaired say when it was
+	// used.
 	Repair RepairFunc
 	// DisableRepair turns off repair, including the mode's default.
 	DisableRepair bool
@@ -174,11 +175,6 @@ var ErrTruncated = errors.New("object: reply cut off by the token limit")
 
 // ErrContentFilter is the Cause of a reply the provider blocked.
 var ErrContentFilter = errors.New("object: reply blocked by the content filter")
-
-// reason is an error with a fixed message.
-type reason string
-
-func (r reason) Error() string { return string(r) }
 
 // Error is the failure of a call. errors.Is(err, ErrNoObject) holds for
 // every Error; Cause is the specific reason (the last attempt's), found

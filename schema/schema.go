@@ -3,22 +3,21 @@
 // A schema describes what encoding/json/v2 accepts when unmarshaling into
 // the type, so a model's tool input decodes cleanly:
 //
-//   - Struct fields use their `json` names, or the Go field name when
-//     untagged; `json:"-"` and unexported fields are skipped. Fields
-//     without omitempty or omitzero are required. A pointer, as a field, a
-//     slice element or a map value, is written anyOf [T, null], so a model
-//     may answer null, which decodes to nil; a pointer field without
-//     omitzero stays required, as OpenAI's strict mode wants. Struct tags are checked
-//     by encoding/json/v2 itself, so any tag it rejects (including every
-//     `format` option) is an error here.
+//   - Struct fields use their `json` names, or the Go name when untagged;
+//     `json:"-"` and unexported fields are skipped. Fields without
+//     omitempty or omitzero are required. A pointer is written anyOf
+//     [T, null] so a model may answer null, which decodes to nil; a
+//     pointer field without omitzero stays required, as OpenAI's strict
+//     mode wants. Struct tags are checked by encoding/json/v2 itself: any
+//     tag it rejects (including every `format` option) is an error here.
 //   - Embedded structs and `json:",embed"` fields are promoted with v2's
 //     dominance rules. Structs are closed (additionalProperties false)
 //     unless they embed a map or jsontext.Value that catches unknown
 //     members.
 //   - `description:"..."` sets a field's description. `enum:"a,b,c"` sets
 //     its allowed values, each checked against the field's type (for
-//     slices and arrays, the element's); values for types without a
-//     fixed JSON type are strings.
+//     slices and arrays, the element's); types without a fixed JSON type
+//     take string values.
 //   - A type implementing [Schemer] supplies its own schema. Otherwise a
 //     type with UnmarshalJSON or UnmarshalJSONFrom accepts any value ({}),
 //     one with UnmarshalText takes a string, time.Time is an RFC 3339
@@ -26,16 +25,15 @@
 //   - Recursive named types are written under the root's $defs and
 //     referenced as "#/$defs/Name", never "#" (a recursive root is also
 //     written inline at the top), since some converters only resolve
-//     direct children of root $defs. A pointer back into its own
-//     cycle is nullable like any pointer, so every schema has a finite
-//     instance.
+//     direct children of root $defs. A pointer back into its own cycle is
+//     nullable like any pointer, so every schema has a finite instance.
 //
-// Generate fails, and For panics, for types encoding/json/v2 cannot
-// decode into: channels, funcs, complex numbers, unsafe pointers,
-// non-empty interfaces, time.Duration, pointer-only type cycles, map keys
-// that are neither strings, numbers nor unmarshalers, `,string` on
-// anything but numbers and unmarshalers, and fields promoted through an
-// embedded pointer to an unexported struct.
+// Generate fails, and For panics, for types encoding/json/v2 cannot decode
+// into: channels, funcs, complex numbers, unsafe pointers, non-empty
+// interfaces, time.Duration, pointer-only type cycles, map keys that are
+// neither strings, numbers nor unmarshalers, `,string` on anything but
+// numbers and unmarshalers, and fields promoted through an embedded
+// pointer to an unexported struct.
 //
 // Generation walks the type with reflect on every call; callers that need
 // a schema more than once keep the result.

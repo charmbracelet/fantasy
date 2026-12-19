@@ -90,10 +90,10 @@ func (s *State) Apply(b Batch) error {
 	if err := s.checkPending(b.Results, b.Pending); err != nil {
 		return err
 	}
-	if err := s.recordRepairs(b.Repaired); err != nil {
+	if err := s.recordCalls(b.Repaired, "repaired"); err != nil {
 		return err
 	}
-	if err := s.recordRewrites(b.rewritten); err != nil {
+	if err := s.recordCalls(b.rewritten, "rewritten"); err != nil {
 		return err
 	}
 	return s.settle(b.Results, slices.Clone(b.Pending))

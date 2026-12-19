@@ -4,25 +4,24 @@ import "sync/atomic"
 
 // EncodeCache lets a model's request encoder reuse, on the next request
 // of a conversation, the bytes it wrote for messages and tools that have
-// not changed. An agent re-sends its whole append-only history every
-// step; with a cache, each step encodes only what it added (or edited),
-// not the megabytes before it.
+// not changed. An agent re-sends its whole append-only history every step;
+// with a cache, each step encodes only what it added or edited, not the
+// megabytes before it.
 //
-// The cache never changes what is sent. Encoders compare every element
-// of the wire request with a private deep copy of the element they
-// encoded last time, field by field, and reuse the bytes only when the
-// two are equal; anything else, including in-place edits of byte slices
-// and maps, middleware or Adapter.Prepare rewrites, moved cache hints and
-// reasoning that a different target model would drop, is encoded afresh.
+// The cache never changes what is sent: encoders compare every element of
+// the wire request with a private deep copy of what they encoded last
+// time, field by field, and reuse bytes only when the two are equal.
+// Anything else, including in-place edits of byte slices and maps,
+// middleware or Adapter.Prepare rewrites, moved cache hints and reasoning
+// a different target model would drop, is encoded afresh.
 //
-// Bind the cache to the model, then set Request.EncodeCache to it on
-// every request of one conversation; agent.Agent does this for each
-// State. A cache holds about one request's worth of encoded bytes. It is
-// safe for concurrent use: a request that finds the cache in use by
-// another encodes without it. The zero value is ready to Bind, and a cache
-// must not be copied after first use (go vet reports it): use one value,
-// shared by pointer. A cache that never had Bind called is valid and
-// simply never hits.
+// Bind the cache to the model, then set Request.EncodeCache to it on every
+// request of one conversation; agent.Agent does this for each State. A
+// cache holds about one request's worth of encoded bytes and is safe for
+// concurrent use: a request that finds it in use encodes without it. The
+// zero value is ready to Bind, and a cache must not be copied after first
+// use (go vet reports it): use one value, shared by pointer. A cache that
+// never had Bind called is valid and simply never hits.
 type EncodeCache struct {
 	_     [0]func() // not comparable, which spares every binary an equality function
 	_     noCopy    // go vet rejects a copy after first use: a copy shares state but owns a fresh busy flag

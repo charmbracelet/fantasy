@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/fantasy/v2/internal/jsonshape"
 	"charm.land/fantasy/v2/schema"
 )
 
@@ -275,10 +276,7 @@ func checkPrefixes(t testing.TB, sch jsontext.Value, doc []byte, chunkSeed uint6
 	if err := json.Unmarshal(doc, &full); err != nil {
 		t.Fatalf("generated an invalid document %q: %v", doc, err)
 	}
-	c, err := newCloser(sch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := newCloser(shapeOf(t, sch))
 	r := rand.New(rand.NewPCG(chunkSeed, 7))
 	var prev any
 	var prevDoc []byte
@@ -410,7 +408,7 @@ func FuzzCloserTyped(f *testing.F) {
 			doc = v
 		}
 		checkPrefixes(t, sch, doc, chunk)
-		c, _ := newCloser(sch)
+		c := newCloser(shapeOf(t, sch))
 		for i := 0; i < len(doc); i += 5 {
 			if err := c.feed(string(doc[i:min(i+5, len(doc))])); err != nil {
 				t.Fatal(err)
@@ -435,7 +433,7 @@ func FuzzCloserBytes(f *testing.F) {
 		f.Add([]byte(s), uint8(3))
 	}
 	f.Fuzz(func(t *testing.T, in []byte, step uint8) {
-		c, _ := newCloser(nil)
+		c := newCloser(nil)
 		var ferr error
 		for i := 0; i < len(in) && ferr == nil; i += int(step)%9 + 1 {
 			ferr = c.feed(string(in[i:min(i+int(step)%9+1, len(in))]))
@@ -555,17 +553,34 @@ func TestCloserSchemaErrors(t *testing.T) {
 	if _, err := closePrefix(jsontext.Value(`{"type":"object","additionalProperties":false,"properties":{"a":false}}`), `{"a":1`); err == nil {
 		t.Error("a false property schema accepted a value")
 	}
-	if _, err := newCloser(jsontext.Value(`{"$ref":"#/$defs/missing"}`)); err == nil {
+	if _, err := jsonshape.Parse(jsontext.Value(`{"$ref":"#/$defs/missing"}`)); err == nil {
 		t.Error("a dangling $ref was accepted")
 	}
 }
 
+// shapeOf parses a schema for newCloser, as newDriver does.
+func shapeOf(t testing.TB, sch jsontext.Value) *jsonshape.Shape {
+	t.Helper()
+	if len(sch) == 0 {
+		return nil
+	}
+	sh, err := jsonshape.Parse(sch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sh
+}
+
 // closePrefix closes one document prefix in a single feed.
 func closePrefix(schema jsontext.Value, prefix string) ([]byte, error) {
-	c, err := newCloser(schema)
-	if err != nil {
-		return nil, err
+	var sh *jsonshape.Shape
+	if len(schema) > 0 {
+		var err error
+		if sh, err = jsonshape.Parse(schema); err != nil {
+			return nil, fmt.Errorf("object: schema: %w", err)
+		}
 	}
+	c := newCloser(sh)
 	if err := c.feed(prefix); err != nil {
 		return nil, err
 	}
@@ -574,7 +589,7 @@ func closePrefix(schema jsontext.Value, prefix string) ([]byte, error) {
 }
 
 func TestCloserReset(t *testing.T) {
-	c, _ := newCloser(nil)
+	c := newCloser(nil)
 	c.feed(`{"a":1`)
 	c.feed(`x`)
 	if c.err == nil {

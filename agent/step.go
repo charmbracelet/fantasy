@@ -29,15 +29,15 @@ func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (Res
 		return ResponseDone{}, ErrBusy
 	}
 	defer s.release()
-	return a.step(ctx, s, yield)
-}
-
-// step is Step without the busy guard, for Run which holds it for the whole
-// run.
-func (a *Agent) step(ctx context.Context, s *State, yield func(Event) bool) (ResponseDone, error) {
 	if err := a.validateTools(); err != nil {
 		return ResponseDone{}, err
 	}
+	return a.step(ctx, s, yield)
+}
+
+// step is Step without the busy guard or tool validation, for Run, which
+// holds the guard for the whole run and validated the tools at its start.
+func (a *Agent) step(ctx context.Context, s *State, yield func(Event) bool) (ResponseDone, error) {
 	if yield == nil {
 		yield = func(Event) bool { return true }
 	}
@@ -121,9 +121,13 @@ func (a *Agent) step(ctx context.Context, s *State, yield func(Event) bool) (Res
 }
 
 // commit records a finished response and decides whether its calls run.
-// This is #360's truncation guard: run on a tool-calls finish, or on stop
-// when every call is complete; anything else may be cut off. Invalid calls
-// of a runnable response go to RunTools, which answers or repairs them.
+// Calls run only when the response cannot have been cut off in the middle
+// of a call: every tool call part was closed, and the model either stopped
+// to call tools (FinishToolCalls, whose calls may be Invalid and go to
+// RunTools to be repaired or answered) or stopped normally (FinishStop)
+// with no Invalid call. A stop with an Invalid call, or any other finish
+// (length, content filter, unknown), may be truncated, so its calls are
+// answered with ErrTruncated and never run.
 func (s *State) commit(resp *fantasy.Response, closed bool) ResponseDone {
 	// State owns a deep copy of the assistant message; resp and the events
 	// built from it own another, so editing an event never edits history.

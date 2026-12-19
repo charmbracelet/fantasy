@@ -56,7 +56,7 @@ func BenchmarkCloserFold(b *testing.B) {
 		ds := deltas(tc.doc, 5000)
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
-			c, _ := newCloser(nil)
+			c := newCloser(nil)
 			for b.Loop() {
 				c.reset()
 				foldAll(c, ds)
@@ -100,7 +100,7 @@ func TestCloserFoldCost(t *testing.T) {
 		doc  []byte
 	}{{"records", bigDoc(1 << 20)}, {"onestring", bigString(1 << 20)}} {
 		ds := deltas(tc.doc, 5000)
-		c, _ := newCloser(nil)
+		c := newCloser(nil)
 		foldAll(c, ds) // grow the buffers
 		allocs := testing.AllocsPerRun(3, func() {
 			c.reset()
@@ -127,7 +127,7 @@ func TestCloserFoldCost(t *testing.T) {
 
 func TestBigDocClosesToItself(t *testing.T) {
 	doc := bigDoc(1 << 18)
-	c, _ := newCloser(nil)
+	c := newCloser(nil)
 	foldAll(c, deltas(doc, 300))
 	got, _ := c.closed()
 	if !bytes.Equal(got, doc) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonshape"
 )
 
 // StreamResult is a call in progress. Nothing is sent until the first of
@@ -30,11 +31,12 @@ type StreamResult[T any] struct {
 // holds it, never the StreamResult, so an abandoned StreamResult can be
 // collected and its cleanup can stop the coroutine.
 type streamState[T any] struct {
-	next func() (item, bool)
-	stop func()
-	done bool
-	res  *Result[T]
-	err  error
+	next       func() (item, bool)
+	stop       func()
+	prepareErr error // the call could not be prepared, so no coroutine runs
+	done       bool
+	res        *Result[T]
+	err        error
 }
 
 // item is what one pull delivers: an event, or an error that ended the
@@ -65,7 +67,7 @@ func (s *StreamResult[T]) start() {
 	s.st = st
 	t, err := prepare[T](s.m, s.c)
 	if err != nil {
-		st.err, st.done = err, true
+		st.prepareErr, st.err, st.done = err, err, true
 		return
 	}
 	ctx, d := s.ctx, t.d
@@ -130,8 +132,8 @@ func (s *StreamResult[T]) Events() iter.Seq2[fantasy.Event, error] {
 		for {
 			it, ok := s.pulled()
 			if !ok {
-				if s.st.err != nil && s.st.next == nil {
-					yield(fantasy.Event{}, s.st.err)
+				if s.st.prepareErr != nil {
+					yield(fantasy.Event{}, s.st.prepareErr)
 				}
 				return
 			}
@@ -165,13 +167,12 @@ const partialAlways = 4096
 //
 // Failures are yielded as (zero, err), not dropped: a reply that cannot
 // be folded into an object, a partial that does not decode into T, and an
-// error that ends the model's stream. Partials follow Result's rule for
-// prose around the object: where the attempt's Repair (the mode's default
-// or Call.Repair) could strip it, the object is found inside it; with no
-// repair (native mode by default, or with DisableRepair) the reply must be exactly
-// the JSON, and anything else is an error. Partials are not checked for
-// required members, which arrive late, nor Call.Validate; Result is the
-// authority on the final object.
+// error that ends the model's stream. Partials follow Result's repair rule
+// (see [Call.Repair]): with an effective Repair the object is found inside
+// prose; without one (ModeNative by default, or DisableRepair) the reply
+// must be exactly the JSON. Partials are not checked for required members,
+// which arrive late, nor Call.Validate; Result is the authority on the
+// final object.
 func (s *StreamResult[T]) Partial() iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		var zero T
@@ -192,8 +193,8 @@ func (s *StreamResult[T]) Partial() iter.Seq2[T, error] {
 		for {
 			it, ok := s.pulled()
 			if !ok {
-				if s.st.err != nil && s.st.next == nil {
-					yield(zero, s.st.err)
+				if s.st.prepareErr != nil {
+					yield(zero, s.st.prepareErr)
 				}
 				return
 			}
@@ -206,10 +207,8 @@ func (s *StreamResult[T]) Partial() iter.Seq2[T, error] {
 				cont = yield(zero, it.srcErr)
 			case it.foldErr != nil:
 				cont = yield(zero, it.foldErr)
-			case it.final && it.doc != nil && len(it.doc) != last:
-				last = len(it.doc)
-				cont = decode1(it.doc)
-			case it.changed && !it.final && (len(it.doc) <= partialAlways || len(it.doc) >= last+last/4):
+			case it.final && it.doc != nil && len(it.doc) != last,
+				it.changed && (len(it.doc) <= partialAlways || len(it.doc) >= last+last/4):
 				last = len(it.doc)
 				cont = decode1(it.doc)
 			}
@@ -252,7 +251,7 @@ type fold struct {
 
 func (f *fold) begin(mode Mode) {
 	if f.cl == nil {
-		f.cl, _ = newCloser(f.d.c.Schema)
+		f.cl = newCloser(f.d.shape)
 	} else {
 		f.cl.reset()
 	}
@@ -263,9 +262,9 @@ func (f *fold) begin(mode Mode) {
 	f.cl.strict, f.open = !tolerant, 0
 	switch {
 	case !tolerant:
-	case f.d.shape.kinds == kObject:
+	case f.d.shape.Kinds == jsonshape.KindObject:
 		f.open = '{'
-	case f.d.shape.kinds == kArray:
+	case f.d.shape.Kinds == jsonshape.KindArray:
 		f.open = '['
 	}
 }

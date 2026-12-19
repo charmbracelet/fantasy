@@ -210,16 +210,15 @@ type ToolCall struct {
 	// carries it back, and it is what every API encoder replays as a
 	// tool call's id (call_id, tool_use_id, functionCall.id, ...).
 	ID string `json:"id"`
-	// ItemID is the provider's id for the tool call as an output item,
-	// which is not the call id: the Responses API gives function_call
-	// items ids like fc_... (and custom tool calls ctc_...), while the
-	// call id is a different value that function_call_output answers;
-	// the Gemini API gives functionCall.id. It is distinct from ID and
-	// from Reasoning.ID (the id of a reasoning item, rs_..., kept for
-	// replay). The library stores and preserves ItemID but never emits it
-	// on the wire: encoders replay calls by ID, and Responses replays only
-	// reasoning items by item id. It is empty for APIs that report no
-	// such id (chatcompletions, messages, converse).
+	// ItemID is the provider's id for the tool call as an output item: the
+	// Responses API's function_call and custom tool call items (fc_...,
+	// ctc_...), Gemini's functionCall.id. It is neither the call id (ID,
+	// which function_call_output and tool results answer) nor Reasoning.ID
+	// (an output item id too, kept for replay). The library stores and
+	// preserves ItemID but never emits it on the wire: encoders replay
+	// calls by ID, and Responses replays only reasoning items by item id.
+	// It is empty for APIs that report no such id (chatcompletions,
+	// messages, converse).
 	ItemID  string         `json:"item_id,omitzero"`
 	Name    string         `json:"name"`
 	Input   jsontext.Value `json:"input"`

@@ -112,33 +112,13 @@ type ResponseInfo struct {
 	// caller should retry or surface this message. Empty otherwise.
 	FinishMessage string `json:"finish_message,omitzero"`
 	// Extra holds top-level response members the API sent that fantasy
-	// does not model, so they are not silently lost. Values are the raw
-	// JSON as sent, copied; null members, empty values and any member
-	// whose raw JSON is over 4 KiB are omitted. It is populated by the
-	// response decoders, per API, from members they otherwise skip:
-	//
-	//   - chatcompletions: unmodeled top-level chunk/reply members, e.g.
-	//     service_tier, prompt_filter_results (not id, object, created,
-	//     model, system_fingerprint, choices, usage, error or the
-	//     per-chunk obfuscation padding).
-	//   - responses: unmodeled top-level response members (e.g. background,
-	//     created_at, metadata, instructions, tools) plus service_tier and
-	//     incomplete_details (not id, object, model, status, output, usage
-	//     or error).
-	//   - generatecontent: promptFeedback, modelVersion (including a model
-	//     name Info.Model also reports) and unmodeled top-level members
-	//     (e.g. safetyRatings, createTime, serviceTier when top-level); not
-	//     candidates, usageMetadata, responseId or error.
-	//   - messages: unmodeled top-level message members (container,
-	//     stop_details, diagnostics, ...), unmodeled usage members
-	//     (service_tier, inference_geo, speed, cache_creation, ...), and
-	//     unmodeled message_delta delta members (stop_details, container,
-	//     ...); not id, model, type, role, content, stop_reason,
-	//     stop_sequence or usage's typed counts.
-	//   - converse: unmodeled top-level reply and stream-event members,
-	//     including metadata and messageStop (metrics, trace,
-	//     additionalModelResponseFields, performanceConfig, serviceTier,
-	//     ...); not output, stopReason or usage, and not the "p" padding.
+	// does not model, so they are not silently lost. Each API package's
+	// response decoder fills it from the members its typed fields do not
+	// carry, and only when the request sets that package's
+	// Options.CaptureExtra (off by default, since capturing costs
+	// allocations on every response that reports such members). Values are
+	// the raw JSON as sent, copied; null members, empty values and any
+	// member whose raw JSON is over 4 KiB are omitted.
 	//
 	// It is read-only from the library's side: nothing in the library
 	// branches on or changes it, and Sanitize (which takes Messages, not

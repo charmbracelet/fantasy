@@ -37,20 +37,19 @@ const maxDepth = 10000
 // Invalid cleared; otherwise it returns call unchanged and false.
 func Tool(_ context.Context, call fantasy.ToolCall, _ error) (fantasy.ToolCall, bool) {
 	in := bytes.TrimSpace(call.Input)
-	isString := len(in) > 0 && in[0] == '"'
-	if !call.Invalid && !isString {
+	if !call.Invalid && (len(in) == 0 || in[0] != '"') {
 		return call, false // a valid object (or array, number) is not ours to change
 	}
-	raw := []byte(in)
-	if call.Invalid && isString {
-		// Adapters store unparseable arguments as a JSON string of the raw text.
+	if call.Invalid && len(in) > 0 && in[0] == '"' {
+		// Adapters store unparseable arguments as a JSON string of the raw
+		// text; unwrap that one layer and let Repair read the arguments.
 		s, err := jsontext.AppendUnquote(nil, in)
 		if err != nil {
 			return call, false
 		}
-		raw = s
+		in = s
 	}
-	out, ok := Repair(raw) // a valid string is only unwrapped if it holds an object
+	out, ok := Repair(in) // a valid string is only unwrapped if it holds an object
 	if !ok {
 		return call, false
 	}
@@ -68,7 +67,9 @@ func Repair(raw []byte) ([]byte, bool) {
 	}
 	text := trim(raw)
 	if len(text) > 0 && text[0] == '"' {
-		// Double-encoded: the string's contents must be an object.
+		// Double-encoded: the string's contents must start an object, and
+		// then go through extract like any other text (no prose is
+		// accepted inside the string).
 		s, err := jsontext.AppendUnquote(nil, text)
 		if err != nil {
 			return nil, false
@@ -76,9 +77,6 @@ func Repair(raw []byte) ([]byte, bool) {
 		text = trim(s)
 		if len(text) == 0 || text[0] != '{' {
 			return nil, false
-		}
-		if isObject(text) {
-			return text, true
 		}
 	}
 	return extract(text)

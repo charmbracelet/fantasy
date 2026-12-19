@@ -66,9 +66,8 @@ type Retry struct {
 // (EventFinish with FinishContentFilter) or an error mid-response has
 // already reached the caller, so redoing the step is the app's call.
 //
-// Put WithIdleTimeout inside WithRetry, so each attempt gets its own
-// timer and an idle attempt can be retried. Wrap does this even when the
-// two are listed in the other order.
+// List WithRetry before [WithIdleTimeout], so each attempt gets its own
+// idle timer; [Wrap] corrects the order when they are listed the other way.
 func WithRetry(p RetryPolicy) Middleware {
 	if p.Attempts <= 0 {
 		p.Attempts = 4

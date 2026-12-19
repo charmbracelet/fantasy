@@ -28,12 +28,17 @@ const (
 	Name = "vercel"
 )
 
-// New returns a client for the gateway authorized with apiKey.
+// New returns a client for the gateway authorized with apiKey. An empty
+// apiKey sends no Authorization header.
 func New(apiKey string) *chatcompletions.Client {
-	return &chatcompletions.Client{
-		Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Bearer(apiKey)},
+	c := &chatcompletions.Client{
+		Transport: transport.Client{BaseURL: DefaultBaseURL},
 		Adapter:   Adapter(nil),
 	}
+	if apiKey != "" {
+		c.Transport.Auth = transport.Bearer(apiKey)
+	}
+	return c
 }
 
 // Reasoning formats: the reasoning_details format of each vendor family,

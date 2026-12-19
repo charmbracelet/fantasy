@@ -159,9 +159,9 @@ func hasGoMod(dir string) bool {
 // links.
 var budgets = map[string]int64{
 	"core":             36 << 10,  // measured 32 KiB after KindOf's own chain walk
-	"chatcompletions":  328 << 10, // measured 319 KiB with adapter hooks and the inlined peek
+	"chatcompletions":  336 << 10, // measured 328 KiB; raised for request-target checks and the system-part hook copy
 	"messages":         308 << 10, // measured 304 KiB
-	"bedrock":          336 << 10, // messages + eventstream + adapter; measured 325 KiB
+	"bedrock":          344 << 10, // messages + eventstream + adapter; measured 336 KiB, raised for the nil-auth region guard
 	"bedrock-chat":     336 << 10, // chatcompletions + NewChatCompletions; measured 328 KiB, raised from 320 after the footgun fixes
 	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB
 	"generatecontent":  344 << 10, // measured 336 KiB; raised from 336 for EncodeCache's hook (see above)
@@ -170,7 +170,7 @@ var budgets = map[string]int64{
 	"vertex-anthropic": 320 << 10, // messages + adapter; measured 312 KiB, raised from 312 after the footgun fixes
 	"azure":            336 << 10, // chatcompletions + URL parsing; measured 328 KiB, raised from 328 for request-target validation
 	"openrouter":       364 << 10, // chatcompletions + gateway codec + options; measured 360 KiB
-	"vercel":           360 << 10, // as openrouter; measured 351 KiB
+	"vercel":           368 << 10, // as openrouter; measured 360 KiB
 	"hyper":            336 << 10, // chatcompletions + adapter + Prism; measured 329 KiB, raised from 328 after the footgun fixes
 }
 

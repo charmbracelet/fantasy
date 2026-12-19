@@ -314,3 +314,71 @@ func TestPartHookGetsCopy(t *testing.T) {
 		t.Errorf("extra edit did not reach the wire: %s", sent)
 	}
 }
+
+// TestSystemPartHookGetsCopy: system parts get the same copy as message
+// parts, although knownParts hands over req.System's own backing array
+// when every part is known; before, a hook edit to p rewrote the caller's
+// history.
+func TestSystemPartHookGetsCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		system []fantasy.Part
+		texts  []string // req.System[i].Text after the call, "" for a dropped part
+	}{
+		{"string content", []fantasy.Part{fantasy.TextPart("s1")}, []string{"s1"}},
+		{"array content", []fantasy.Part{fantasy.TextPart("s1"), fantasy.TextPart("s2")}, []string{"s1", "s2"}},
+		{"unknown dropped", []fantasy.Part{fantasy.TextPart("s1"), {}, fantasy.TextPart("s2")}, []string{"s1", "", "s2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []byte
+			var saw []string
+			rt := &fixedRT{status: 200, body: sseBody(`{"id":"r","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)}
+			c := &Client{
+				Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: spyRT{rt, &sent}}},
+				Adapter: Adapter{Hooks: func(*fantasy.Request) Hooks {
+					return Hooks{Part: func(p *fantasy.Part, m *Message, extra *map[string]jsontext.Value) bool {
+						if m.Role != RoleSystem || p.Kind != fantasy.PartText {
+							return false
+						}
+						saw = append(saw, p.Text)
+						p.Text = "edited by hook"
+						if *extra == nil {
+							*extra = map[string]jsontext.Value{}
+						}
+						(*extra)["via_extra"] = jsontext.Value(`true`)
+						return false
+					}}
+				}},
+			}
+			req := &fantasy.Request{Model: "m", System: tc.system, Messages: []fantasy.Message{fantasy.User("hi")}}
+			if _, err := fantasy.Generate(t.Context(), c, req); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range tc.texts {
+				if got := req.System[i].Text; got != want {
+					t.Errorf("System[%d].Text = %q, want %q: the hook edit reached the caller's history", i, got, want)
+				}
+			}
+			var want []string
+			for _, s := range tc.texts {
+				if s != "" {
+					want = append(want, s)
+				}
+			}
+			if !reflect.DeepEqual(saw, want) {
+				t.Errorf("hook saw %q, want %q", saw, want)
+			}
+			if bytes.Contains(sent, []byte("edited by hook")) {
+				t.Errorf("hook edit reached the wire: %s", sent)
+			}
+			for _, s := range want {
+				if !bytes.Contains(sent, []byte(`"`+s+`"`)) {
+					t.Errorf("system text %q missing from the wire: %s", s, sent)
+				}
+			}
+			if !bytes.Contains(sent, []byte(`"via_extra":true`)) {
+				t.Errorf("extra edit did not reach the wire: %s", sent)
+			}
+		})
+	}
+}

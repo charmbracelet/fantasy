@@ -64,6 +64,21 @@ func TestNew(t *testing.T) {
 	}
 }
 
+// TestNoKey: an empty key sends no Authorization header, as
+// chatcompletions.New(baseURL, "") does; before, it sent "Bearer ".
+func TestNoKey(t *testing.T) {
+	var c capture
+	m := New("")
+	m.Transport.HTTP = &http.Client{Transport: &c}
+	req := &fantasy.Request{Model: "prism-flash", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+	if _, err := fantasy.Generate(t.Context(), m, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.req.Header["Authorization"]; ok {
+		t.Errorf("empty key sent Authorization %q", c.req.Header.Get("Authorization"))
+	}
+}
+
 func TestPrepareReasoning(t *testing.T) {
 	tests := []struct {
 		effort   fantasy.Effort

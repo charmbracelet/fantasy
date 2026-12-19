@@ -117,24 +117,26 @@ func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, e
 		n++
 	}
 	r.Messages = make([]Message, 0, n)
+	c := converter{r: r, opts: opts, model: req.Model, hook: hook}
 	if len(system) > 0 {
-		c, err := textContent(system, "system")
+		content, err := textContent(system, "system")
 		if err != nil {
 			return nil, err
 		}
-		r.Messages = append(r.Messages, Message{Role: RoleSystem, Content: c})
+		m := c.add(Message{Role: RoleSystem, Content: content})
 		if hook != nil {
-			m := &r.Messages[0]
+			// system may be req.System's own backing array (knownParts
+			// copies only when it drops a part), so the hook gets a copy
+			// here too: an edit to p must not reach the caller's history.
 			for i := range system {
 				extra := &m.Extra
 				if m.Content.Parts != nil {
 					extra = &m.Content.Parts[i].Extra
 				}
-				hook(&system[i], m, extra)
+				c.hookPart(&system[i], m, extra)
 			}
 		}
 	}
-	c := converter{r: r, opts: opts, model: req.Model, hook: hook}
 	for i := range req.Messages {
 		if err := c.message(&req.Messages[i]); err != nil {
 			return nil, err
@@ -194,7 +196,7 @@ type converter struct {
 // corrupt the caller's history nor silently fail to reach the wire: the
 // hook changes the request through m and extra.
 //
-//go:noinline // inlining the part copy at its six call sites costs ~0.7 KiB
+//go:noinline // inlining the part copy at its seven call sites costs ~0.7 KiB
 func (c *converter) hookPart(p *fantasy.Part, m *Message, extra *map[string]jsontext.Value) bool {
 	cp := *p
 	return c.hook(&cp, m, extra)

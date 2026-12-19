@@ -16,10 +16,12 @@ import (
 type capture struct {
 	body  []byte
 	reply string // SSE body; "" means a one-word answer
+	req   *http.Request
 }
 
 func (c *capture) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.body, _ = io.ReadAll(r.Body)
+	c.req = r
 	body := c.reply
 	if body == "" {
 		body = "data: {\"id\":\"g\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"

@@ -43,6 +43,29 @@ func TestNew(t *testing.T) {
 	}
 }
 
+// TestZeroConfig: a zero Config produces a client without credentials: it
+// sends neither Authorization nor Chatgpt-Account-Id, only Originator;
+// before, it sent "Bearer " and an empty account id.
+func TestZeroConfig(t *testing.T) {
+	var c capture
+	m := New(Config{})
+	m.Transport.HTTP = &http.Client{Transport: &c}
+	req := &fantasy.Request{Model: "gpt-6-luna", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+	if _, err := fantasy.Generate(t.Context(), m, req); err != nil {
+		t.Fatal(err)
+	}
+	h := c.req.Header
+	if _, ok := h["Authorization"]; ok {
+		t.Errorf("zero config sent Authorization %q", h.Get("Authorization"))
+	}
+	if _, ok := h["Chatgpt-Account-Id"]; ok {
+		t.Errorf("zero config sent Chatgpt-Account-Id %q", h.Get("Chatgpt-Account-Id"))
+	}
+	if h.Get("Originator") != DefaultOriginator {
+		t.Errorf("Originator %q, want %q", h.Get("Originator"), DefaultOriginator)
+	}
+}
+
 func TestRejected(t *testing.T) {
 	yes := true
 	var c capture

@@ -62,9 +62,12 @@ type Client struct {
 // the api package to classify. Network failures come back as
 // *fantasy.Error with Kind ErrTransient or ErrCanceled.
 //
-// BaseURL must be an absolute http or https URL and path must begin with
-// "/"; anything else is rejected before anything is sent, as
-// *fantasy.Error with Kind ErrInvalidRequest.
+// BaseURL must be an absolute http or https URL with no query or
+// fragment, and path must begin with "/"; anything else is rejected
+// before anything is sent, as *fantasy.Error with Kind ErrInvalidRequest.
+// A query or fragment on BaseURL is rejected rather than sent: the
+// request URL is BaseURL + path, so "https://example.com/v1?api=1" +
+// "/x" would send the mangled "/v1?api=1/x".
 //
 // release, if non-nil, is called exactly once when the transport no
 // longer reads body, so the caller may reuse its buffer: after the HTTP
@@ -174,6 +177,14 @@ func checkTarget(baseURL, path string) error {
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("BaseURL must be an absolute http or https URL")
+	}
+	// The request URL is BaseURL + path, so a query or fragment would
+	// swallow the path or move it into the fragment.
+	if strings.Contains(baseURL, "?") {
+		return errors.New("BaseURL must not have a query")
+	}
+	if strings.Contains(baseURL, "#") {
+		return errors.New("BaseURL must not have a fragment")
 	}
 	if path == "" || path[0] != '/' {
 		return errors.New("path must begin with /")
@@ -325,6 +336,42 @@ func NetError(api string, err error) *fantasy.Error {
 		kind = fantasy.ErrCanceled
 	}
 	return &fantasy.Error{Kind: kind, API: api, Cause: err}
+}
+
+// ErrorWrapper returns the error in err's tree that carries the first
+// non-nil *fantasy.Error, or nil when there is none: err itself when
+// errors.AsType finds a non-nil one in it. errors.AsType stops at the first
+// *fantasy.Error even when it is a typed nil, which hides a real one behind
+// it, as in errors.Join((*fantasy.Error)(nil), quota); then the part of the
+// tree that wraps the real one is returned instead, so an api package's
+// httpError keeps the adapter's classification. A typed nil alone is no
+// error: a caller reading Kind or Cause from the result of errors.AsType
+// would dereference a nil pointer.
+func ErrorWrapper(err error) error {
+	if err == nil {
+		return nil
+	}
+	if fe, ok := err.(*fantasy.Error); ok {
+		if fe != nil {
+			return err
+		}
+		return nil
+	}
+	if fe, ok := errors.AsType[*fantasy.Error](err); ok && fe != nil {
+		return err
+	}
+	// The first *fantasy.Error in err is a typed nil: look past it.
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, c := range e.Unwrap() {
+			if w := ErrorWrapper(c); w != nil {
+				return w
+			}
+		}
+	case interface{ Unwrap() error }:
+		return ErrorWrapper(e.Unwrap())
+	}
+	return nil
 }
 
 // doError classifies a failed request knowing its context, which also

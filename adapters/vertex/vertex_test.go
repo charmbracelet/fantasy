@@ -365,7 +365,8 @@ func TestErrors(t *testing.T) {
 
 // TestNoProject: NewGenerateContent("", "", auth) no longer means express
 // mode, which is NewGenerateContentExpress's job: both constructors
-// require a project and fail the request before sending it.
+// require a project and fail the request before sending it, for a model
+// that is not itself a full resource name.
 func TestNoProject(t *testing.T) {
 	for _, location := range []string{"", "us-east5"} {
 		g := &fake{status: 200, body: geminiOK}
@@ -384,5 +385,45 @@ func TestNoProject(t *testing.T) {
 		if g.n != 0 || a.n != 0 {
 			t.Errorf("location %q: sent %d and %d requests", location, g.n, a.n)
 		}
+	}
+}
+
+// TestResourceModelWithoutProject: a model id that already names a
+// projects/... resource is sent as is with no project, on both APIs; the
+// docs' "project is required" holds only for the other model ids.
+func TestResourceModelWithoutProject(t *testing.T) {
+	g := &fake{status: 200, body: geminiOK}
+	gc := vertex.NewGenerateContent("", "us-east5", static("tok"))
+	gc.Transport.HTTP = &http.Client{Transport: g}
+	a := &fake{status: 200, body: claudeOK}
+	ac := vertex.NewMessages("", "us-east5", static("tok"))
+	ac.Transport.HTTP = &http.Client{Transport: a}
+	req := &fantasy.Request{Model: "projects/q/locations/l/endpoints/1", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+	if _, err := fantasy.Generate(t.Context(), gc, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fantasy.Generate(t.Context(), ac, req); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := g.req.URL.Path, "/v1beta1/projects/q/locations/l/endpoints/1:streamGenerateContent"; got != want {
+		t.Errorf("gemini path %s, want %s", got, want)
+	}
+	if got, want := a.req.URL.Path, "/v1/projects/q/locations/l/endpoints/1:streamRawPredict"; got != want {
+		t.Errorf("claude path %s, want %s", got, want)
+	}
+}
+
+// TestExpressNoKey: an empty express key sends no x-goog-api-key header at
+// all; before, it sent an empty one.
+func TestExpressNoKey(t *testing.T) {
+	f := &fake{status: 200, body: geminiOK}
+	c := vertex.NewGenerateContentExpress("")
+	c.Transport.HTTP = &http.Client{Transport: f}
+	req := &fantasy.Request{Model: "gemini-2.5-flash", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+	if _, err := fantasy.Generate(t.Context(), c, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.req.Header["X-Goog-Api-Key"]; ok || f.req.Header.Get("Authorization") != "" {
+		t.Errorf("headers %v", f.req.Header)
 	}
 }

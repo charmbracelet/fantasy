@@ -362,3 +362,32 @@ func TestSigningRegionFeedsBedrock(t *testing.T) {
 		t.Errorf("NewConverse(\"\"): %s", got)
 	}
 }
+
+// TestNilAuthSigningRegion: a typed-nil *Auth is still an Authorizer that
+// satisfies the constructors' regionAuthorizer interface, so asking it for
+// its region must not panic; it reports none and the host falls back to
+// the environment.
+func TestNilAuthSigningRegion(t *testing.T) {
+	isolate(t)
+	t.Setenv("AWS_REGION", "ap-northeast-1")
+	var a *Auth
+	if got := a.SigningRegion(); got != "" {
+		t.Errorf("nil SigningRegion = %q, want \"\"", got)
+	}
+	for _, tc := range []struct {
+		name   string
+		url    func() string
+		suffix string
+	}{
+		{"messages", func() string { return bedrock.NewMessages("", a).Transport.BaseURL }, ""},
+		{"converse", func() string { return bedrock.NewConverse("", a).Transport.BaseURL }, ""},
+		{"chat", func() string { return bedrock.NewChatCompletions("", a).Transport.BaseURL }, "/openai/v1"},
+		{"responses", func() string { return bedrock.NewResponses("", a).Transport.BaseURL }, "/openai/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := tc.url(), bedrock.BaseURL("ap-northeast-1")+tc.suffix; got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+		})
+	}
+}

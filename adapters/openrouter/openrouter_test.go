@@ -45,3 +45,18 @@ func known(d string) string {
 	}
 	return ""
 }
+
+// TestNoKey: an empty key sends no Authorization header, as
+// chatcompletions.New(baseURL, "") does; before, it sent "Bearer ".
+func TestNoKey(t *testing.T) {
+	rt := &capture{}
+	c := openrouter.New("")
+	c.Transport.HTTP = &http.Client{Transport: rt}
+	req := &fantasy.Request{Model: "m", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+	if _, err := fantasy.Generate(t.Context(), c, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rt.req.Header["Authorization"]; ok {
+		t.Errorf("empty key sent Authorization %q", rt.req.Header.Get("Authorization"))
+	}
+}

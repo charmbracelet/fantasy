@@ -49,8 +49,9 @@ type Adapter struct {
 	Events func(*http.Response) sse.Source
 	// Error classifies a non-2xx response. When it is nil or returns nil
 	// the package's own classification applies; a *fantasy.Error, wrapped
-	// or not, is honoured as returned; any other error becomes the Cause
-	// of the default classification.
+	// or not and wherever it is in the result, is honoured as returned;
+	// any other error, including a typed nil *fantasy.Error, becomes the
+	// Cause of the default classification.
 	Error func(*transport.StatusError) error
 	// Hooks, when set, returns the conversion and decoding hooks for one
 	// request. It sees the fantasy request, so adapters can read their
@@ -76,10 +77,10 @@ type Hooks struct {
 // content, else its content part's or tool call's). p is a copy, valid
 // only during the call: edit m or *extra to change the wire request, as
 // edits to p reach neither the request nor the caller's history. Values p
-// points to (Reasoning, ToolCall, ToolResult, File) are shared with the
-// history and must not be edited. Reasoning parts come last in their
-// message, and returning true for one claims it from the default
-// reasoning_content replay.
+// points to (Reasoning, ToolCall, ToolResult, File, Cache, Provider) are
+// shared with the history and must not be edited. Reasoning parts come
+// last in their message, and returning true for one claims it from the
+// default reasoning_content replay.
 type PartFunc func(p *fantasy.Part, m *Message, extra *map[string]jsontext.Value) bool
 
 // Client is a fantasy.Model over a chat-completions endpoint.
@@ -210,9 +211,10 @@ func (c *Client) httpError(err error) error {
 			}
 		default:
 			// A wrapped *fantasy.Error is honoured as it is; a typed nil
-			// inside counts as nil and falls through to the default.
-			if fe, ok := errors.AsType[*fantasy.Error](e); ok && fe != nil {
-				return e
+			// counts as nil, even first in a joined chain, and falls
+			// through to the default.
+			if w := transport.ErrorWrapper(e); w != nil {
+				return w
 			}
 			fe := statusError(se)
 			fe.Cause = e

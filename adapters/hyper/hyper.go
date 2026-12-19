@@ -53,12 +53,17 @@ const (
 const path = "/v1/chat/completions"
 
 // New returns a chat-completions client for Hyper authorized with an API
-// key or a Hyper OAuth access token.
+// key or a Hyper OAuth access token. An empty apiKey sends no
+// Authorization header.
 func New(apiKey string) *chatcompletions.Client {
-	return &chatcompletions.Client{
-		Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Bearer(apiKey)},
+	c := &chatcompletions.Client{
+		Transport: transport.Client{BaseURL: DefaultBaseURL},
 		Adapter:   Adapter(),
 	}
+	if apiKey != "" {
+		c.Transport.Auth = transport.Bearer(apiKey)
+	}
+	return c
 }
 
 // Adapter returns the Hyper hooks, for clients built by hand: the path

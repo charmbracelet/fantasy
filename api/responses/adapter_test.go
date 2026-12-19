@@ -32,7 +32,11 @@ func testRequest() *fantasy.Request {
 // TestAdapterErrorWrapped: Adapter.Error returning a *fantasy.Error inside
 // another error keeps that classification; before, it was silently
 // replaced by the default one. A nil result, a typed nil wrapped or not,
-// and a non-fantasy error still fall back to the default classification.
+// and a non-fantasy error still fall back to the default classification. A
+// typed nil first in a joined chain does not hide a real *fantasy.Error
+// behind it: before, errors.AsType returned the nil pointer, the default
+// classification won, and a caller reading the result through errors.AsType
+// dereferenced nil.
 func TestAdapterErrorWrapped(t *testing.T) {
 	quota := &fantasy.Error{Kind: fantasy.ErrQuota, API: API, Message: "out of credit"}
 	for _, tc := range []struct {
@@ -44,6 +48,9 @@ func TestAdapterErrorWrapped(t *testing.T) {
 		{"double wrapped", errors.Join(errors.New("outer"), fmt.Errorf("inner: %w", quota)), fantasy.ErrQuota},
 		{"wrapped typed nil", fmt.Errorf("adapter: %w", (*fantasy.Error)(nil)), fantasy.ErrTransient},
 		{"typed nil", (*fantasy.Error)(nil), fantasy.ErrTransient},
+		{"typed nil before real", errors.Join((*fantasy.Error)(nil), quota), fantasy.ErrQuota},
+		{"typed nil before wrapped", errors.Join((*fantasy.Error)(nil), fmt.Errorf("inner: %w", quota)), fantasy.ErrQuota},
+		{"typed nil before other", errors.Join((*fantasy.Error)(nil), errors.New("boom")), fantasy.ErrTransient},
 		{"nil", nil, fantasy.ErrTransient},
 		{"other", errors.New("boom"), fantasy.ErrTransient},
 	} {
@@ -54,8 +61,15 @@ func TestAdapterErrorWrapped(t *testing.T) {
 			if fantasy.KindOf(err) != tc.want {
 				t.Fatalf("got %v, want kind %v", err, tc.want)
 			}
-			if tc.name == "wrapped" && !errors.Is(err, fantasy.ErrQuota) {
-				t.Errorf("errors.Is(err, ErrQuota) is false: %v", err)
+			if tc.want == fantasy.ErrQuota {
+				if !errors.Is(err, fantasy.ErrQuota) {
+					t.Errorf("errors.Is(err, ErrQuota) is false: %v", err)
+				}
+				// A caller reading the error through errors.AsType must
+				// not get the typed nil back.
+				if fe, ok := errors.AsType[*fantasy.Error](err); !ok || fe == nil {
+					t.Errorf("errors.AsType gives %v, %v: the typed nil still hides the real error (%v)", fe, ok, err)
+				}
 			}
 			if tc.name == "other" && !errors.Is(err, tc.ret) {
 				t.Errorf("plain error lost as Cause: %v", err)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -185,25 +186,32 @@ func TestMergeHeader(t *testing.T) {
 }
 
 // TestPostRejectsTarget: an empty or relative BaseURL, one that is not
-// http or https, and a path that is empty or lacks its leading "/" are
-// ErrInvalidRequest, sent nowhere, and release the body; before the check
-// they were ErrTransient, so callers retried them, or reached a mangled
-// host.
+// http or https, one with a query or fragment, and a path that is empty or
+// lacks its leading "/" are ErrInvalidRequest, sent nowhere, and release
+// the body; before the check they were ErrTransient, so callers retried
+// them, or reached a mangled host. A query on the BaseURL used to be sent:
+// "https://example.com/v1?api-version=1" + "/x" posted to
+// "/v1?api-version=1/x".
 func TestPostRejectsTarget(t *testing.T) {
 	called := false
 	c := &Client{HTTP: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		called = true
 		return nil, errors.New("unreachable")
 	})}}
-	for _, tc := range []struct{ name, base, path string }{
-		{"empty base", "", "/chat"},
-		{"no scheme", "api.openai.com/v1", "/chat"},
-		{"host only", "localhost:8080/v1", "/chat"},
-		{"scheme only", "https://", "/chat"},
-		{"ftp", "ftp://example.com/v1", "/chat"},
-		{"other scheme", "c:\\models", "/chat"},
-		{"empty path", "http://127.0.0.1:1/v1", ""},
-		{"relative path", "http://127.0.0.1:1/v1", "chat/completions"},
+	for _, tc := range []struct{ name, base, path, problem string }{
+		{"empty base", "", "/chat", ""},
+		{"no scheme", "api.openai.com/v1", "/chat", ""},
+		{"host only", "localhost:8080/v1", "/chat", ""},
+		{"scheme only", "https://", "/chat", ""},
+		{"ftp", "ftp://example.com/v1", "/chat", ""},
+		{"other scheme", "c:\\models", "/chat", ""},
+		{"query in base", "https://example.com/v1?api-version=1", "/x", "query"},
+		{"empty query", "https://example.com/v1?", "/x", "query"},
+		{"fragment in base", "https://example.com/v1#anchor", "/x", "fragment"},
+		{"empty fragment", "https://example.com/v1#", "/x", "fragment"},
+		{"query before path", "https://example.com/v1/?x=1", "/chat/completions", "query"},
+		{"empty path", "http://127.0.0.1:1/v1", "", ""},
+		{"relative path", "http://127.0.0.1:1/v1", "chat/completions", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c.BaseURL = tc.base
@@ -212,6 +220,9 @@ func TestPostRejectsTarget(t *testing.T) {
 			fe, ok := errors.AsType[*fantasy.Error](err)
 			if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.API != "test" || fe.Message == "" {
 				t.Fatalf("got %#v, want ErrInvalidRequest", err)
+			}
+			if tc.problem != "" && !strings.Contains(fe.Message, tc.problem) {
+				t.Errorf("message %q does not name the %s", fe.Message, tc.problem)
 			}
 			if !released {
 				t.Error("release was not called")
@@ -232,3 +243,44 @@ func TestPostRejectsTarget(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestErrorWrapperTypedNil: a typed nil *fantasy.Error first in a joined
+// chain does not hide a real one behind it; errors.AsType alone stops at
+// the nil pointer, so the api packages' httpError classified such a result
+// as the default error instead of the adapter's.
+func TestErrorWrapperTypedNil(t *testing.T) {
+	quota := &fantasy.Error{Kind: fantasy.ErrQuota, API: "test"}
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name  string
+		err   error
+		found bool // whether the quota error must be found in the result
+	}{
+		{"real", quota, true},
+		{"wrapped real", fmt.Errorf("a: %w", quota), true},
+		{"typed nil", (*fantasy.Error)(nil), false},
+		{"wrapped typed nil", fmt.Errorf("a: %w", (*fantasy.Error)(nil)), false},
+		{"join typed nil then real", errors.Join((*fantasy.Error)(nil), quota), true},
+		{"join typed nil then wrapper", errors.Join((*fantasy.Error)(nil), fmt.Errorf("b: %w", quota)), true},
+		{"join other then typed nil", errors.Join(boom, (*fantasy.Error)(nil)), false},
+		{"wrap join with typed nil first", fmt.Errorf("a: %w", errors.Join((*fantasy.Error)(nil), quota)), true},
+		{"join typed nil then other", errors.Join((*fantasy.Error)(nil), boom), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ErrorWrapper(tc.err)
+			if !tc.found {
+				if got != nil {
+					t.Fatalf("ErrorWrapper = %v, want nil", got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatal("ErrorWrapper = nil, want the error carrying quota")
+			}
+			fe, ok := errors.AsType[*fantasy.Error](got)
+			if !ok || fe != quota {
+				t.Fatalf("ErrorWrapper = %v (%T), want the wrapper of quota", got, got)
+			}
+		})
+	}
+}

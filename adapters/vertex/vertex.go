@@ -84,9 +84,12 @@ func BaseURL(location string) string {
 }
 
 // NewGenerateContent returns a generateContent client for project and
-// location. project is required: an empty project fails the request as
-// ErrInvalidRequest (Param "project") rather than switching to express
-// mode, which NewGenerateContentExpress selects.
+// location. A model id that does not already name a resource needs the
+// project: with an empty project such a request fails as ErrInvalidRequest
+// (Param "project") rather than switching to express mode, which
+// NewGenerateContentExpress selects. A Request.Model that is a full
+// resource name, "projects/q/locations/us-central1/endpoints/123", is
+// used as is and needs no project.
 func NewGenerateContent(project, location string, auth transport.Authorizer) *generatecontent.Client {
 	return &generatecontent.Client{
 		Transport: transport.Client{BaseURL: BaseURL(location), Auth: auth},
@@ -94,9 +97,10 @@ func NewGenerateContent(project, location string, auth transport.Authorizer) *ge
 	}
 }
 
-// NewMessages returns a Messages client for project and location. project
-// is required: an empty project fails the request as ErrInvalidRequest
-// (Param "project").
+// NewMessages returns a Messages client for project and location. As
+// with NewGenerateContent, a model id that is not a full "projects/..."
+// resource name needs the project: with an empty one the request fails as
+// ErrInvalidRequest (Param "project").
 func NewMessages(project, location string, auth transport.Authorizer) *messages.Client {
 	return &messages.Client{
 		Transport: transport.Client{BaseURL: BaseURL(location), Auth: auth},
@@ -107,18 +111,24 @@ func NewMessages(project, location string, auth transport.Authorizer) *messages.
 // NewGenerateContentExpress returns a generateContent client for Vertex
 // AI express mode: an API key sent as x-goog-api-key (as genai does), the
 // global host and no project in the path. Express mode serves Google's
-// models only; projectless Anthropic paths are not routed.
+// models only; projectless Anthropic paths are not routed. An empty apiKey
+// sends no x-goog-api-key header.
 func NewGenerateContentExpress(apiKey string) *generatecontent.Client {
-	return &generatecontent.Client{
-		Transport: transport.Client{BaseURL: BaseURL("global"), Auth: transport.Header("x-goog-api-key", apiKey)},
+	c := &generatecontent.Client{
+		Transport: transport.Client{BaseURL: BaseURL("global")},
 		Adapter:   generateContentAdapter("", "", true),
 	}
+	if apiKey != "" {
+		c.Transport.Auth = transport.Header("x-goog-api-key", apiKey)
+	}
+	return c
 }
 
 // GenerateContentAdapter returns the Vertex hooks for generateContent, for
-// clients built by hand (a private endpoint, a custom http.Client). project
-// is required: an empty project fails the request as ErrInvalidRequest
-// (Param "project"), never as express mode, which only
+// clients built by hand (a private endpoint, a custom http.Client). As
+// with NewGenerateContent, a model id that is not a full "projects/..."
+// resource name needs the project: with an empty one the request fails as
+// ErrInvalidRequest (Param "project"), never as express mode, which only
 // NewGenerateContentExpress builds. Errors share the Gemini API's
 // google.rpc.Status body, so the default classifier applies.
 func GenerateContentAdapter(project, location string) generatecontent.Adapter {
@@ -178,7 +188,8 @@ func generation(model string) int {
 // MessagesAdapter returns the Vertex hooks for Messages. Like Anthropic's
 // Vertex SDK middleware, it moves the model into the path, removes any
 // model member and adds anthropic_version to the body; anthropic-beta stays
-// a header, which Vertex reads.
+// a header, which Vertex reads. As with NewMessages, a model id that is not
+// a full "projects/..." resource name needs the project.
 func MessagesAdapter(project, location string) messages.Adapter {
 	return messages.Adapter{Error: anthropicError, Prepare: func(_ context.Context, c *messages.Call) error {
 		w := c.Request

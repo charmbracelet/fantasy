@@ -1,6 +1,7 @@
 package vercel_test
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -39,4 +40,30 @@ func known(d string) string {
 		return d
 	}
 	return ""
+}
+
+// headerRT keeps the headers of the request and answers one chunk.
+type headerRT struct{ header http.Header }
+
+func (h *headerRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	io.Copy(io.Discard, r.Body)
+	r.Body.Close()
+	h.header = r.Header
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader("data: {\"id\":\"g\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")), Request: r}, nil
+}
+
+// TestNoKey: an empty key sends no Authorization header, as
+// chatcompletions.New(baseURL, "") does; before, it sent "Bearer ".
+func TestNoKey(t *testing.T) {
+	rt := &headerRT{}
+	c := vercel.New("")
+	c.Transport.HTTP = &http.Client{Transport: rt}
+	req := &fantasy.Request{Model: "m", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+	if _, err := fantasy.Generate(t.Context(), c, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rt.header["Authorization"]; ok {
+		t.Errorf("empty key sent Authorization %q", rt.header.Get("Authorization"))
+	}
 }

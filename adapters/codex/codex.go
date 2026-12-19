@@ -50,16 +50,25 @@ type Config struct {
 }
 
 // New returns a Responses client for the Codex backend authorized with
-// o.AccessToken and the ChatGPT account o.AccountID it belongs to.
+// o.AccessToken and the ChatGPT account o.AccountID it belongs to. A zero
+// Config produces a client without credentials: it sends no Authorization
+// and no Chatgpt-Account-Id header, only Originator, so every request
+// fails on the server with an auth error. Access tokens expire; refresh
+// them and swap Transport.Auth, or set it to a refreshing
+// transport.Authorizer.
 func New(o Config) *responses.Client {
-	return &responses.Client{
-		Transport: transport.Client{
-			BaseURL: DefaultBaseURL,
-			Auth:    transport.Bearer(o.AccessToken),
-			Header:  http.Header{"Chatgpt-Account-Id": {o.AccountID}, "Originator": {DefaultOriginator}},
-		},
-		Adapter: Adapter(),
+	h := http.Header{"Originator": {DefaultOriginator}}
+	if o.AccountID != "" {
+		h.Set("Chatgpt-Account-Id", o.AccountID)
 	}
+	c := &responses.Client{
+		Transport: transport.Client{BaseURL: DefaultBaseURL, Header: h},
+		Adapter:   Adapter(),
+	}
+	if o.AccessToken != "" {
+		c.Transport.Auth = transport.Bearer(o.AccessToken)
+	}
+	return c
 }
 
 // Adapter returns the Codex hooks, for clients built by hand.

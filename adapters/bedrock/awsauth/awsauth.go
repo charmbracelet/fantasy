@@ -42,12 +42,18 @@ type Auth struct {
 
 var _ transport.Authorizer = (*Auth)(nil)
 
-// SigningRegion returns the region a signs for. The bedrock constructors
-// read it (through their regionAuthorizer interface) when their region
-// argument is empty, so the host they build is the region the signature
-// covers. It is a method because the signing region is the exported
-// Region field.
-func (a *Auth) SigningRegion() string { return a.Region }
+// SigningRegion returns the region a signs for, or "" for a nil a: a
+// typed-nil *Auth still satisfies the constructors' regionAuthorizer
+// interface, so they must be able to ask it without a panic. The bedrock
+// constructors read it when their region argument is empty, so the host
+// they build is the region the signature covers. It is a method because
+// the signing region is the exported Region field.
+func (a *Auth) SigningRegion() string {
+	if a == nil {
+		return ""
+	}
+	return a.Region
+}
 
 // Default resolves credentials in v1's order: AWS_BEARER_TOKEN_BEDROCK,
 // then o.APIKey, then SigV4 with the default AWS chain (env, shared files,

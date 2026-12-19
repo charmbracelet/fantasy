@@ -51,9 +51,10 @@ type Adapter struct {
 	// instead of reading the body as SSE.
 	Events func(resp *http.Response) sse.Source
 	// Error classifies a non-2xx response. Nil, or a nil result, means
-	// Anthropic's error body; a *fantasy.Error, wrapped or not, is
-	// honoured as returned; any other error becomes the Cause of that default
-	// classification.
+	// Anthropic's error body; a *fantasy.Error, wrapped or not and
+	// wherever it is in the result, is honoured as returned; any other
+	// error, including a typed nil *fantasy.Error, becomes the Cause of that
+	// default classification.
 	Error func(se *transport.StatusError) error
 }
 
@@ -172,9 +173,10 @@ func (c *Client) httpError(err error) error {
 			}
 		default:
 			// A wrapped *fantasy.Error is honoured as it is; a typed nil
-			// inside counts as nil and falls through to the default.
-			if fe, ok := errors.AsType[*fantasy.Error](e); ok && fe != nil {
-				return e
+			// counts as nil, even first in a joined chain, and falls
+			// through to the default.
+			if w := transport.ErrorWrapper(e); w != nil {
+				return w
 			}
 			fe := statusError(se)
 			fe.Cause = e

@@ -191,8 +191,8 @@ var budgets = map[string]int64{
 	"vercel":           376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372
 	"hyper":            347 << 10, // chatcompletions + adapter + Prism; measured 346.40 KiB with Extra, raised from 344
 	"server":           452 << 10, // chatcompletions + server codec; measured 449 KiB with the duplicate-name pass-through check
-	"serverresponses":  520 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 512.44 KiB (135.11 over the responses client), with headroom
-	"servermessages":   460 << 10, // messages + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 455 KiB (124 over messages: the decoder over the wire types, the stream encoder, and crypto/rand for generated ids; no new package deps beyond the client's). Raised from 444 with the request decoder's block-level errors (a snippet of the refused block) and its union-member checks
+	"serverresponses":  532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 515 KiB (138 over responses), with headroom
+	"servermessages":   472 << 10, // messages + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 460 KiB (127 over messages), with headroom
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

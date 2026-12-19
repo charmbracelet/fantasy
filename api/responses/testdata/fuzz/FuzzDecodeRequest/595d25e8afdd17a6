@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"model\":\"0\",\"input\":[{\"type\":\"reasoning\",\"encrypted_content\":\"0\"}],\"\":{\"\":\"\",\"\":\"\"}}")

@@ -647,6 +647,10 @@ func decodeEffort(level string) fantasy.Effort {
 }
 
 func (d *requestDecoder) topExtra(name string, v jsontext.Value) {
+	if jsonr.HasDuplicateNames(v) {
+		d.fail(name, "a value repeats an object member name, which cannot be passed through")
+		return
+	}
 	if d.req.Extra == nil {
 		d.req.Extra = make(map[string]jsontext.Value)
 	}

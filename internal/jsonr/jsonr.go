@@ -338,3 +338,50 @@ func Object(d *jsontext.Decoder, scratch *[]byte, api string, f func(name []byte
 	_, err = d.ReadToken()
 	return err
 }
+
+// HasDuplicateNames reports whether v holds an object that repeats a
+// member name, at any depth. The encoders refuse to write such a value, so
+// a decoder that passes one through must reject it instead.
+func HasDuplicateNames(v jsontext.Value) bool {
+	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
+	return dupNames(d)
+}
+
+func dupNames(d *jsontext.Decoder) bool {
+	switch d.PeekKind() {
+	case '{':
+		if _, err := d.ReadToken(); err != nil {
+			return false
+		}
+		seen := map[string]struct{}{}
+		for d.PeekKind() != '}' && d.PeekKind() != 0 {
+			name, err := d.ReadToken()
+			if err != nil {
+				return false
+			}
+			if _, ok := seen[name.String()]; ok {
+				return true
+			}
+			seen[name.String()] = struct{}{}
+			if dupNames(d) {
+				return true
+			}
+		}
+		_, _ = d.ReadToken()
+		return false
+	case '[':
+		if _, err := d.ReadToken(); err != nil {
+			return false
+		}
+		for d.PeekKind() != ']' && d.PeekKind() != 0 {
+			if dupNames(d) {
+				return true
+			}
+		}
+		_, _ = d.ReadToken()
+		return false
+	default:
+		_, _ = d.ReadValue()
+		return false
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonr"
 )
 
 // DecodeRequest decodes an OpenAI Chat Completions request. Unknown
@@ -164,6 +165,10 @@ func (d *requestDecoder) request() {
 func (d *requestDecoder) topExtra(name string) {
 	v := d.s.skip()
 	if d.s.err != nil {
+		return
+	}
+	if jsonr.HasDuplicateNames(v) {
+		d.fail(name, "a value repeats an object member name, which cannot be passed through")
 		return
 	}
 	if d.req.Extra == nil {

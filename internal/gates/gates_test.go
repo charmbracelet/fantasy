@@ -183,14 +183,15 @@ var budgets = map[string]int64{
 	"bedrock-chat":     344 << 10, // chatcompletions + NewChatCompletions; measured 345.57 KiB (within the 2 KiB slack)
 	"converse":         350 << 10, // converse + eventstream + bedrock.NewConverse; measured 349.96 KiB with Extra, raised from 344
 	"generatecontent":  361 << 10, // measured 360.81 KiB with Extra, raised from 356
-	"responses":        376 << 10, // measured 375.42 KiB with ItemID/Extra, raised from 372
+	"responses":        384 << 10, // measured 377 KiB with ItemID/Extra and the server codec helpers; headroom
 	"vertex-gemini":    369 << 10, // generatecontent + adapter; measured 368.65 KiB with Extra, raised from 364
 	"vertex-anthropic": 340 << 10, // messages + adapter; measured 340.68 KiB (within the 2 KiB slack)
 	"azure":            348 << 10, // chatcompletions + URL parsing; measured 347.01 KiB with Extra, raised from 344
 	"openrouter":       377 << 10, // chatcompletions + gateway codec + options; measured 376.36 KiB with Extra, raised from 372
 	"vercel":           376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372
 	"hyper":            347 << 10, // chatcompletions + adapter + Prism; measured 346.40 KiB with Extra, raised from 344
-	"server":           440 << 10, // chatcompletions + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 439.80 KiB
+	"server":           452 << 10, // chatcompletions + server codec; measured 449 KiB with the duplicate-name pass-through check
+	"serverresponses":  520 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 512.44 KiB (135.11 over the responses client), with headroom
 	"servermessages":   460 << 10, // messages + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 455 KiB (124 over messages: the decoder over the wire types, the stream encoder, and crypto/rand for generated ids; no new package deps beyond the client's). Raised from 444 with the request decoder's block-level errors (a snippet of the refused block) and its union-member checks
 }
 

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"model\":\"0\",\"000000000000\":\"\",\"input\":[{\"role\":\"user\",\"content\":\"0\"},{\"type\":\"function_call\",\"call_id\":\"0\",\"name\":\"0\",\"arguments\":\"\\b00\"},{\"type\":\"function_call_output\",\"call_id\":\"00\",\"output\":\"00\"}],\"00\":[{\"\":{},\"\":false}]}")

@@ -28,6 +28,11 @@ type LanguageModelExtraContentFunc = func(choice openai.ChatCompletionChoice) []
 type LanguageModelStreamExtraFunc = func(chunk openai.ChatCompletionChunk, yield func(fantasy.StreamPart) bool, ctx map[string]any) (map[string]any, bool)
 
 // LanguageModelStreamUsageFunc is a function that calculates stream usage for the language model.
+//
+// It runs on every chunk and receives the metadata stored so far. Its
+// (usage, metadata) result replaces the stored pair as a whole; merging with
+// the previous metadata is up to the hook. To leave the stored pair untouched
+// on a chunk without a usage object, return zero usage and nil metadata.
 type LanguageModelStreamUsageFunc = func(chunk openai.ChatCompletionChunk, ctx map[string]any, metadata fantasy.ProviderMetadata) (fantasy.Usage, fantasy.ProviderMetadata)
 
 // LanguageModelStreamProviderMetadataFunc is a function that handles stream provider metadata for the language model.

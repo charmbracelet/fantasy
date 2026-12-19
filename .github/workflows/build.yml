@@ -1,0 +1,90 @@
+name: build
+on:
+  push:
+    branches: [main, v2-exp]
+  pull_request:
+
+permissions: {}
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      # Only fail on called vulnerabilities in dependencies, not in the Go
+      # stdlib/toolchain.
+      - run: |
+          govulncheck -format json ./... > vuln.json
+          jq -r 'select(.finding.trace[0].function != null)
+            | select(.finding.trace[0].module | IN("stdlib", "toolchain") | not)
+            | "\(.finding.osv) \(.finding.trace[0].module)"' vuln.json | sort -u | tee deps.txt
+          test ! -s deps.txt
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # A stray FANTASY_RECORD=1 would turn cassette replays into live
+      # recordings.
+      FANTASY_RECORD: ""
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Format
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+        shell: bash
+      # go vet with and without the live tag; the live build only compiles.
+      - name: Vet
+        run: |
+          for m in . adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli benchmarks v1compat; do
+            (cd "$m" && go vet ./... && go vet -tags live ./...)
+          done
+        shell: bash
+      # go test ./... at the root never enters the nested modules, and the
+      # race pass skips the allocation-budget tests (build tag !race).
+      - name: Test
+        run: |
+          go test -race -count=1 ./...
+          go test -count=1 ./agent ./api/... ./adapters/bedrock
+          go test -count=1 ./internal/gates -run 'TestStdlibOnly|TestNoDeadCodeKillers|TestTestSupportStaysInTests'
+          go test -count=1 ./internal/cassette -run 'TestNoSecrets|TestNoStagingHosts|TestLoadAll|TestRecordReplay'
+          go test -count=1 ./internal/benchfixture -run 'TestRecorded'
+          for m in adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat; do
+            (cd "$m" && go test -race -count=1 ./...)
+          done
+          (cd benchmarks && go test -count=1 ./...)
+        shell: bash
+      # The size gates read the built binary's sections (Mach-O or ELF), so
+      # they cannot run on Windows.
+      - name: Size gates
+        if: runner.os != 'Windows'
+        run: go test -count=1 ./internal/gates -run 'TestBinarySize|TestObjectOverChatcompletions'
+        shell: bash
+      # One short fuzz run per target: the seed corpora run in the ordinary
+      # test pass above; this only checks each fuzzer still executes.
+      - name: Fuzz smoke
+        if: runner.os == 'Linux'
+        run: |
+          fuzz() {
+            (cd "$1" && for p in $(go list ./...); do
+              for f in $(go test -list '^Fuzz' "$p" | grep '^Fuzz' || true); do
+                echo "fuzz $p $f"
+                go test -run='^$' -fuzz="^${f}\$" -fuzztime=10x "$p"
+              done
+            done)
+          }
+          fuzz .
+          fuzz transport/brotli
+        shell: bash

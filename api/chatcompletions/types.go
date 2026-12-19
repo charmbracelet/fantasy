@@ -55,6 +55,10 @@ type Request struct {
 // StreamOptions configures a streamed response.
 type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitzero"`
+	// Usage and ID configure NewStreamEncoder. They are ignored by the
+	// request encoder; IncludeUsage remains the wire request setting.
+	Usage bool   `json:"-"`
+	ID    string `json:"-"`
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }

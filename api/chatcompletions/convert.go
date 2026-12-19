@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"maps"
@@ -271,6 +272,27 @@ func (c *converter) message(m *fantasy.Message) error {
 	return nil
 }
 
+// providerExtra turns the raw JSON of a provider part into Extra members,
+// dropping the "type" member already modeled as the part's Type. A nil or
+// empty Data yields an empty map, which callers may still write deletions
+// into.
+func providerExtra(p *fantasy.Provider) map[string]jsontext.Value {
+	extra := make(map[string]jsontext.Value)
+	var s scanner
+	s.reset(p.Data)
+	if s.peek() != '{' {
+		return extra
+	}
+	for k := s.first(); k != nil; k = s.next() {
+		if string(k) == "type" {
+			s.skip()
+			continue
+		}
+		extra[string(k)] = bytes.Clone(s.skip())
+	}
+	return extra
+}
+
 func (c *converter) user(m *fantasy.Message) error {
 	simple := len(m.Parts) == 1 && m.Parts[0].Kind == fantasy.PartText
 	if simple {
@@ -299,6 +321,13 @@ func (c *converter) user(m *fantasy.Message) error {
 			// Tolerate results filed under the user role.
 			if err := c.toolResult(p); err != nil {
 				return err
+			}
+		case fantasy.PartProvider:
+			// Unknown parts kept by DecodeRequest (audio, file, unknown
+			// types) replay verbatim.
+			if p.Provider != nil {
+				parts = append(parts, ContentPart{Type: p.Provider.Type, Extra: providerExtra(p.Provider)})
+				from = append(from, i)
 			}
 		default:
 			return invalid("messages", "user messages cannot hold "+p.Kind.String()+" parts")
@@ -342,6 +371,14 @@ func (c *converter) assistant(m *fantasy.Message) error {
 				continue
 			}
 			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Type: "function", Function: FunctionCall{Name: tc.Name, Arguments: wireArguments(tc)}})
+		case fantasy.PartProvider:
+			// Non-function calls kept by DecodeRequest replay verbatim;
+			// the always-emitted empty function member is deleted.
+			if p.Provider != nil {
+				extra := providerExtra(p.Provider)
+				extra["function"] = nil
+				out.ToolCalls = append(out.ToolCalls, ToolCall{Type: p.Provider.Type, Extra: extra})
+			}
 		default:
 			return invalid("messages", "assistant messages cannot hold "+p.Kind.String()+" parts")
 		}
@@ -442,7 +479,10 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 	}
 	mt := f.MediaType
 	switch {
-	case strings.HasPrefix(mt, "image/"):
+	case strings.HasPrefix(mt, "image/") || mt == "" && f.URL != "":
+		// A URL-only file has no media type on the wire; image_url is the
+		// one URL-bearing content part, which is where DecodeRequest files
+		// it.
 		u := f.URL
 		if u == "" {
 			u = dataURI(mt, f.Data)

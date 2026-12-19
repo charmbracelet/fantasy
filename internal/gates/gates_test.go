@@ -182,6 +182,7 @@ var budgets = map[string]int64{
 	"openrouter":       372 << 10, // chatcompletions + gateway codec + options; measured 360 KiB; 364 to 372 for SSE fixes (now 367)
 	"vercel":           372 << 10, // as openrouter; measured 360 KiB; 368 to 372 for the sniffing Framing and the tool_calls/error checks (now 368)
 	"hyper":            344 << 10, // chatcompletions + adapter + Prism; measured 329 KiB, raised from 328 after the footgun fixes; 336 to 344 for SSE fixes (now 337)
+	"server":           432 << 10, // chatcompletions + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 422 KiB (86 over chatcompletions: DecodeRequest 39, stream encoder 15, response/error encoders 32; feature code and its type data, no new package deps)
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

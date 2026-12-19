@@ -1,0 +1,223 @@
+package chatcompletions
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/transport"
+)
+
+func serverClient(body []byte, streamed bool) *Client {
+	return &Client{Transport: transport.Client{BaseURL: "http://server.test/v1", HTTP: &http.Client{Transport: funcRT(func(r *http.Request) (*http.Response, error) {
+		h := make(http.Header)
+		if streamed {
+			h.Set("Content-Type", "text/event-stream")
+		} else {
+			h.Set("Content-Type", "application/json")
+		}
+		return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+	})}}}
+}
+
+func serverEvents(t *testing.T, body []byte, streamed bool, model string) []fantasy.Event {
+	t.Helper()
+	var out []fantasy.Event
+	for ev, err := range serverClient(body, streamed).Stream(t.Context(), &fantasy.Request{Model: model}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+func serverReencode(t *testing.T, events []fantasy.Event, usage bool) ([]byte, []fantasy.Event) {
+	t.Helper()
+	var id string
+	for _, ev := range events {
+		if ev.Kind == fantasy.EventStart && ev.Info != nil {
+			id = ev.Info.ID
+		}
+	}
+	var out bytes.Buffer
+	e := NewStreamEncoder(&out, StreamOptions{Usage: usage, ID: id})
+	for _, ev := range events {
+		var err error
+		switch ev.Kind {
+		case fantasy.EventStart:
+			err = e.Start(*ev.Info)
+		case fantasy.EventFinish:
+			err = e.Finish(ev)
+		default:
+			err = e.Event(ev)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.HasSuffix(out.String(), "data: [DONE]\n\n") {
+		t.Fatalf("stream does not end in DONE: %q", out.String())
+	}
+	model := ""
+	for _, ev := range events {
+		if ev.Kind == fantasy.EventStart && ev.Info != nil {
+			model = ev.Info.Model
+		}
+	}
+	return out.Bytes(), serverEvents(t, out.Bytes(), true, model)
+}
+
+func TestServerStreamEvents(t *testing.T) {
+	body := []byte(
+		`data: {"id":"chatcmpl-x","model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"think"}}]}` + "\n\n" +
+			`data: {"id":"chatcmpl-x","model":"m","choices":[{"index":0,"delta":{"content":"hel"}}]}` + "\n\n" +
+			`data: {"id":"chatcmpl-x","model":"m","choices":[{"index":0,"delta":{"content":"lo","tool_calls":[{"index":0,"id":"call-a","type":"function","function":{"name":"one","arguments":"{\"x\":"}}]}}]}` + "\n\n" +
+			`data: {"id":"chatcmpl-x","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call-b","type":"function","function":{"name":"two","arguments":"{\"y\":"}},{"index":0,"function":{"arguments":"1}"}},{"index":1,"function":{"arguments":"2}"}}]}}]}` + "\n\n" +
+			`data: {"id":"chatcmpl-x","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}` + "\n\n" +
+			`data: {"id":"chatcmpl-x","model":"m","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}` + "\n\n" +
+			`data: [DONE]` + "\n\n")
+	events := serverEvents(t, body, true, "m")
+	_, again := serverReencode(t, events, true)
+	checkServerResponses(t, collectServerEvents(t, events), collectServerEvents(t, again))
+}
+
+func TestServerStreamInvalidToolCall(t *testing.T) {
+	body := []byte(`data: {"id":"x","model":"m","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"bad","type":"function","function":{"name":"f","arguments":"{\"x\":"}}]}}]}` + "\n\n" +
+		`data: {"id":"x","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}` + "\n\ndata: [DONE]\n\n")
+	events := serverEvents(t, body, true, "m")
+	encoded, again := serverReencode(t, events, true)
+	if !bytes.Contains(encoded, []byte(`"arguments":"{\"x\":"`)) {
+		t.Fatalf("partial arguments missing: %s", encoded)
+	}
+	got := collectServerEvents(t, again)
+	if got.Finish != fantasy.FinishLength || len(got.Message.ToolCalls()) != 1 || !got.Message.ToolCalls()[0].Invalid || string(got.Message.ToolCalls()[0].Input) != `"{\"x\":"` {
+		t.Fatalf("invalid call did not survive: %+v", got)
+	}
+}
+
+func TestServerStreamReasoningOnlyAndEmptyContent(t *testing.T) {
+	for _, body := range []string{
+		"data: {\"id\":\"x\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"only\"}}]}\n\ndata: {\"id\":\"x\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+		"data: {\"id\":\"x\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\ndata: {\"id\":\"x\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+		"data: {\"id\":\"x\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\\ud83d\"}}]}\n\ndata: {\"id\":\"x\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\ude00\"}}]}\n\ndata: {\"id\":\"x\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+	} {
+		events := serverEvents(t, []byte(body), true, "m")
+		_, again := serverReencode(t, events, false)
+		checkServerResponses(t, collectServerEvents(t, events), collectServerEvents(t, again))
+	}
+}
+
+func collectServerEvents(t *testing.T, events []fantasy.Event) *fantasy.Response {
+	t.Helper()
+	var a fantasy.Accumulator
+	for _, ev := range events {
+		a.Add(ev)
+	}
+	if !a.Finished() {
+		t.Fatal("no finish")
+	}
+	return a.Response()
+}
+
+func checkServerResponses(t *testing.T, want, got *fantasy.Response) {
+	t.Helper()
+	if want.Finish != got.Finish || want.Usage != got.Usage {
+		t.Errorf("finish/usage: got %v %+v, want %v %+v", got.Finish, got.Usage, want.Finish, want.Usage)
+	}
+	if got.Text() != want.Text() {
+		t.Errorf("text got %q, want %q", got.Text(), want.Text())
+	}
+	reasoning := func(r *fantasy.Response) string {
+		var out strings.Builder
+		for _, p := range r.Message.Parts {
+			if p.Kind == fantasy.PartReasoning {
+				out.WriteString(p.Reasoning.Text)
+			}
+		}
+		return out.String()
+	}
+	if reasoning(got) != reasoning(want) {
+		t.Errorf("reasoning got %q, want %q", reasoning(got), reasoning(want))
+	}
+	a, b := want.Message.ToolCalls(), got.Message.ToolCalls()
+	if len(a) != len(b) {
+		t.Fatalf("tool calls got %d, want %d", len(b), len(a))
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Name != b[i].Name || a[i].Invalid != b[i].Invalid || !sameJSON(string(a[i].Input), string(b[i].Input)) {
+			t.Errorf("call %d got %+v, want %+v", i, b[i], a[i])
+		}
+	}
+}
+
+func TestServerNonStreamResponse(t *testing.T) {
+	body := []byte(`{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"a","reasoning_content":"r","tool_calls":[{"id":"one","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`)
+	events := serverEvents(t, body, false, "m")
+	resp := collectServerEvents(t, events)
+	encoded, err := EncodeResponse(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := fantasy.Collect(serverClient(encoded, false).Stream(context.Background(), &fantasy.Request{Model: "m"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkServerResponses(t, resp, got)
+}
+
+func TestServerStreamDuplicateCallIDs(t *testing.T) {
+	// Two parallel calls sharing one server ID stay separate because wire
+	// tool indexes are dense per fantasy part index.
+	var out bytes.Buffer
+	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"a", "b"} {
+		call := &fantasy.ToolCall{ID: "c", Name: name, Input: jsontext.Value("{}")}
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: call}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: call}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls}); err != nil {
+		t.Fatal(err)
+	}
+	got := collectServerEvents(t, serverEvents(t, out.Bytes(), true, "m"))
+	calls := got.Message.ToolCalls()
+	if len(calls) != 2 || calls[0].Name != "a" || calls[1].Name != "b" || calls[0].ID != "c" || calls[1].ID != "c" {
+		t.Fatalf("duplicate ids merged or lost: %+v", calls)
+	}
+}
+
+func TestServerStreamFail(t *testing.T) {
+	var out bytes.Buffer
+	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Fail(&fantasy.Error{Kind: fantasy.ErrRateLimit, Message: "slow down", Param: "model", Code: "rate_limit_exceeded"}); err != nil {
+		t.Fatal(err)
+	}
+	stream := serverClient(out.Bytes(), true).Stream(t.Context(), &fantasy.Request{Model: "m"})
+	n := 0
+	for range stream {
+		n++
+	}
+	// Events are checked directly because Collect quite properly returns
+	// the mid-stream failure instead of a completed response.
+	stream = serverClient(out.Bytes(), true).Stream(t.Context(), &fantasy.Request{Model: "m"})
+	for _, err := range stream {
+		if err != nil && fantasy.KindOf(err) != fantasy.ErrRateLimit {
+			t.Fatalf("error kind %v: %v", fantasy.KindOf(err), err)
+		}
+	}
+}

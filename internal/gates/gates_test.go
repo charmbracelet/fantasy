@@ -177,8 +177,8 @@ func hasGoMod(dir string) bool {
 // the next whole KiB over the measurement (sizeSlack is still 2 KiB).
 var budgets = map[string]int64{
 	"core":             36 << 10,  // measured 35.17 KiB after ItemID/Extra
-	"chatcompletions":  344 << 10, // measured 343.21 KiB; 8 KiB headroom for the framing and chunk-validation changes
-	"messages":         340 << 10, // measured 333.03 KiB with the reasoning hold and the source union checks; raised from 332
+	"chatcompletions":  348 << 10, // measured 343 KiB with the server codec's repeated-member check; 5 KiB headroom
+	"messages":         340 << 10, // measured 333 KiB with the reasoning hold, source union checks and repeated-member check
 	"bedrock":          364 << 10, // messages + eventstream + adapter; measured 362.87 KiB with citations and Extra
 	"bedrock-chat":     344 << 10, // chatcompletions + NewChatCompletions; measured 345.57 KiB (within the 2 KiB slack)
 	"converse":         350 << 10, // converse + eventstream + bedrock.NewConverse; measured 349.96 KiB with Extra, raised from 344
@@ -190,9 +190,9 @@ var budgets = map[string]int64{
 	"openrouter":       377 << 10, // chatcompletions + gateway codec + options; measured 376.36 KiB with Extra, raised from 372
 	"vercel":           376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372
 	"hyper":            347 << 10, // chatcompletions + adapter + Prism; measured 346.40 KiB with Extra, raised from 344
-	"server":           452 << 10, // chatcompletions + server codec; measured 449 KiB with the duplicate-name pass-through check
-	"serverresponses":  532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 515 KiB (138 over responses), with headroom
-	"servermessages":   472 << 10, // messages + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 460 KiB (127 over messages), with headroom
+	"server":           452 << 10, // chatcompletions + server codec; measured 444 KiB with the repeated-member check
+	"serverresponses":  532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 522 KiB (145 over responses), with headroom
+	"servermessages":   472 << 10, // messages + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 461 KiB (128 over messages), with headroom
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

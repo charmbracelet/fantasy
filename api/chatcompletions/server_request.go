@@ -10,7 +10,10 @@ import (
 )
 
 // DecodeRequest decodes an OpenAI Chat Completions request. Unknown
-// top-level members are retained in Request.Extra.
+// top-level members are retained in Request.Extra. A top-level member that
+// appears twice is rejected with ErrInvalidRequest naming it, never merged:
+// two messages arrays would become two turns, and two temperatures would
+// silently keep the last.
 //
 // System and developer messages both become Request.System, in order,
 // hoisted ahead of Request.Messages; developer is not distinguished on
@@ -102,6 +105,44 @@ type requestDecoder struct {
 	// converter would otherwise omit it.
 	rawToolChoice jsontext.Value
 	hasToolChoice bool
+	// names holds the top-level member names read so far.
+	names nameSet
+}
+
+// nameSet remembers the names seen so far. A request has fewer than eight
+// members on the usual path, so a fixed array avoids a map allocation and
+// only overflow falls back to one.
+type nameSet struct {
+	small [8]string
+	n     int
+	big   map[string]struct{}
+}
+
+// seen records name and reports whether it was already there.
+func (s *nameSet) seen(name string) bool {
+	if s.big != nil {
+		if _, ok := s.big[name]; ok {
+			return true
+		}
+		s.big[name] = struct{}{}
+		return false
+	}
+	for _, v := range s.small[:s.n] {
+		if v == name {
+			return true
+		}
+	}
+	if s.n < len(s.small) {
+		s.small[s.n] = name
+		s.n++
+		return false
+	}
+	s.big = make(map[string]struct{}, 2*len(s.small))
+	for _, v := range s.small {
+		s.big[v] = struct{}{}
+	}
+	s.big[name] = struct{}{}
+	return false
 }
 
 const (
@@ -123,6 +164,10 @@ func (d *requestDecoder) request() {
 	s := &d.s
 	for k := s.first(); k != nil; k = s.next() {
 		name := string(k)
+		if d.names.seen(name) {
+			d.fail(name, "member "+name+" appears twice")
+			return
+		}
 		switch name {
 		case "model":
 			d.req.Model = s.str("")

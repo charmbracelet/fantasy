@@ -479,7 +479,8 @@ func (c *converter) toolResult(tr *fantasy.ToolResult) error {
 }
 
 // filePart maps images to input_image, PDFs to input_file and text/* to
-// input_text.
+// input_text. The image's detail hint and a file's name go with them: the
+// decoder reads both back into File.Detail and File.Name.
 func filePart(f *fantasy.File) (ContentPart, error) {
 	if f == nil {
 		return ContentPart{}, invalid("input", "file part without a file")
@@ -491,10 +492,10 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 		if u == "" {
 			u = dataURI(mt, f.Data)
 		}
-		return ContentPart{Type: PartInputImage, ImageURL: u}, nil
+		return ContentPart{Type: PartInputImage, ImageURL: u, Detail: f.Detail}, nil
 	case mt == "application/pdf":
 		if f.URL != "" {
-			return ContentPart{Type: PartInputFile, FileURL: f.URL}, nil
+			return ContentPart{Type: PartInputFile, FileURL: f.URL, Filename: f.Name}, nil
 		}
 		name := f.Name
 		if name == "" {

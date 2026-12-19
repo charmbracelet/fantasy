@@ -18,9 +18,15 @@ import (
 // part's annotations), one reasoning item per reasoning part (its id,
 // summary text and encrypted content), one function_call item per tool
 // call and a provider part made by this API as the item it came from; one
-// from another API has no Responses shape and is left out. The response
-// members that echo the request (tools, temperature, ...) are not sent,
-// and neither is what the model reported beyond status, usage and output.
+// from another API has no Responses shape and is left out. Reasoning
+// another API made (not Reasoning.From with this API) is written text-only,
+// without its encrypted_content or id: they are that API's to replay, so
+// the item is not replayable here. A reasoning part with no Reasoning has
+// nothing to write and is left out too. Every item gets an id, the one it
+// carried or a generated msg_, rs_ or fc_ id, except reasoning another API
+// made. The response members that echo the request (tools, temperature, ...)
+// are not sent, and neither is what the model reported beyond status, usage
+// and output.
 //
 // A tool call marked Invalid was cut off: its item has status incomplete
 // with the partial arguments, and the response stops on max_output_tokens.
@@ -59,20 +65,23 @@ func replyItem(p *fantasy.Part) (it *serverItem, ok bool) {
 	switch p.Kind {
 	case fantasy.PartText:
 		it.id, it.text = newServerID("msg_", ""), p.Text
-		for _, a := range p.Annotations {
-			if a.From(API, "") && len(a.Raw) > 0 {
-				it.annots = append(it.annots, a)
-			}
-		}
+		it.annots = wireAnnotations(p.Annotations)
 	case fantasy.PartReasoning:
-		if p.Reasoning != nil {
-			it.id, it.enc, it.text = p.Reasoning.ID, string(p.Reasoning.Encrypted), p.Reasoning.Text
+		r := p.Reasoning
+		if r == nil {
+			return nil, false // no reasoning to carry
+		}
+		it.text = r.Text
+		// Another API's reasoning is text-only: its encrypted content and
+		// id are that API's to replay.
+		if r.From(API, "") {
+			it.id, it.enc = newServerID("rs_", r.ID), string(r.Encrypted)
 		}
 	case fantasy.PartToolCall:
 		if p.ToolCall == nil {
 			return nil, false
 		}
-		it.id, it.callID, it.name = p.ToolCall.ItemID, p.ToolCall.ID, p.ToolCall.Name
+		it.id, it.callID, it.name = newServerID("fc_", p.ToolCall.ItemID), p.ToolCall.ID, p.ToolCall.Name
 		it.text, it.invalid = validUTF8(arguments(p.ToolCall)), p.ToolCall.Invalid
 	case fantasy.PartProvider:
 		if p.Provider == nil || !p.Provider.From(API, "") || p.Provider.Data.Kind() != '{' || !p.Provider.Data.IsValid() {
@@ -85,7 +94,6 @@ func replyItem(p *fantasy.Part) (it *serverItem, ok bool) {
 	return it, true
 }
 
-// item is a finished item's JSON.
 // itemJSON is a finished item's JSON.
 func itemJSON(it *serverItem) []byte {
 	status := "completed"
@@ -218,7 +226,7 @@ func serverError(err error) (ErrorBody, int) {
 	if errors.As(err, &fe) && fe != nil {
 		body.Message, body.Code, body.Param = fe.Message, fe.Code, fe.Param
 	}
-	var code string
+	code := "server_error"
 	status := 500
 	body.Type = "server_error"
 	switch kind {
@@ -246,7 +254,9 @@ func serverError(err error) (ErrorBody, int) {
 		status, body.Type, code = 499, "canceled", "canceled"
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		status = 504
+		// A deadline is a gateway timeout: a server-side failure the API
+		// reports as server_error, the code the client's table maps.
+		status, body.Type, code = 504, "server_error", "server_error"
 	}
 	if body.Code == "" {
 		body.Code = code
@@ -264,7 +274,9 @@ func serverError(err error) (ErrorBody, int) {
 		case kind == fantasy.ErrUnknown || kind == fantasy.ErrTransient:
 			body.Message = "upstream request failed"
 		default:
-			body.Message = strings.ReplaceAll(body.Type, "_", " ")
+			// Describe the kind, not the wire type: several kinds share
+			// invalid_request_error.
+			body.Message = strings.ReplaceAll(kind.String(), "_", " ") + " error"
 		}
 	}
 	return body, status

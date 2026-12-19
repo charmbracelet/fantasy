@@ -69,6 +69,10 @@ var serverRequestLosses = map[string]struct {
 		"an item's status is response bookkeeping that a request carries nothing of; an incomplete call stays Invalid",
 		pinMember("status", ItemMessage, ItemFunctionCall, ItemFunctionCallOutput, ItemReasoning),
 	},
+	"reasoning-text": {
+		"a reasoning item's content reasoning_text decodes to Reasoning.Text and re-encodes as summary_text: a loss only for a server that replays the raw content field",
+		pinReasoningText,
+	},
 }
 
 // pinSystem moves system and developer message items out of input, into
@@ -93,6 +97,28 @@ func pinSystem(body map[string]any) bool {
 	body["instructions"] = strings.Join(strs(system), "\n\n")
 	body["input"] = kept
 	return true
+}
+
+// pinReasoningText rewrites a reasoning item's reasoning_text content as
+// summary_text, which is how the client replays it.
+func pinReasoningText(body map[string]any) bool {
+	items, _ := body["input"].([]any)
+	applied := false
+	for _, it := range items {
+		m, _ := it.(map[string]any)
+		if m == nil || typeOf(m) != ItemReasoning {
+			continue
+		}
+		parts, _ := m["content"].([]any)
+		for _, p := range parts {
+			pm, _ := p.(map[string]any)
+			if pm != nil && pm["type"] == PartReasoningText {
+				pm["type"] = PartSummaryText
+				applied = true
+			}
+		}
+	}
+	return applied
 }
 
 // pinMember removes member name from items of one of types; "incomplete"

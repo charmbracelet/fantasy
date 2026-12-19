@@ -7,7 +7,8 @@ import (
 )
 
 // FuzzDecodeRequest checks that DecodeRequest never panics and that whatever
-// it accepts re-encodes through the package's own NewRequest to valid JSON.
+// it accepts re-encodes through the package's own NewRequest to strict JSON:
+// no raw value it keeps may hold a member name the encoder refuses.
 func FuzzDecodeRequest(f *testing.F) {
 	for _, seed := range []string{
 		`{"model":"m","input":"hi"}`,
@@ -19,6 +20,13 @@ func FuzzDecodeRequest(f *testing.F) {
 		`{"model":"m","input":"hi","temperature":null,"top_p":null,"max_output_tokens":null,"store":null,"reasoning":null,"text":null}`,
 		`{"model":"0","0":{"":{"":"","":{}}}}`,
 		`{"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"x","logprobs":1}]}]}`,
+		// Repeated member names, at the top level and in every raw value the
+		// decoder keeps, are refused; so is a file_data without a filename.
+		`{"model":"m","input":"a","input":"b"}`,
+		`{"model":"m","input":"hi","tools":[{"type":"function","name":"f","parameters":{"a":1,"a":2}}]}`,
+		`{"model":"m","input":"hi","text":{"format":{"type":"json_schema","name":"o","schema":{"a":1,"a":2}}}}`,
+		`{"model":"m","input":[{"role":"user","content":[{"type":"input_file","file_data":"data:application/pdf;base64,YQ=="}]}]}`,
+		`{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"ok"},{"type":"input_image","image_url":"https://x/a.png"}]}]}`,
 	} {
 		f.Add([]byte(seed))
 	}
@@ -35,9 +43,9 @@ func FuzzDecodeRequest(f *testing.F) {
 		if err != nil {
 			t.Fatalf("wire encoding failed: %v\ninput %q", err, body)
 		}
-		// Extra passes duplicate member names through verbatim, so validity
-		// is checked under the same rules the decoder accepts.
-		if !jsontext.Value(encoded).IsValid(jsontext.AllowDuplicateNames(true)) {
+		// The strict encoder: every raw value the decoder kept must be
+		// writable, duplicate member names included.
+		if !jsontext.Value(encoded).IsValid() {
 			t.Fatalf("invalid JSON %q from %q", encoded, body)
 		}
 	})
@@ -66,7 +74,7 @@ func FuzzRequestReencode(f *testing.F) {
 			return
 		}
 		once := encodeWire(t, req)
-		if !jsontext.Value(once).IsValid(jsontext.AllowDuplicateNames(true)) {
+		if !jsontext.Value(once).IsValid() {
 			t.Fatalf("invalid JSON %q from %q", once, body)
 		}
 		again, err := DecodeRequest(once)

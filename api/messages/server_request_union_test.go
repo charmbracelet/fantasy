@@ -3,8 +3,6 @@ package messages
 import (
 	"strings"
 	"testing"
-
-	"charm.land/fantasy/v2/internal/cassette"
 )
 
 // TestDecodeRequestSourceUnionRejects: a source is a union, as a content
@@ -23,23 +21,17 @@ func TestDecodeRequestSourceUnionRejects(t *testing.T) {
 	}
 }
 
-// TestDecodeRequestDuplicateLastValue: a member that appears twice keeps its
-// last value. A null tool_choice after a set one is absent, as the doc says;
-// a repeated messages member replaces the earlier turns, not appends to them.
-func TestDecodeRequestDuplicateLastValue(t *testing.T) {
+// TestDecodeRequestDuplicateMembersRejected: a member that appears twice is
+// refused naming it. A null tool_choice after a set one used to be absent
+// (the last value), and a repeated messages member replaced the earlier
+// turns; both merged two members into one, so both are rejected now.
+func TestDecodeRequestDuplicateMembersRejected(t *testing.T) {
 	base := `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]`
-	for _, tc := range []struct{ body, want string }{
-		{base + `,"tool_choice":{"type":"any"},"tool_choice":null}`, base + `}`},
-		{base + `,"tool_choice":{"type":"tool","name":"f"},"tool_choice":null}`, base + `}`},
-		{`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":"first"}],"messages":[{"role":"user","content":"second"}]}`,
-			`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"second"}]}]}`},
+	for _, tc := range []struct{ body, param string }{
+		{base + `,"tool_choice":{"type":"any"},"tool_choice":null}`, "tool_choice"},
+		{base + `,"tool_choice":{"type":"tool","name":"f"},"tool_choice":null}`, "tool_choice"},
+		{`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":"first"}],"messages":[{"role":"user","content":"second"}]}`, "messages"},
 	} {
-		req, err := DecodeRequest([]byte(tc.body))
-		if err != nil {
-			t.Fatalf("rejected: %v\n%s", err, tc.body)
-		}
-		if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(tc.want)); len(diff) > 0 {
-			t.Errorf("last value did not win: %v\n%s", diff, tc.body)
-		}
+		checkInvalid(t, tc.body, tc.param)
 	}
 }

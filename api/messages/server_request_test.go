@@ -52,7 +52,7 @@ func TestDecodeRequest(t *testing.T) {
 			`{"model":"m","max_tokens":10,"system":[{"type":"text","text":"s"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`},
 		{"system blocks with cache_control", `{"model":"m","max_tokens":1,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"hi"}]}`,
 			`{"model":"m","max_tokens":1,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`},
-		{"samplers", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"temperature":0.2,"top_p":0.9,"top_k":3,"stop_sequences":["a"],"stream":true,"temperature":0.5}`,
+		{"samplers", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"temperature":0.5,"top_p":0.9,"top_k":3,"stop_sequences":["a"],"stream":true}`,
 			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"temperature":0.5,"top_p":0.9,"top_k":3,"stop_sequences":["a"],"stream":true}`},
 		{"image base64", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}},{"type":"document","title":"t","source":{"type":"base64","media_type":"application/pdf","data":"YQ=="}},{"type":"document","source":{"type":"text","media_type":"text/plain","data":"a"}}]}]}`,
 			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}},{"type":"document","title":"t","source":{"type":"base64","media_type":"application/pdf","data":"YQ=="}},{"type":"document","source":{"type":"text","media_type":"text/plain","data":"a"}}]}]}`},
@@ -439,43 +439,34 @@ func TestDecodeRequestNullIsAbsent(t *testing.T) {
 			}
 		})
 	}
-	// After a set member, a null one is the last value: unset.
-	for _, body := range []string{
-		base + `,"stop_sequences":["a"],"stop_sequences":null}`,
-		base + `,"tools":[{"name":"f","input_schema":{}}],"tools":null}`,
-		base + `,"thinking":{"type":"enabled","budget_tokens":1000},"thinking":null}`,
-		base + `,"metadata":{"user_id":"u"},"metadata":null}`,
+	// A member that appears twice is rejected, a null second one included:
+	// it used to unset the earlier value, which merged two members into one.
+	for _, tc := range []struct{ body, param string }{
+		{base + `,"stop_sequences":["a"],"stop_sequences":null}`, "stop_sequences"},
+		{base + `,"tools":[{"name":"f","input_schema":{}}],"tools":null}`, "tools"},
+		{base + `,"thinking":{"type":"enabled","budget_tokens":1000},"thinking":null}`, "thinking"},
+		{base + `,"metadata":{"user_id":"u"},"metadata":null}`, "metadata"},
 	} {
-		req, err := DecodeRequest([]byte(body))
-		if err != nil {
-			t.Fatalf("rejected: %v", err)
-		}
-		if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(base+`}`)); len(diff) > 0 {
-			t.Errorf("a null after a set member did not unset it: %v", diff)
-		}
+		checkInvalid(t, tc.body, tc.param)
 	}
 }
 
-// TestDecodeRequestLastMemberWins: a member that appears twice keeps its
-// last value, as decoding the body again would, whatever the first one set.
-func TestDecodeRequestLastMemberWins(t *testing.T) {
+// TestDecodeRequestRepeatedMembersRejected: a top-level member that appears
+// twice is refused naming it, whatever the first one set and whatever the
+// second one is (null included). Merging would join system prompts, keep
+// both tool lists or silently take the last thinking config.
+func TestDecodeRequestRepeatedMembersRejected(t *testing.T) {
 	base := `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]`
-	for _, tc := range []struct{ body, want string }{
-		{base + `,"thinking":{"type":"adaptive"},"thinking":{"type":"enabled","budget_tokens":1000}}`, base + `,"thinking":{"type":"enabled","budget_tokens":1000}}`},
-		{base + `,"thinking":{"type":"enabled","budget_tokens":1000},"thinking":{"type":"adaptive"}}`, base + `,"thinking":{"type":"adaptive"}}`},
-		{base + `,"thinking":{"type":"enabled","budget_tokens":1000,"display":"summarized"},"thinking":{"type":"disabled"}}`, base + `,"thinking":{"type":"disabled"}}`},
-		{base + `,"tools":[{"name":"f","input_schema":{}}],"tool_choice":{"type":"auto","disable_parallel_tool_use":true},"tool_choice":{"type":"auto"}}`, base + `,"tools":[{"name":"f","input_schema":{}}],"tool_choice":{"type":"auto"}}`},
-		{base + `,"metadata":{"user_id":"u"},"metadata":{"team":"x"}}`, base + `,"metadata":{"team":"x"}}`},
-		{base + `,"metadata":{"user_id":"a"},"metadata":{"user_id":"b"}}`, base + `,"metadata":{"user_id":"b"}}`},
-		{base + `,"tools":[{"name":"a","input_schema":{}}],"tools":[{"name":"b","input_schema":{}}]}`, base + `,"tools":[{"name":"b","input_schema":{}}],"tool_choice":{"type":"auto"}}`},
+	for _, tc := range []struct{ body, param string }{
+		{base + `,"thinking":{"type":"adaptive"},"thinking":{"type":"enabled","budget_tokens":1000}}`, "thinking"},
+		{base + `,"thinking":{"type":"enabled","budget_tokens":1000},"thinking":{"type":"adaptive"}}`, "thinking"},
+		{base + `,"thinking":{"type":"enabled","budget_tokens":1000,"display":"summarized"},"thinking":{"type":"disabled"}}`, "thinking"},
+		{base + `,"tools":[{"name":"f","input_schema":{}}],"tool_choice":{"type":"auto","disable_parallel_tool_use":true},"tool_choice":{"type":"auto"}}`, "tool_choice"},
+		{base + `,"metadata":{"user_id":"u"},"metadata":{"team":"x"}}`, "metadata"},
+		{base + `,"metadata":{"user_id":"a"},"metadata":{"user_id":"b"}}`, "metadata"},
+		{base + `,"tools":[{"name":"a","input_schema":{}}],"tools":[{"name":"b","input_schema":{}}]}`, "tools"},
 	} {
-		req, err := DecodeRequest([]byte(tc.body))
-		if err != nil {
-			t.Fatalf("rejected: %v\n%s", err, tc.body)
-		}
-		if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(tc.want)); len(diff) > 0 {
-			t.Errorf("last value did not win: %v\n%s", diff, tc.body)
-		}
+		checkInvalid(t, tc.body, tc.param)
 	}
 }
 

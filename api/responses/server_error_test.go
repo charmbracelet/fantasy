@@ -16,7 +16,7 @@ func TestEncodeErrorKinds(t *testing.T) {
 		typ    string
 		code   string
 	}{
-		{fantasy.ErrUnknown, 500, "server_error", ""},
+		{fantasy.ErrUnknown, 500, "server_error", "server_error"},
 		{fantasy.ErrAuth, 401, "invalid_request_error", "invalid_api_key"},
 		{fantasy.ErrRateLimit, 429, "rate_limit_exceeded", "rate_limit_exceeded"},
 		{fantasy.ErrQuota, 429, "insufficient_quota", "insufficient_quota"},

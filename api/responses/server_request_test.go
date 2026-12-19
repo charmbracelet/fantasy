@@ -59,7 +59,7 @@ func TestDecodeRequestRoundTrip(t *testing.T) {
 }
 
 func TestDecodeRequestMaps(t *testing.T) {
-	req, param := decodeErr(t, `{"model":"m","instructions":"i","input":[{"role":"developer","content":"d"},{"role":"system","content":"s"},{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,YQ==","detail":"high"},{"type":"input_file","file_data":"data:application/pdf;base64,YQ=="}]},{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"one"},{"type":"summary_text","text":"two"}],"encrypted_content":"ZW5j"},{"type":"function_call","id":"fc_1","call_id":"c1","name":"f","arguments":"not json"},{"type":"function_call","call_id":"c2","name":"g","arguments":"{\"b\":","status":"incomplete"},{"type":"function_call_output","call_id":"c1","output":[{"type":"input_text","text":"ok"}]},{"type":"function_call_output","call_id":"c2","output":""}],"tools":[{"type":"function","name":"f","x":1}],"reasoning":{"effort":"ultra","summary":"concise"},"text":{"verbosity":"low","format":{"type":"json_schema","name":"o","schema":{"type":"object"},"strict":true}},"store":true,"service_tier":"flex"}`)
+	req, param := decodeErr(t, `{"model":"m","instructions":"i","input":[{"role":"developer","content":"d"},{"role":"system","content":"s"},{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,YQ==","detail":"high"},{"type":"input_file","file_data":"data:application/pdf;base64,YQ==","filename":"a.pdf"}]},{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"one"},{"type":"summary_text","text":"two"}],"encrypted_content":"ZW5j"},{"type":"function_call","id":"fc_1","call_id":"c1","name":"f","arguments":"not json"},{"type":"function_call","call_id":"c2","name":"g","arguments":"{\"b\":","status":"incomplete"},{"type":"function_call_output","call_id":"c1","output":[{"type":"input_text","text":"ok"}]},{"type":"function_call_output","call_id":"c2","output":""}],"tools":[{"type":"function","name":"f","x":1}],"reasoning":{"effort":"ultra","summary":"concise"},"text":{"verbosity":"low","format":{"type":"json_schema","name":"o","schema":{"type":"object"},"strict":true}},"store":true,"service_tier":"flex"}`)
 	if param != "" {
 		t.Fatal(param)
 	}
@@ -73,7 +73,7 @@ func TestDecodeRequestMaps(t *testing.T) {
 	for _, p := range req.Messages[0].Parts {
 		if p.Kind == fantasy.PartFile {
 			files++
-			if p.File.MediaType == "image/png" && p.File.Detail != "high" || p.File.MediaType == "application/pdf" && (p.File.Name != "" || len(p.File.Data) != 1) {
+			if p.File.MediaType == "image/png" && p.File.Detail != "high" || p.File.MediaType == "application/pdf" && (p.File.Name != "a.pdf" || len(p.File.Data) != 1) {
 				t.Errorf("file: %+v", p.File)
 			}
 		}
@@ -283,7 +283,6 @@ func asClientSends(body map[string]any) {
 		for _, p := range anySlice(m["content"]) {
 			pm := p.(map[string]any)
 			delete(pm, "annotations") // output, not history
-			delete(pm, "detail")      // the client's file part has no detail
 		}
 	}
 	for _, tl := range anySlice(body["tools"]) {

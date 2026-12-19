@@ -17,15 +17,20 @@ import (
 // a gateway reads it there) and metadata, which has no typed member.
 //
 // instructions and system or developer message items all become
-// Request.System, in order; the client sends them back as instructions,
-// hoisted ahead of input, so their place in the input list is not kept.
-// Other message items map to fantasy roles, consecutive assistant items
-// (messages, reasoning, function calls) to one assistant message, and each
-// function_call_output to a tool result. Reasoning items replay by their
+// Request.System, in order, with instructions first whatever its position in
+// the body; the client sends them back as instructions, hoisted ahead of
+// input, so their place in the input list is not kept. Other message items
+// map to fantasy roles, consecutive assistant items (messages, reasoning,
+// function calls) to one assistant message, and each
+// function_call_output to a tool result, with its files (which the client
+// sends in a user message after it). Reasoning items replay by their
 // encrypted_content, with their id and summary text; one that has neither
 // encrypted content nor, with store set, an id, cannot replay and is
-// rejected. A function_call cut off by max_output_tokens (status
-// incomplete) is an Invalid call holding its partial arguments.
+// rejected. A reasoning item's content reasoning_text (gpt-oss) decodes to
+// the same Reasoning.Text and is re-encoded as summary_text: a loss only
+// for a server that replays the raw content field. A function_call cut off
+// by max_output_tokens (status incomplete) is an Invalid call holding its
+// partial arguments.
 //
 // Members of input items fantasy cannot carry are rejected with
 // ErrInvalidRequest naming them, never dropped: an item of any other type
@@ -35,8 +40,18 @@ import (
 // needs and are left out: an item's status, a message item's id (the API
 // assigns ids), and annotations on replayed output text. The id of a
 // function_call is kept as ToolCall.ItemID and not replayed; a file sent
-// as input_file comes back as the same input_file, except that a text
-// file has no such shape on the way out and is rejected.
+// as input_file comes back as the same input_file, with its detail and its
+// filename, except that a text file has no such shape on the way out and
+// is rejected, and file_data without a filename is rejected (the client
+// would name it document.pdf).
+//
+// A top-level member that appears twice is rejected with ErrInvalidRequest
+// naming it: merging would keep both input lists, join both instructions or
+// keep both tools lists. A raw value the decoder keeps (a function tool's
+// parameters or extra members, a built-in tool object, text.format.schema)
+// is rejected too when it repeats a member name, since the encoder refuses
+// to write one back out. max_output_tokens and max_tool_calls must be
+// positive: zero would be dropped as unset on re-encode.
 //
 // Function tools fill Request.Tools, and built-in tools (web_search, ...)
 // Options.Tools, sent after the function tools; when the wire order
@@ -84,6 +99,12 @@ type requestDecoder struct {
 	req  *fantasy.Request
 	opts *Options
 	err  *fantasy.Error
+	// names holds the top-level member names read so far: a repeated name
+	// is rejected rather than merged.
+	names nameSet
+	// instructions is the instructions member, held until finish so it
+	// leads System whatever its position in the body.
+	instructions string
 	// items counts the input items that mapped to something, so an empty
 	// input is told from one holding only unrepresentable items.
 	items int
@@ -116,6 +137,47 @@ const (
 	strictTrue
 )
 
+// nameSet remembers the names seen so far. A request has fewer than eight
+// members on the usual path, so a fixed array avoids a map allocation and
+// only overflow falls back to one.
+type nameSet struct {
+	small [8]string
+	n     int
+	big   map[string]struct{}
+}
+
+// seen records name and reports whether it was already there.
+func (s *nameSet) seen(name string) bool {
+	if s.big != nil {
+		if _, ok := s.big[name]; ok {
+			return true
+		}
+		s.big[name] = struct{}{}
+		return false
+	}
+	for _, v := range s.small[:s.n] {
+		if v == name {
+			return true
+		}
+	}
+	if s.n < len(s.small) {
+		s.small[s.n] = name
+		s.n++
+		return false
+	}
+	s.big = make(map[string]struct{}, 2*len(s.small))
+	for _, v := range s.small {
+		s.big[v] = struct{}{}
+	}
+	s.big[name] = struct{}{}
+	return false
+}
+
+// repeatedName is the error for a member name that appears twice.
+func repeatedName(param, name string) *fantasy.Error {
+	return invalid(param, "member "+name+" appears twice")
+}
+
 func (d *requestDecoder) fail(param, msg string) {
 	if d.err == nil {
 		d.err = invalid(param, msg)
@@ -138,6 +200,11 @@ func (d *requestDecoder) readErr(err error) {
 func (d *requestDecoder) finish() {
 	if d.err != nil {
 		return
+	}
+	// instructions leads System whatever its position in the body, so the
+	// re-encoded instructions string does not depend on member order.
+	if d.instructions != "" {
+		d.req.System = append([]fantasy.Part{fantasy.TextPart(d.instructions)}, d.req.System...)
 	}
 	if d.req.Model == "" {
 		d.fail("model", "model must not be empty")
@@ -169,6 +236,10 @@ func (d *requestDecoder) finish() {
 
 func (d *requestDecoder) member(name []byte) error {
 	d.at = string(name)
+	if d.names.seen(d.at) {
+		d.err = repeatedName(d.at, d.at)
+		return d.err
+	}
 	switch d.at {
 	case "model":
 		if d.req.Model = d.str(); d.err == nil && d.req.Model == "" {
@@ -177,9 +248,7 @@ func (d *requestDecoder) member(name []byte) error {
 	case "input":
 		d.input()
 	case "instructions":
-		if s := d.str(); d.err == nil && s != "" {
-			d.req.System = append(d.req.System, fantasy.TextPart(s))
-		}
+		d.instructions = d.str()
 	case "tools":
 		d.rawTools = d.raw()
 		d.tools(d.rawTools)
@@ -187,6 +256,9 @@ func (d *requestDecoder) member(name []byte) error {
 		d.toolChoice(d.raw())
 	case "max_output_tokens":
 		if v := d.integer("max_output_tokens"); v != nil {
+			if *v <= 0 {
+				d.fail("max_output_tokens", "max_output_tokens must be a positive integer")
+			}
 			d.req.MaxTokens = int(*v)
 		}
 	case "temperature":
@@ -223,6 +295,9 @@ func (d *requestDecoder) member(name []byte) error {
 		d.opts.PreviousResponseID = d.str()
 	case "max_tool_calls":
 		if v := d.integer("max_tool_calls"); v != nil {
+			if *v <= 0 {
+				d.fail("max_tool_calls", "max_tool_calls must be a positive integer")
+			}
 			d.opts.MaxToolCalls = int(*v)
 		}
 	case "user":
@@ -384,7 +459,9 @@ func (d *requestDecoder) list(where string, v jsontext.Value, f func(where strin
 }
 
 // with hands each member of the object v to f, which reads the value from
-// d.d. The walk stops at the first failure.
+// d.d. A member name that appears twice is rejected: the map a caller
+// fills would silently keep only the last. The walk stops at the first
+// failure.
 func (d *requestDecoder) with(where string, v jsontext.Value, f func(name string)) {
 	d.at = where
 	if v.Kind() != '{' {
@@ -393,9 +470,15 @@ func (d *requestDecoder) with(where string, v jsontext.Value, f func(name string
 	}
 	outer := d.d
 	d.d = subDecoder(v)
+	var names nameSet
 	err := jsonr.Object(d.d, &d.s, API, func(name []byte) error {
-		d.at = where + "." + string(name)
-		f(string(name))
+		key := string(name)
+		if names.seen(key) {
+			d.err = repeatedName(where+"."+key, key)
+			return errStop
+		}
+		d.at = where + "." + key
+		f(key)
 		if d.err != nil {
 			return errStop
 		}
@@ -438,7 +521,16 @@ func (d *requestDecoder) tools(v jsontext.Value) {
 	d.list("tools", v, func(where string, e jsontext.Value) {
 		n++
 		members := map[string]jsontext.Value{}
-		d.with(where, e, func(name string) { members[name] = d.raw() })
+		// Every member's raw value is kept (a function tool's parameters or
+		// extra, a built-in tool's settings), and the encoder refuses a value
+		// that repeats a member name.
+		d.with(where, e, func(name string) {
+			raw := d.raw()
+			if d.err == nil && jsonr.HasDuplicateNames(raw) {
+				d.fail(where+"."+name, "a value repeats an object member name, which cannot be passed through")
+			}
+			members[name] = raw
+		})
 		if d.err != nil {
 			return
 		}
@@ -655,6 +747,9 @@ func (d *requestDecoder) format(v jsontext.Value) bool {
 				s := d.raw()
 				if s.Kind() != '{' && d.err == nil {
 					d.fail("text.format.schema", "schema must be an object")
+				}
+				if d.err == nil && jsonr.HasDuplicateNames(s) {
+					d.fail("text.format.schema", "a value repeats an object member name, which cannot be passed through")
 				}
 				out.Schema = s
 			case "strict":

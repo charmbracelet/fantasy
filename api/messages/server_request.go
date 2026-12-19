@@ -43,8 +43,10 @@ import (
 // members carry nothing a request needs and are left out: citations on a
 // text block, which are output, and empty text blocks, which the API
 // rejects. A JSON null is an absent member, wherever the member is optional.
-// A member that appears twice keeps its last value, as decoding it again
-// would.
+// A top-level member that appears twice is rejected, not merged: two
+// messages arrays must not become one turn twice and two system prompts
+// must not be joined. Where a null once unset an earlier value, a second
+// occurrence (null included) is refused too.
 //
 // An image or document fetched by url has no media type on the wire. It
 // becomes a file of type image/* or application/pdf, the only kinds the API
@@ -115,6 +117,45 @@ type requestDecoder struct {
 	// each depends on members that may follow it.
 	rawToolChoice   jsontext.Value
 	rawOutputConfig jsontext.Value
+	// names holds the top-level member names read so far: a repeated name
+	// is rejected rather than merged.
+	names nameSet
+}
+
+// nameSet remembers the names seen so far. A request has fewer than eight
+// members on the usual path, so a fixed array avoids a map allocation and
+// only overflow falls back to one.
+type nameSet struct {
+	small [8]string
+	n     int
+	big   map[string]struct{}
+}
+
+// seen records name and reports whether it was already there.
+func (s *nameSet) seen(name string) bool {
+	if s.big != nil {
+		if _, ok := s.big[name]; ok {
+			return true
+		}
+		s.big[name] = struct{}{}
+		return false
+	}
+	for _, v := range s.small[:s.n] {
+		if v == name {
+			return true
+		}
+	}
+	if s.n < len(s.small) {
+		s.small[s.n] = name
+		s.n++
+		return false
+	}
+	s.big = make(map[string]struct{}, 2*len(s.small))
+	for _, v := range s.small {
+		s.big[v] = struct{}{}
+	}
+	s.big[name] = struct{}{}
+	return false
 }
 
 func (d *requestDecoder) fail(param, msg string) {
@@ -143,6 +184,12 @@ func wireMessage(err error) string {
 func (d *requestDecoder) member(name []byte) error {
 	n := string(name)
 	d.at = n
+	if d.names.seen(n) {
+		// Merging would keep both messages arrays, join both system prompts
+		// or keep the last of two tool_choice values, null included.
+		d.err = invalid(n, "member "+n+" appears twice")
+		return d.err
+	}
 	switch n {
 	case "model":
 		d.req.Model = d.str()
@@ -161,19 +208,16 @@ func (d *requestDecoder) member(name []byte) error {
 		if n == "system" {
 			d.system(c)
 		} else {
-			d.req.Messages = nil // a repeated member keeps its last value
 			d.messages(c)
 		}
 	case "tools":
-		// A repeated member keeps its last value; null is an absent one.
-		d.req.Tools, d.rawTools, d.foreignTools = nil, nil, false
+		// null is an absent member.
 		if v := d.raw(); v.Kind() != 'n' {
 			d.rawTools = v
 			d.tools(v)
 		}
 	case "tool_choice":
-		// A repeated member keeps its last value; null is an absent one.
-		d.rawToolChoice = nil
+		// null is an absent member.
 		if v := d.raw(); v.Kind() == '{' {
 			d.rawToolChoice = v
 		} else if v.Kind() != 0 && v.Kind() != 'n' {
@@ -189,7 +233,6 @@ func (d *requestDecoder) member(name []byte) error {
 			*d.req.TopK = int(*v)
 		}
 	case "stop_sequences":
-		d.req.Stop = nil
 		if v := d.raw(); v.Kind() != 'n' {
 			d.list("stop_sequences", v, func(where string, v jsontext.Value) {
 				if s := d.text(where, v); s != "" {
@@ -200,18 +243,14 @@ func (d *requestDecoder) member(name []byte) error {
 			})
 		}
 	case "thinking":
-		d.req.Reasoning, d.opts.AdaptiveThinking, d.opts.ThinkingDisplay = nil, false, ""
 		if v := d.raw(); v.Kind() != 'n' {
 			d.thinking(v)
 		}
 	case "output_config":
-		d.rawOutputConfig = nil
 		if v := d.raw(); v.Kind() != 'n' {
 			d.rawOutputConfig = v
 		}
 	case "metadata":
-		delete(d.req.Extra, "metadata")
-		d.opts.User = ""
 		if v := d.raw(); v.Kind() != 'n' {
 			d.metadata(v)
 		}
@@ -500,7 +539,6 @@ func (d *requestDecoder) tools(raw jsontext.Value) {
 // toolChoice decodes tool_choice once the tools are known.
 func (d *requestDecoder) toolChoice(v jsontext.Value) {
 	typ, name := "", ""
-	d.opts.ParallelToolCalls = nil // a repeated member keeps its last value
 	d.with("tool_choice", v, func(member string) {
 		switch member {
 		case "type":

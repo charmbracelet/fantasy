@@ -107,7 +107,8 @@ func toolInput(args string) (jsontext.Value, bool) {
 }
 
 // callOutput maps a function_call_output item to a tool result: text, or
-// text with files, which the client sends in a user message after it.
+// text with files, which the client converter sends in a user message after
+// the function_call_output.
 func (d *requestDecoder) callOutput(where string, it *Item) {
 	if it.CallID == "" {
 		d.fail(where+".call_id", "function_call_output item requires call_id")
@@ -117,7 +118,7 @@ func (d *requestDecoder) callOutput(where string, it *Item) {
 	if it.Output.Parts == nil {
 		res.Parts = []fantasy.Part{fantasy.TextPart(it.Output.Text)}
 	} else {
-		res.Parts = d.contentParts(where+".output", it.Output.Parts, false)
+		res.Parts = d.contentParts(where+".output", it.Output.Parts, true)
 	}
 	if d.err != nil {
 		return
@@ -155,8 +156,9 @@ func (d *requestDecoder) reasoningItem(where string, it *Item) {
 			r.Text += p.Text
 		}
 	}
-	// gpt-oss replays raw reasoning as reasoning_text content; any other
-	// content part (or a refusal) has no faithful carrier here.
+	// gpt-oss replays raw reasoning as reasoning_text content. It decodes to
+	// the same Reasoning.Text and re-encodes as summary_text: a loss only for
+	// a server that replays the raw content field (see serverRequestLosses).
 	for i, p := range it.Content.Parts {
 		at := where + ".content[" + strconv.Itoa(i) + "]"
 		if p.Type != PartReasoningText || p.Refusal != "" {
@@ -284,7 +286,10 @@ func (d *requestDecoder) noExtra(where string, extra map[string]jsontext.Value) 
 // file maps an image or file part to a fantasy.File. One held by file_id
 // has no shape the client sends back and is rejected. A fetched file has
 // no media type on the wire: an image is image/* and a file
-// application/pdf, which each map back to their part.
+// application/pdf, which each map back to their part. Image detail and a
+// file's filename travel in File.Detail and File.Name; inline file_data
+// without a filename is refused, since the client would invent one
+// (document.pdf) on the way back out.
 func (d *requestDecoder) file(where string, p *ContentPart) *fantasy.File {
 	d.at = where
 	switch {
@@ -299,13 +304,17 @@ func (d *requestDecoder) file(where string, p *ContentPart) *fantasy.File {
 		}
 		return &fantasy.File{MediaType: "image/*", URL: p.ImageURL, Detail: p.Detail}
 	case p.Type == PartInputFile && p.FileID == "" && p.FileURL != "":
-		return &fantasy.File{MediaType: "application/pdf", URL: p.FileURL}
+		return &fantasy.File{MediaType: "application/pdf", URL: p.FileURL, Name: p.Filename}
 	case p.Type == PartInputFile && p.FileID == "" && p.FileData != "":
 		mt, data, err := decodeDataURL(p.FileData)
 		if err != nil || mt != "application/pdf" {
 			// Any other type is refused here: the client sends a text file
 			// as input_text, and no other at all.
 			d.fail(where+".file_data", "file_data must be a base64 data URL of a PDF")
+			return nil
+		}
+		if p.Filename == "" {
+			d.fail(where+".filename", "input_file with file_data requires filename")
 			return nil
 		}
 		return &fantasy.File{MediaType: mt, Data: data, Name: p.Filename}

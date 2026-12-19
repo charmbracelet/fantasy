@@ -35,12 +35,7 @@ func NewResponses(endpoint, apiKey string) *responses.Client {
 
 // auth sends "Api-Key: apiKey"; an empty key sends no header, as the api
 // packages' New("") does.
-func auth(apiKey string) transport.Authorizer {
-	if apiKey == "" {
-		return nil
-	}
-	return transport.Header("Api-Key", apiKey)
-}
+func auth(apiKey string) transport.Authorizer { return transport.Header("Api-Key", apiKey) }
 
 // hosts are the Azure domains whose resources serve the OpenAI v1 API.
 var hosts = [...]string{".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"}
@@ -89,7 +84,8 @@ func cutScheme(endpoint string) (rest string, scheme bool) {
 
 // resource reports whether s is a resource name: letters, digits, dashes.
 func resource(s string) bool {
-	for _, c := range []byte(s) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
 		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-') {
 			return false
 		}

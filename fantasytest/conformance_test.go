@@ -172,14 +172,15 @@ func TestConformancePreconditionsNeedNoCassette(t *testing.T) {
 	}
 	skip := map[string]string{}
 	for _, sc := range scenarios() {
+		if sc.optIn {
+			continue // Conformance runs it only for a Target that lists it
+		}
 		if sc.skip == nil {
 			skip[sc.name] = "not under test"
 		}
-		if sc.optIn {
-			t.Fatalf("the default set has an opt-in scenario, %s", sc.name)
-		}
 	}
-	if len(skip) != len(scenarios())-3 {
+	// 3 scenarios with preconditions, plus the opt-in one.
+	if len(skip) != len(scenarios())-4 {
 		t.Fatalf("want 3 scenarios with preconditions, skip %v", skip)
 	}
 	Conformance(t, Target{Dir: dir, API: "fake", Model: "m", Skip: skip,

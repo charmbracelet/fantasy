@@ -114,14 +114,10 @@ func NewMessages(project, location string, auth transport.Authorizer) *messages.
 // models only; projectless Anthropic paths are not routed. An empty apiKey
 // sends no x-goog-api-key header.
 func NewGenerateContentExpress(apiKey string) *generatecontent.Client {
-	c := &generatecontent.Client{
-		Transport: transport.Client{BaseURL: BaseURL("global")},
+	return &generatecontent.Client{
+		Transport: transport.Client{BaseURL: BaseURL("global"), Auth: transport.Header("x-goog-api-key", apiKey)},
 		Adapter:   generateContentAdapter("", "", true),
 	}
-	if apiKey != "" {
-		c.Transport.Auth = transport.Header("x-goog-api-key", apiKey)
-	}
-	return c
 }
 
 // GenerateContentAdapter returns the Vertex hooks for generateContent, for

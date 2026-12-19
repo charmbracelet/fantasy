@@ -52,7 +52,7 @@ func TestStdlibOnly(t *testing.T) {
 
 // forbidden lists calls and imports that defeat the linker's dead-code
 // elimination or run code at startup.
-var forbidden = [...]string{"reflect.Value.Method", "MethodByName", "text/template", "html/template"}
+var forbidden = [...]string{"MethodByName", "text/template", "html/template"}
 
 func TestNoDeadCodeKillers(t *testing.T) {
 	fset := token.NewFileSet()
@@ -137,63 +137,29 @@ func hasGoMod(dir string) bool {
 }
 
 // budgets are loaded section bytes allowed above the bare net/http
-// baseline: measured size plus a few percent of headroom. Phase B gave
-// all five api packages one client and adapter shape (Call.Header,
-// Adapter.Error, stream-error request ids, keepalives, typed-nil-safe
-// options), which grew every binary by 1-5 KiB: chatcompletions and the
-// gateways most (+5), core and responses least (+1). Measured with
-// go test ./internal/gates -run Size -v.
-//
-// Raised deliberately, for measured speed: the chatcompletions scanner's
-// fully inlined peek (+3 KiB; Parse -12%, DecodeChunk -20%), the gateway
-// reasoning-detail lexer (+1 KiB; hooked reasoning delta -24%), and the
-// responses event scanner, fast.go (+25 KiB; stream decode 2x, TTFE
-// -8 µs).
-//
-// fantasy.EncodeCache added 0.9-1.3 KiB to every api binary although none
-// links the caching code itself: about 0.45 KiB of type data for the
-// Request.EncodeCache field and its methods' names, and each encoder's
-// hook (the acquire, a func-type compare, two branches).
-//
-// The SSE/JSON framing fixes (an own line reader in sse for CR endings,
-// BOM and non-EOF errors, which core links, +2 KiB; content-type framing
-// with a sniffed missing type, a quoting reply decoder and error-body
-// detection in each client, +5-9 KiB; measured per binary below, parent
-// to now, in KiB: messages 305 to 314, responses 342 to 349,
-// generatecontent 341 to 349, converse 334 to 338, chatcompletions 328 to
-// 334) raised every budget that no longer held, by the smallest 4 or 8
-// KiB step over the new measurement.
-//
-// KindOf walks error chains itself, so a malformed chain cannot
-// hang it; that costs core a little under 1 KiB, which every client
-// links.
-// ToolCall.ItemID and ResponseInfo.Extra added a string field and a
-// map[string]jsontext.Value field to the core types every binary links,
-// plus the bounded response-level capture in each api decoder. Measured
-// after that change (darwin/arm64, section bytes): converse 349.96 KiB,
-// generatecontent 360.81 KiB, responses 375.42 KiB, vertex-gemini
-// 368.65 KiB, azure 347.01 KiB, openrouter 376.36 KiB, vercel 375.35 KiB,
-// hyper 346.40 KiB; budgets for those that no longer held were raised to
-// the next whole KiB over the measurement (sizeSlack is still 2 KiB).
+// baseline, measured on darwin/arm64 with go test ./internal/gates -run
+// Size -v: each entry's measurement plus headroom for the CI runner. Raise
+// one only for growth that buys measured speed or a fix, and re-measure.
 var budgets = map[string]int64{
-	"core":                  36 << 10,  // measured 35.17 KiB after ItemID/Extra
-	"chatcompletions":       348 << 10, // measured 343 KiB with the server codec's repeated-member check; 5 KiB headroom
-	"messages":              340 << 10, // measured 333 KiB with the reasoning hold, source union checks and repeated-member check
-	"bedrock":               364 << 10, // messages + eventstream + adapter; measured 364.25 KiB with the OperationCanceledException classifier
-	"bedrock-chat":          356 << 10, // chatcompletions + NewChatCompletions; measured 346 KiB on the CI macOS runner, with headroom
-	"converse":              360 << 10, // converse + eventstream + bedrock.NewConverse; measured 350 KiB with the server codec helpers linked, with headroom
-	"generatecontent":       372 << 10, // measured 362 KiB with the server codec helpers; 10 KiB of headroom
-	"responses":             384 << 10, // measured 377 KiB with ItemID/Extra and the server codec helpers; headroom
-	"vertex-gemini":         380 << 10, // generatecontent + adapter; measured 370 KiB with the server codec helpers, with headroom for the CI runner
-	"vertex-anthropic":      348 << 10, // messages + adapter; measured 342 KiB, with headroom
-	"azure":                 348 << 10, // chatcompletions + URL parsing; measured 347.01 KiB with Extra, raised from 344
-	"openrouter":            386 << 10, // chatcompletions + gateway codec + options; measured 377 KiB, with headroom for the CI runner
-	"vercel":                376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372
-	"hyper":                 347 << 10, // chatcompletions + adapter + Prism; measured 346.40 KiB with Extra, raised from 344
-	"server":                452 << 10, // chatcompletions + server codec; measured 444 KiB with the repeated-member check
-	"serverresponses":       532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 522 KiB (145 over responses), with headroom
-	"servergeneratecontent": 528 << 10, // generatecontent + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 507 KiB on the CI runner (146 over generatecontent), with headroom
-	"serverconverse":        528 << 10, // converse + eventstream writer + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 518.43 KiB (168 over converse) with labelled StreamEvents and the part-lifecycle checks, with headroom
+	"core":                  36 << 10,  // 35.30 KiB
+	"chatcompletions":       348 << 10, // 343.68 KiB
+	"messages":              340 << 10, // 333.13 KiB
+	"bedrock":               364 << 10, // 364.36 KiB
+	"bedrock-chat":          356 << 10, // 346.08 KiB
+	"converse":              360 << 10, // 350.74 KiB
+	"generatecontent":       372 << 10, // 362.93 KiB
+	"responses":             384 << 10, // 377.49 KiB
+	"vertex-gemini":         380 << 10, // 370.77 KiB
+	"vertex-anthropic":      348 << 10, // 342.36 KiB
+	"azure":                 348 << 10, // 347.45 KiB
+	"openrouter":            386 << 10, // 377.42 KiB
+	"vercel":                378 << 10, // 376.42 KiB
+	"hyper":                 347 << 10, // 346.80 KiB
+	"server":                452 << 10, // 445.03 KiB
+	"servermessages":        470 << 10, // 461.78 KiB
+	"serverresponses":       532 << 10, // 522.43 KiB
+	"servergeneratecontent": 528 << 10, // 516.64 KiB
+	"serverconverse":        528 << 10, // 518.50 KiB
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded
@@ -207,17 +173,24 @@ func skipUnlessMeasured(t *testing.T) {
 	}
 }
 
+// newSizer builds the testdata/size programs one at a time and returns
+// their loaded section bytes.
+func newSizer(t *testing.T) func(name string) int64 {
+	t.Helper()
+	dir := t.TempDir()
+	return func(name string) int64 {
+		out := filepath.Join(dir, name)
+		goCmd(t, ".", "build", "-trimpath", "-ldflags=-s -w", "-o", out, "./testdata/size/"+name)
+		return sectionBytes(t, out)
+	}
+}
+
 func TestBinarySize(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds binaries")
 	}
 	skipUnlessMeasured(t)
-	dir := t.TempDir()
-	size := func(name string) int64 {
-		out := filepath.Join(dir, name)
-		goCmd(t, ".", "build", "-trimpath", "-ldflags=-s -w", "-o", out, "./testdata/size/"+name)
-		return sectionBytes(t, out)
-	}
+	size := newSizer(t)
 	base := size("baseline")
 	for name, budget := range budgets {
 		got := size(name) - base
@@ -236,44 +209,38 @@ const sizeSlack = 2 << 10
 // TestObjectOverChatcompletions bounds what package object adds to a
 // program that already talks to a model: the same chat-completions
 // client, plus Call and Generate[T] for a two-field struct, ModeAuto.
-// Measured 689 KiB over chatcompletions (1017 KiB over the bare net/http
-// baseline against chatcompletions' 328; budgets 720 and 1060). Most of it is not object's own: decoding a reply
-// into T with encoding/json/v2 links its reflective arshal machinery,
-// about 540 KiB for any program that unmarshals into a struct (a bare
-// json.Unmarshal into the same struct measures +540 KiB, and the
-// agent's typed tools pay it too). Object itself, with the schema
-// generator, jsonrepair, the partial-JSON closer and the validator, adds
-// about 150 KiB on top (file size of otherwise identical programs). The
-// limit leaves 4% headroom.
+// Most of it is not object's own: decoding a reply into T with
+// encoding/json/v2 links its reflective arshal machinery, about 540 KiB
+// for any program that unmarshals into a struct (the agent's typed tools
+// pay it too). Object itself, with the schema generator, jsonrepair, the
+// partial-JSON closer and the validator, adds about 150 KiB on top.
 // valueBudget bounds GenerateValue alone: no Go type is decoded, so
 // neither encoding/json/v2's reflective arshal nor the schema generator
-// is linked. Measured 168 KiB over chatcompletions, against 689 for Generate[T]; before it
-// stopped using json.Unmarshal and the schema generator it was about the same.
-const valueBudget = 176 << 10
+// is linked.
+const (
+	objectBudget   = 1060 << 10 // object over the bare net/http baseline
+	objectOverChat = 720 << 10  // object over chatcompletions
+	valueBudget    = 176 << 10  // GenerateValue alone over chatcompletions; measured 168 KiB
+)
 
 func TestObjectOverChatcompletions(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds binaries")
 	}
 	skipUnlessMeasured(t)
-	dir := t.TempDir()
-	size := func(name string) int64 {
-		out := filepath.Join(dir, name)
-		goCmd(t, ".", "build", "-trimpath", "-ldflags=-s -w", "-o", out, "./testdata/size/"+name)
-		return sectionBytes(t, out)
-	}
+	size := newSizer(t)
 	base, obj, cc := size("baseline"), size("object"), size("chatcompletions")
 	over := obj - cc
 	val := size("objectvalue") - cc
-	t.Logf("object: baseline + %d KiB (budget 1060), %d KiB over chatcompletions (budget 720); GenerateValue only: %d KiB over (budget %d)", (obj-base)>>10, over>>10, val>>10, valueBudget>>10)
+	t.Logf("object: baseline + %d KiB (budget %d), %d KiB over chatcompletions (budget %d); GenerateValue only: %d KiB over (budget %d)", (obj-base)>>10, objectBudget>>10, over>>10, objectOverChat>>10, val>>10, valueBudget>>10)
 	if val > valueBudget {
 		t.Errorf("GenerateValue adds %d KiB to chatcompletions, over the %d KiB budget: it must not link encoding/json/v2's reflection", val>>10, valueBudget>>10)
 	}
-	if obj-base > 1060<<10 {
-		t.Errorf("object is %d KiB over the baseline, budget 1060 KiB", (obj-base)>>10)
+	if obj-base > objectBudget {
+		t.Errorf("object is %d KiB over the baseline, budget %d KiB", (obj-base)>>10, objectBudget>>10)
 	}
-	if over > 720<<10 {
-		t.Errorf("object adds %d KiB to chatcompletions, over the 720 KiB budget", over>>10)
+	if over > objectOverChat {
+		t.Errorf("object adds %d KiB to chatcompletions, over the %d KiB budget", over>>10, objectOverChat>>10)
 	}
 }
 

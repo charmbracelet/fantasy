@@ -20,7 +20,6 @@ import (
 	"errors"
 	"math/bits"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
@@ -140,18 +139,7 @@ func (d *Decoder) producerOf(format string) string {
 		format = FormatUnknown
 	}
 	if format != d.format || d.producer == "" {
-		safe := format
-		if strings.ContainsAny(format, ":#") {
-			// They delimit the Producer's parts.
-			b := []byte(format)
-			for i, c := range b {
-				if c == ':' || c == '#' {
-					b[i] = '_'
-				}
-			}
-			safe = string(b)
-		}
-		d.format, d.producer = format, fantasy.ProducerOf(d.gateway+"/"+safe, d.model)
+		d.format, d.producer = format, Producer(d.gateway, format, d.model)
 	}
 	return d.producer
 }

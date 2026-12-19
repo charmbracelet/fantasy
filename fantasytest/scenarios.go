@@ -36,9 +36,12 @@ func needsReasoning(tg *Target) string {
 	return ""
 }
 
-// optInScenarios are the checks added after the default set was fixed.
-func optInScenarios() []scenario {
-	return []scenario{{ScenarioCitations, citationsScenario, nil, true}}
+// needsWebSearch skips a scenario of a target with no WebSearch tool.
+func needsWebSearch(tg *Target) string {
+	if tg.WebSearch == nil {
+		return "Target.WebSearch is not set"
+	}
+	return ""
 }
 
 func needsUnknownModel(tg *Target) string {
@@ -49,23 +52,25 @@ func needsUnknownModel(tg *Target) string {
 }
 
 // scenarios returns the conformance table. Prompts ask for exact words or
-// numbers so assertions do not depend on the model's phrasing.
+// numbers so assertions do not depend on the model's phrasing. The default
+// set is fixed; a scenario outside it is opt-in.
 func scenarios() []scenario {
 	return []scenario{
-		{ScenarioText, textScenario, nil, false},
-		{ScenarioStreaming, streamingScenario, nil, false},
-		{ScenarioTool, toolScenario, nil, false},
-		{ScenarioParallelTools, parallelToolsScenario, nil, false},
-		{ScenarioThinkingTool, thinkingToolScenario, needsReasoning, false},
-		{ScenarioThinkingPersist, thinkingPersistScenario, needsReasoning, false},
-		{ScenarioCache, cacheScenario, nil, false},
-		{ScenarioImage, imageScenario, nil, false},
-		{ScenarioStructuredOutput, structuredOutputScenario, nil, false},
-		{ScenarioStopSequences, stopScenario, nil, false},
-		{ScenarioMaxTokens, maxTokensScenario, nil, false},
-		{ScenarioMaxTokensTool, maxTokensToolScenario, nil, false},
-		{ScenarioErrorAuth, authErrorScenario, nil, false},
-		{ScenarioErrorUnknownModel, unknownModelScenario, needsUnknownModel, false},
+		{name: ScenarioText, run: textScenario},
+		{name: ScenarioStreaming, run: streamingScenario},
+		{name: ScenarioTool, run: toolScenario},
+		{name: ScenarioParallelTools, run: parallelToolsScenario},
+		{name: ScenarioThinkingTool, run: thinkingToolScenario, skip: needsReasoning},
+		{name: ScenarioThinkingPersist, run: thinkingPersistScenario, skip: needsReasoning},
+		{name: ScenarioCache, run: cacheScenario},
+		{name: ScenarioImage, run: imageScenario},
+		{name: ScenarioStructuredOutput, run: structuredOutputScenario},
+		{name: ScenarioStopSequences, run: stopScenario},
+		{name: ScenarioMaxTokens, run: maxTokensScenario},
+		{name: ScenarioMaxTokensTool, run: maxTokensToolScenario},
+		{name: ScenarioErrorAuth, run: authErrorScenario},
+		{name: ScenarioErrorUnknownModel, run: unknownModelScenario, skip: needsUnknownModel},
+		{name: ScenarioCitations, run: citationsScenario, skip: needsWebSearch, optIn: true},
 	}
 }
 
@@ -102,7 +107,7 @@ func (e *env) run(a *agent.Agent, s *agent.State) []agent.Event {
 }
 
 func (e *env) agent(maxTokens int, system string, tools ...agent.Tool) *agent.Agent {
-	a := &agent.Agent{Model: e.Model, Tools: tools, Request: fantasy.Request{Model: e.Target.Model, MaxTokens: max(maxTokens, e.Target.MinTokens)}}
+	a := &agent.Agent{Model: e.Model, Tools: tools, Request: e.Request(maxTokens)}
 	if system != "" {
 		a.Request.System = []fantasy.Part{fantasy.TextPart(system)}
 	}
@@ -113,33 +118,44 @@ func contains(s, sub string) bool { return strings.Contains(strings.ToLower(s), 
 
 func lastText(s *agent.State) string { return s.Messages[len(s.Messages)-1].Text() }
 
-// sentHas reports whether a JSON request body holds a string containing s.
-func sentHas(body []byte, s string) bool {
+// walkJSON decodes body as JSON and calls visit for every string in it, at
+// any depth: an object member's name (member is true), then its value. It
+// returns the decoding error, so a caller fails on a body that is not JSON
+// rather than passing silently.
+func walkJSON(body []byte, visit func(s string, member bool)) error {
 	var v any
-	if json.Unmarshal(body, &v) != nil {
-		return bytes.Contains(body, []byte(s))
+	if err := json.Unmarshal(body, &v); err != nil {
+		return err
 	}
-	var walk func(any) bool
-	walk = func(v any) bool {
+	var walk func(any)
+	walk = func(v any) {
 		switch v := v.(type) {
 		case string:
-			return strings.Contains(v, s)
+			visit(v, false)
 		case []any:
 			for _, x := range v {
-				if walk(x) {
-					return true
-				}
+				walk(x)
 			}
 		case map[string]any:
-			for _, x := range v {
-				if walk(x) {
-					return true
-				}
+			for k, x := range v {
+				visit(k, true)
+				walk(x)
 			}
 		}
-		return false
 	}
-	return walk(v)
+	walk(v)
+	return nil
+}
+
+// sentHas reports whether a JSON request body holds a string containing s.
+func sentHas(body []byte, s string) bool {
+	hit := false
+	if err := walkJSON(body, func(v string, member bool) {
+		hit = hit || !member && strings.Contains(v, s)
+	}); err != nil {
+		return bytes.Contains(body, []byte(s))
+	}
+	return hit
 }
 
 func done(evs []agent.Event) []agent.ToolDone {
@@ -561,19 +577,42 @@ func hasToolResult(msgs []fantasy.Message, id, text string) bool {
 // carriesReasoning reports whether msgs hold every reasoning part of
 // want, unchanged.
 func carriesReasoning(msgs, want []fantasy.Message) bool {
-	var have []*fantasy.Reasoning
+	return carries(reasoningOf(msgs), reasoningOf(want))
+}
+
+// reasoningOf collects the reasoning parts' payloads.
+func reasoningOf(msgs []fantasy.Message) (out []*fantasy.Reasoning) {
 	for _, m := range msgs {
 		for _, p := range m.Parts {
 			if p.Kind == fantasy.PartReasoning {
-				have = append(have, p.Reasoning)
+				out = append(out, p.Reasoning)
 			}
 		}
 	}
-	for _, m := range want {
+	return out
+}
+
+// carriesAnnotations reports whether msgs hold every annotation of want,
+// unchanged.
+func carriesAnnotations(msgs []fantasy.Message, want []fantasy.Annotation) bool {
+	return carries(annotationsOf(msgs), want)
+}
+
+// annotationsOf collects every part's annotations.
+func annotationsOf(msgs []fantasy.Message) (out []fantasy.Annotation) {
+	for _, m := range msgs {
 		for _, p := range m.Parts {
-			if p.Kind == fantasy.PartReasoning && !slices.ContainsFunc(have, func(r *fantasy.Reasoning) bool { return reflect.DeepEqual(r, p.Reasoning) }) {
-				return false
-			}
+			out = append(out, p.Annotations...)
+		}
+	}
+	return out
+}
+
+// carries reports whether have holds every item of want, unchanged.
+func carries[T any](have, want []T) bool {
+	for _, w := range want {
+		if !slices.ContainsFunc(have, func(h T) bool { return reflect.DeepEqual(h, w) }) {
+			return false
 		}
 	}
 	return true
@@ -583,9 +622,6 @@ func carriesReasoning(msgs, want []fantasy.Message) bool {
 // source, and checks that the reply's text part carries annotations the
 // model made, and that the history built from it goes back without them.
 func citationsScenario(e *env) {
-	if e.Target.WebSearch == nil {
-		e.T.Skip("Target.WebSearch is not set")
-	}
 	req := e.Request(512, fantasy.User("Use web search once to find the current population of Tokyo. Answer in one sentence and cite your source."))
 	e.Target.WebSearch(&req)
 	r := e.generate(&req)
@@ -645,48 +681,17 @@ func citationsScenario(e *env) {
 	}
 }
 
-// carriesAnnotations reports whether msgs hold every annotation of want,
-// unchanged.
-func carriesAnnotations(msgs []fantasy.Message, want []fantasy.Annotation) bool {
-	var have []fantasy.Annotation
-	for _, m := range msgs {
-		for _, p := range m.Parts {
-			have = append(have, p.Annotations...)
-		}
-	}
-	for _, a := range want {
-		if !slices.ContainsFunc(have, func(b fantasy.Annotation) bool { return reflect.DeepEqual(a, b) }) {
-			return false
-		}
-	}
-	return true
-}
-
 // memberNames decodes body as JSON and returns which of names it finds as
 // an object member, at any depth; a body that is not JSON is returned as
 // itself, so a caller fails rather than passes silently.
 func memberNames(body []byte, names ...string) []string {
-	var v any
-	if err := json.Unmarshal(body, &v); err != nil {
+	var found []string
+	if err := walkJSON(body, func(s string, member bool) {
+		if member && slices.Contains(names, s) {
+			found = append(found, s)
+		}
+	}); err != nil {
 		return []string{"a body that is not JSON: " + err.Error()}
 	}
-	var found []string
-	var walk func(any)
-	walk = func(v any) {
-		switch v := v.(type) {
-		case map[string]any:
-			for k, x := range v {
-				if slices.Contains(names, k) {
-					found = append(found, k)
-				}
-				walk(x)
-			}
-		case []any:
-			for _, x := range v {
-				walk(x)
-			}
-		}
-	}
-	walk(v)
 	return found
 }

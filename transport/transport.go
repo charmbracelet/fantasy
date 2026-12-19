@@ -30,11 +30,21 @@ func (f AuthFunc) Authorize(ctx context.Context, req *http.Request, body []byte)
 	return f(ctx, req, body)
 }
 
-// Bearer authorizes with "Authorization: Bearer key".
-func Bearer(key string) Authorizer { return Header("Authorization", "Bearer "+key) }
+// Bearer authorizes with "Authorization: Bearer key". An empty key
+// authorizes nothing: it returns nil, so no "Bearer " header is sent.
+func Bearer(key string) Authorizer {
+	if key == "" {
+		return nil
+	}
+	return Header("Authorization", "Bearer "+key)
+}
 
-// Header authorizes by setting one header, e.g. "x-api-key".
+// Header authorizes by setting one header, e.g. "x-api-key". An empty
+// value authorizes nothing: it returns nil, so no empty header is sent.
 func Header(name, value string) Authorizer {
+	if value == "" {
+		return nil
+	}
 	return AuthFunc(func(_ context.Context, req *http.Request, _ []byte) error {
 		req.Header.Set(name, value)
 		return nil
@@ -83,6 +93,21 @@ type Client struct {
 // only other resend is one an Observer asks for on a 400 or 415, such as
 // a dictionary miss.
 func (c *Client) Post(ctx context.Context, api, path string, body []byte, header http.Header, release func()) (*http.Response, error) {
+	return c.post(ctx, api, path, body, header, release, c.Header)
+}
+
+// PostPrepared is Post for a caller whose Adapter.Prepare has already seen
+// the complete header: header holds c.Header's members too (the api
+// packages merge them before Prepare), and unlike Post it does not merge
+// c.Header again, so a member Prepare removed stays removed. Everything
+// else, the arguments included, is as for Post.
+func (c *Client) PostPrepared(ctx context.Context, api, path string, body []byte, header http.Header, release func()) (*http.Response, error) {
+	return c.post(ctx, api, path, body, header, release, nil)
+}
+
+// post sends body to BaseURL+path; clientHeader is merged under header
+// before each attempt.
+func (c *Client) post(ctx context.Context, api, path string, body []byte, header http.Header, release func(), clientHeader http.Header) (*http.Response, error) {
 	// Post holds one reference until it stops attempting; every reader
 	// over body holds another until the HTTP client closes it.
 	ref := &bodyRef{release: release}
@@ -111,7 +136,7 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	url := strings.TrimSuffix(c.BaseURL, "/") + path
 	comp := c.Compress
 	obs, _ := comp.(Observer)
-	recompressed := false
+	resent := false // the body has already been sent once more
 	var resp *http.Response
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
@@ -119,7 +144,7 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 			return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Cause: err}
 		}
 		req.Header.Set("Content-Type", "application/json")
-		for k, v := range c.Header {
+		for k, v := range clientHeader {
 			req.Header[k] = v
 		}
 		for k, v := range header {
@@ -149,17 +174,25 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 		if obs != nil {
 			retry = obs.Observe(req, body, resp)
 		}
-		retry = retry && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnsupportedMediaType)
-		if !encoded || (resp.StatusCode != http.StatusUnsupportedMediaType && !retry) {
+		// The Observer may ask for a 400 or 415 to be resent (a dictionary
+		// miss); a compressed body answered 415 is resent whatever it says,
+		// since the server refused the coding before any work (RFC 7694).
+		resend := encoded && (resp.StatusCode == http.StatusUnsupportedMediaType ||
+			retry && resp.StatusCode == http.StatusBadRequest)
+		if !resend {
 			break
 		}
 		// Drain so the connection is reused for the resend.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		if !retry || recompressed {
+		if !retry || resent {
+			// A plain 415 means the server cannot read the coding: send it
+			// plain. A resend the Observer asked for is compressed as Observe
+			// has now decided; should that fail the same way, the last
+			// resend is plain.
 			comp = nil
 		}
-		recompressed = true
+		resent = true
 	}
 	if resp.StatusCode/100 == 2 {
 		return resp, nil

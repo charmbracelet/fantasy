@@ -58,6 +58,18 @@ func SetReasoning(w *chatcompletions.Request, r Reasoning) {
 	SetDefault(w, "reasoning", r.JSON())
 }
 
+// ApplyReasoning sends the reasoning object both gateways take: r when the
+// request's own Options set one, else what the fantasy request asks for in
+// rc; with neither it sends none.
+func ApplyReasoning(w *chatcompletions.Request, r *Reasoning, rc *fantasy.ReasoningConfig) {
+	switch {
+	case r != nil:
+		SetReasoning(w, *r)
+	case rc != nil:
+		SetReasoning(w, ReasoningOf(rc))
+	}
+}
+
 // SetDefault sets a top-level member unless Request.Extra already did.
 func SetDefault(w *chatcompletions.Request, k string, v jsontext.Value) {
 	if _, ok := w.Extra[k]; !ok {

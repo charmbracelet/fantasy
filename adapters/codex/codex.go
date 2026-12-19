@@ -62,11 +62,8 @@ func New(o Config) *responses.Client {
 		h.Set("Chatgpt-Account-Id", o.AccountID)
 	}
 	c := &responses.Client{
-		Transport: transport.Client{BaseURL: DefaultBaseURL, Header: h},
+		Transport: transport.Client{BaseURL: DefaultBaseURL, Header: h, Auth: transport.Bearer(o.AccessToken)},
 		Adapter:   Adapter(),
-	}
-	if o.AccessToken != "" {
-		c.Transport.Auth = transport.Bearer(o.AccessToken)
 	}
 	return c
 }

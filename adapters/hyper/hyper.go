@@ -56,14 +56,10 @@ const path = "/v1/chat/completions"
 // key or a Hyper OAuth access token. An empty apiKey sends no
 // Authorization header.
 func New(apiKey string) *chatcompletions.Client {
-	c := &chatcompletions.Client{
-		Transport: transport.Client{BaseURL: DefaultBaseURL},
+	return &chatcompletions.Client{
+		Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Bearer(apiKey)},
 		Adapter:   Adapter(),
 	}
-	if apiKey != "" {
-		c.Transport.Auth = transport.Bearer(apiKey)
-	}
-	return c
 }
 
 // Adapter returns the Hyper hooks, for clients built by hand: the path
@@ -96,10 +92,11 @@ func prepare(_ context.Context, c *chatcompletions.Call) error {
 		if w.Extra == nil {
 			w.Extra = make(map[string]jsontext.Value, 1)
 		}
-		w.Extra["thinking"] = jsontext.Value("true")
+		thinking := jsontext.Value("true")
 		if w.ReasoningEffort == "none" {
-			w.Extra["thinking"] = jsontext.Value("false")
+			thinking = jsontext.Value("false")
 		}
+		w.Extra["thinking"] = thinking
 	}
 	return nil
 }

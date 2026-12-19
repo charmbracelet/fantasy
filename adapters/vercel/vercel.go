@@ -9,7 +9,6 @@ package vercel
 
 import (
 	"context"
-	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
@@ -31,14 +30,10 @@ const (
 // New returns a client for the gateway authorized with apiKey. An empty
 // apiKey sends no Authorization header.
 func New(apiKey string) *chatcompletions.Client {
-	c := &chatcompletions.Client{
-		Transport: transport.Client{BaseURL: DefaultBaseURL},
+	return &chatcompletions.Client{
+		Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Bearer(apiKey)},
 		Adapter:   Adapter(nil),
 	}
-	if apiKey != "" {
-		c.Transport.Auth = transport.Bearer(apiKey)
-	}
-	return c
 }
 
 // Reasoning formats: the reasoning_details format of each vendor family,
@@ -59,18 +54,7 @@ const (
 // Format* constants: it is a Producer part, so ":" and "#" in it are
 // written as "_", as the decoder reads them, rather than splitting the
 // Producer.
-func Producer(format, model string) string {
-	if strings.ContainsAny(format, ":#") {
-		b := []byte(format)
-		for i, c := range b {
-			if c == ':' || c == '#' {
-				b[i] = '_'
-			}
-		}
-		format = string(b)
-	}
-	return fantasy.ProducerOf(Name+"/"+format, model)
-}
+func Producer(format, model string) string { return gateway.Producer(Name, format, model) }
 
 // Adapter returns the gateway hooks, for clients built by hand. defaults
 // apply to requests that carry no *Options; it may be nil. A request's own
@@ -124,12 +108,8 @@ type Reasoning struct {
 }
 
 func (o *Options) apply(w *chatcompletions.Request, rc *fantasy.ReasoningConfig) {
-	switch r := o.Reasoning; {
-	case r != nil:
-		gateway.SetReasoning(w, gateway.Reasoning{Effort: r.Effort, MaxTokens: r.MaxTokens, Exclude: r.Exclude, Enabled: r.Enabled})
-	case rc != nil:
-		gateway.SetReasoning(w, gateway.ReasoningOf(rc))
-	}
+	// Options.Reasoning has the same fields as the gateway's object.
+	gateway.ApplyReasoning(w, (*gateway.Reasoning)(o.Reasoning), rc)
 	if g := o.Gateway; g != nil {
 		e := jsonw.Enc{}
 		po := e.Object(nil)

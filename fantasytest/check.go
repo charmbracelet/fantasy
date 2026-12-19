@@ -117,20 +117,22 @@ func (c *contract) add(ev fantasy.Event, err error) {
 		return
 	}
 	c.events = append(c.events, ev)
-	if c.n == 1 {
+	first := c.n == 1
+	if first {
 		if ev.Kind != fantasy.EventStart {
 			c.fail("first event is %v, not EventStart", ev.Kind)
 		}
 		if c.model == "" && ev.Info != nil {
 			c.model = ev.Info.Model
 		}
-		if ev.Kind == fantasy.EventStart {
-			return
+	}
+	if ev.Kind == fantasy.EventStart {
+		if !first {
+			c.fail("second EventStart")
 		}
+		return
 	}
 	switch ev.Kind {
-	case fantasy.EventStart:
-		c.fail("second EventStart")
 	case fantasy.EventPartStart:
 		if ev.Index != c.next {
 			c.fail("PartStart index %d, want dense index %d", ev.Index, c.next)
@@ -146,11 +148,15 @@ func (c *contract) add(ev fantasy.Event, err error) {
 		c.open[ev.Index] = &openPart{kind: ev.Part.Kind}
 	case fantasy.EventTextDelta, fantasy.EventReasoningDelta, fantasy.EventToolInputDelta:
 		p := c.open[ev.Index]
-		want := map[fantasy.EventKind]fantasy.PartKind{
-			fantasy.EventTextDelta:      fantasy.PartText,
-			fantasy.EventReasoningDelta: fantasy.PartReasoning,
-			fantasy.EventToolInputDelta: fantasy.PartToolCall,
-		}[ev.Kind]
+		var want fantasy.PartKind
+		switch ev.Kind {
+		case fantasy.EventTextDelta:
+			want = fantasy.PartText
+		case fantasy.EventReasoningDelta:
+			want = fantasy.PartReasoning
+		default:
+			want = fantasy.PartToolCall
+		}
 		if p == nil || p.kind != want {
 			c.fail("delta kind %v for part %d that is not an open %v", ev.Kind, ev.Index, want)
 			return

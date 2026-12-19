@@ -6,14 +6,13 @@
 // Not bridged: v1 ProviderOptions (use WithPrepare to set v2 Reasoning,
 // Options and Extra from the v1 Call); response provider metadata other
 // than reasoning (logprobs; the id, headers and cost go to WithMetadata);
-// penalties
-// and ProviderDefinedTools (CallWarnings instead); system message
-// position (all hoisted into Request.System); generated files in Stream
-// (v1 has no such part); provider-executed v1 calls without a carrier
-// (see reasoning.go). v2 Provider parts come out as provider-executed
-// tool calls. Call ids a conversation already holds are replaced by UUIDs
-// (see callID), and a v2 model that breaks the stream contract ends the
-// stream with an Error part.
+// penalties and ProviderDefinedTools (CallWarnings instead); system
+// message position (all hoisted into Request.System); generated files in
+// Stream (v1 has no such part); provider-executed v1 calls without a
+// carrier (see reasoning.go). v2 Provider parts come out as
+// provider-executed tool calls. Call ids a conversation already holds are
+// replaced by UUIDs (see callID), and a v2 model that breaks the stream
+// contract ends the stream with an Error part.
 package v1compat
 
 import (
@@ -123,7 +122,7 @@ func (l *lm) Generate(ctx context.Context, call v1.Call) (*v1.Response, error) {
 	ids := make([]string, len(parts))
 	for i := range parts {
 		if !valid(&parts[i]) {
-			return nil, broke("a " + parts[i].Kind.String() + " part without its " + parts[i].Kind.String())
+			return nil, broke("a " + parts[i].Kind.String() + " part missing its payload")
 		}
 		ids[i] = callID(&parts[i], i, used)
 	}
@@ -143,32 +142,39 @@ func (l *lm) Generate(ctx context.Context, call v1.Call) (*v1.Response, error) {
 	return out, nil
 }
 
-// contractBreak says how ev breaks the stream contract, given the parts
-// opened so far and whether EventStart came; "" if it does not.
-func contractBreak(ev v2.Event, open int) string {
+// contractBreak is the error ev makes of the stream contract, given how
+// many parts have opened and whether EventStart already came; nil when it
+// breaks nothing. A second EventStart is v1's incomplete-stream error
+// rather than a broken contract: the response restarted after output, so
+// v1 retries the step.
+func contractBreak(ev v2.Event, open int, started bool) error {
 	switch ev.Kind {
+	case v2.EventStart:
+		if started {
+			return v1.NewIncompleteStreamError()
+		}
 	case v2.EventPartStart:
 		switch {
 		case ev.Part == nil:
-			return "EventPartStart without a part"
+			return broke("EventPartStart without a part")
 		case ev.Index != open:
-			return "part index " + strconv.Itoa(ev.Index) + " is not the next, " + strconv.Itoa(open)
+			return broke("part index " + strconv.Itoa(ev.Index) + " is not the next, " + strconv.Itoa(open))
 		case ev.Part.Kind == v2.PartToolCall && ev.Part.ToolCall == nil, ev.Part.Kind == v2.PartProvider && ev.Part.Provider == nil:
-			return "a started " + ev.Part.Kind.String() + " part without its id and name"
+			return broke("a started " + ev.Part.Kind.String() + " part without its id and name")
 		}
 	case v2.EventTextDelta, v2.EventReasoningDelta, v2.EventToolInputDelta, v2.EventPartEnd:
 		switch {
 		case ev.Index < 0 || ev.Index >= open:
-			return "an event for part " + strconv.Itoa(ev.Index) + ", which was never started"
+			return broke("an event for part " + strconv.Itoa(ev.Index) + ", which was never started")
 		case ev.Kind == v2.EventPartEnd && (ev.Part == nil || !valid(ev.Part)):
-			return "EventPartEnd without a complete part"
+			return broke("EventPartEnd without a complete part")
 		}
 	case v2.EventUsage:
 		if ev.Usage == nil {
-			return "EventUsage without usage"
+			return broke("EventUsage without usage")
 		}
 	}
-	return ""
+	return nil
 }
 
 // Stream emits StreamParts in v1's provider order: start/delta/end around
@@ -210,17 +216,27 @@ func (l *lm) Stream(ctx context.Context, call v1.Call) (v1.StreamResponse, error
 				fail(mapErr(err, started))
 				return
 			}
-			if ev.Kind == v2.EventStart && started {
-				fail(v1.NewIncompleteStreamError()) // the response restarted after output: v1 retries the step
+			if err := contractBreak(ev, len(ids), started); err != nil {
+				fail(err)
 				return
 			}
-			if what := contractBreak(ev, len(ids)); what != "" {
-				fail(broke(what))
-				return
+			// The v1 id of a part starting now; callID marks it used, so it is
+			// made once per part.
+			var startID string
+			if ev.Kind == v2.EventPartStart {
+				startID = callID(ev.Part, ev.Index, used)
 			}
-			callStart := ev.Kind == v2.EventPartStart && ev.Part.Kind == v2.PartToolCall
-			if pend != nil && ev.Kind != v2.EventKeepalive && ev.Kind != v2.EventUsage && !callStart && !flush("") {
-				return
+			// A signature part waits for the tool call it precedes, whose id
+			// names its End; any other event but a keepalive or usage ends it
+			// unnamed first.
+			if pend != nil && ev.Kind != v2.EventKeepalive && ev.Kind != v2.EventUsage {
+				toolID := ""
+				if ev.Kind == v2.EventPartStart && ev.Part.Kind == v2.PartToolCall {
+					toolID = startID
+				}
+				if !flush(toolID) {
+					return
+				}
 			}
 			ok := true
 			switch ev.Kind {
@@ -230,16 +246,15 @@ func (l *lm) Stream(ctx context.Context, call v1.Call) (v1.StreamResponse, error
 					info = *ev.Info
 				}
 			case v2.EventPartStart:
-				id := callID(ev.Part, ev.Index, used)
 				switch ev.Part.Kind {
 				case v2.PartText:
-					ok = send(v1.StreamPart{Type: v1.StreamPartTypeTextStart, ID: id})
+					ok = send(v1.StreamPart{Type: v1.StreamPartTypeTextStart, ID: startID})
 				case v2.PartReasoning:
-					ok = send(v1.StreamPart{Type: v1.StreamPartTypeReasoningStart, ID: id})
+					ok = send(v1.StreamPart{Type: v1.StreamPartTypeReasoningStart, ID: startID})
 				case v2.PartToolCall:
-					ok = (pend == nil || flush(id)) && send(v1.StreamPart{Type: v1.StreamPartTypeToolInputStart, ID: id, ToolCallName: ev.Part.ToolCall.Name})
+					ok = send(v1.StreamPart{Type: v1.StreamPartTypeToolInputStart, ID: startID, ToolCallName: ev.Part.ToolCall.Name})
 				}
-				ids = append(ids, id)
+				ids = append(ids, startID)
 			case v2.EventTextDelta:
 				ok = send(v1.StreamPart{Type: v1.StreamPartTypeTextDelta, ID: ids[ev.Index], Delta: ev.Delta})
 			case v2.EventReasoningDelta:
@@ -259,9 +274,7 @@ func (l *lm) Stream(ctx context.Context, call v1.Call) (v1.StreamResponse, error
 					ok = send(v1.StreamPart{Type: v1.StreamPartTypeToolInputEnd, ID: id}) &&
 						send(v1.StreamPart{Type: v1.StreamPartTypeToolCall, ID: id, ToolCallName: p.ToolCall.Name, ToolCallInput: inputOut(p.ToolCall)})
 				case p.Kind == v2.PartProvider:
-					c, _ := contentOut(p, id, "")
-					tc := c.(v1.ToolCallContent)
-					ok = send(v1.StreamPart{Type: v1.StreamPartTypeToolCall, ID: id, ToolCallName: tc.ToolName, ToolCallInput: tc.Input, ProviderExecuted: true, ProviderMetadata: tc.ProviderMetadata})
+					ok = send(v1.StreamPart{Type: v1.StreamPartTypeToolCall, ID: id, ToolCallName: p.Provider.Type, ToolCallInput: string(p.Provider.Data), ProviderExecuted: true, ProviderMetadata: metaOut(p, "")})
 				}
 			case v2.EventUsage:
 				usage = usage.Merge(*ev.Usage)

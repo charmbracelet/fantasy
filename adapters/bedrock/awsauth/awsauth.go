@@ -59,9 +59,14 @@ func (a *Auth) SigningRegion() string {
 // then o.APIKey, then SigV4 with the default AWS chain (env, shared files,
 // profiles, SSO, assume-role, credential_process, IMDS). optFns tune how
 // the AWS config is loaded, as for config.LoadDefaultConfig.
+//
+// A key short-circuits before any config is loaded: it needs no credential
+// chain, and loading one can wait on IMDS for seconds. So a key's region is
+// o.Region, then the environment, then us-east-1, while New also has
+// cfg.Region, which the default chain fills from those same variables.
 func Default(ctx context.Context, o Config, optFns ...func(*config.LoadOptions) error) (*Auth, error) {
-	if key := cmp.Or(os.Getenv(bedrock.EnvAPIKey), o.APIKey); key != "" {
-		return &Auth{Region: cmp.Or(o.Region, bedrock.Region(), bedrock.DefaultRegion), bearer: key}, nil
+	if a := bearerAuth(cmp.Or(o.Region, bedrock.Region()), o); a != nil {
+		return a, nil
 	}
 	cfg, err := config.LoadDefaultConfig(ctx, optFns...)
 	if err != nil {
@@ -76,13 +81,23 @@ func Default(ctx context.Context, o Config, optFns ...func(*config.LoadOptions) 
 // Key format"), so SigV4 must win.
 func New(cfg aws.Config, o Config) (*Auth, error) {
 	region := cmp.Or(o.Region, cfg.Region, bedrock.DefaultRegion)
-	if key := cmp.Or(os.Getenv(bedrock.EnvAPIKey), o.APIKey); key != "" {
-		return &Auth{Region: region, bearer: key}, nil
+	if a := bearerAuth(region, o); a != nil {
+		return a, nil
 	}
 	if cfg.Credentials == nil {
 		return nil, errors.New("awsauth: no AWS credentials found")
 	}
 	return NewSigV4(cfg.Credentials, region), nil
+}
+
+// bearerAuth is a key-authorized Auth for region (empty means us-east-1), or
+// nil when neither AWS_BEARER_TOKEN_BEDROCK nor o.APIKey is set.
+func bearerAuth(region string, o Config) *Auth {
+	key := cmp.Or(os.Getenv(bedrock.EnvAPIKey), o.APIKey)
+	if key == "" {
+		return nil
+	}
+	return &Auth{Region: cmp.Or(region, bedrock.DefaultRegion), bearer: key}
 }
 
 // NewSigV4 signs with creds, cached until they near expiry.

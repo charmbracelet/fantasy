@@ -48,7 +48,7 @@ func TestTestSupportStaysInTests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mods) < 4 {
+	if len(mods) < 7 {
 		t.Fatalf("found modules %v; want the core and its nested modules", mods)
 	}
 	for _, dir := range mods {

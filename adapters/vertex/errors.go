@@ -39,57 +39,53 @@ func anthropicError(se *transport.StatusError) error {
 // googleStatus reads error.status and error.message from {"error":{...}}
 // or [{"error":{...}}]; status is empty for any other body, including a
 // truncated or malformed one, which keeps the HTTP status classification.
+// jsontext only, as elsewhere in the adapters: unmarshalling into a struct
+// with encoding/json/v2 links its reflective machinery, some 540 KiB
+// (internal/gates) in every program that talks to Vertex.
 func googleStatus(b []byte) (status, msg string) {
 	if !jsontext.Value(b).IsValid() {
 		return "", ""
 	}
 	d := jsontext.NewDecoder(bytes.NewReader(b))
-	if d.PeekKind() == '[' {
-		if _, err := d.ReadToken(); err != nil {
-			return "", ""
-		}
+	// A valid value's tokens and skips cannot fail; bad keeps the reads
+	// short rather than checking each one, and answers nothing if one does.
+	bad := false
+	read := func() jsontext.Token {
+		t, err := d.ReadToken()
+		bad = bad || err != nil
+		return t
+	}
+	skip := func() { bad = bad || d.SkipValue() != nil }
+	if d.PeekKind() == '[' { // Vertex wraps the object in an array
+		read()
 	}
 	if d.PeekKind() != '{' {
 		return "", ""
 	}
-	if _, err := d.ReadToken(); err != nil {
-		return "", ""
-	}
-	for d.PeekKind() == '"' {
-		name, err := d.ReadToken()
-		if err != nil {
-			return "", ""
-		}
-		if name.String() != "error" || d.PeekKind() != '{' {
-			if d.SkipValue() != nil {
-				return "", ""
-			}
+	read()
+	for !bad && d.PeekKind() == '"' {
+		if read().String() != "error" || d.PeekKind() != '{' {
+			skip()
 			continue
 		}
-		if _, err := d.ReadToken(); err != nil {
-			return "", ""
-		}
-		for d.PeekKind() == '"' {
-			k, err := d.ReadToken()
-			if err != nil {
-				return "", ""
-			}
-			key := k.String()
+		read()
+		for !bad && d.PeekKind() == '"' {
+			key := read().String()
 			if (key == "status" || key == "message") && d.PeekKind() == '"' {
-				v, err := d.ReadToken()
-				if err != nil {
-					return "", ""
-				}
+				v := read().String()
 				if key == "status" {
-					status = v.String()
+					status = v
 				} else {
-					msg = v.String()
+					msg = v
 				}
-			} else if d.SkipValue() != nil {
-				return "", ""
+			} else {
+				skip()
 			}
 		}
-		return status, msg
+		break
 	}
-	return "", ""
+	if bad {
+		return "", ""
+	}
+	return status, msg
 }

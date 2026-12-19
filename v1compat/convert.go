@@ -19,16 +19,30 @@ import (
 type conv struct {
 	model string
 	// names maps the id of every tool call in the conversation to its tool,
-	// which v1 tool results do not carry; it is also the set of ids a new
-	// call must not reuse.
+	// which v1 tool results do not carry.
 	names map[string]string
+	// used is the set of those ids: a new call must not reuse one.
+	used map[string]struct{}
 	// typed lists the reasoning made from v1 metadata, whose Producer
 	// follows Request.Model if WithPrepare changes it.
 	typed []*v2.Reasoning
 }
 
-// request converts a v1 Call. The warnings name what v2 cannot carry.
-func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, map[string]string, error) {
+// newConv prepares the conversion of a call for model.
+func newConv(model string) *conv {
+	return &conv{model: model, names: map[string]string{}, used: map[string]struct{}{}}
+}
+
+// call records a tool call the conversation holds: its id is taken, so a
+// new call cannot reuse it, and its tool answers its results.
+func (c *conv) call(id, name string) {
+	c.names[id] = name
+	c.used[id] = struct{}{}
+}
+
+// request converts a v1 Call. The warnings name what v2 cannot carry, and
+// used is the set of call ids the conversation already holds.
+func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, map[string]struct{}, error) {
 	r := &v2.Request{Model: l.model, Temperature: call.Temperature, TopP: call.TopP, Header: l.header.Clone()}
 	if call.MaxOutputTokens != nil {
 		r.MaxTokens = int(*call.MaxOutputTokens)
@@ -50,7 +64,7 @@ func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, map[string]st
 	for k, v := range call.Headers {
 		r.Header.Set(k, v)
 	}
-	c := &conv{model: l.model, names: map[string]string{}}
+	c := newConv(l.model)
 	for _, m := range call.Prompt {
 		parts := make([]v2.Part, 0, len(m.Content))
 		for _, p := range m.Content {
@@ -115,7 +129,7 @@ func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, map[string]st
 			}
 		}
 	}
-	return r, warns, c.names, nil
+	return r, warns, c.used, nil
 }
 
 // part converts one v1 message part; ok is false for parts v2 cannot take
@@ -124,7 +138,7 @@ func (c *conv) part(p v1.MessagePart) (out v2.Part, ok bool, err error) {
 	opts := p.Options()
 	if k, isCarrier := opts[carrierKey].(*carrier); isCarrier { // exact v2 part: lossless
 		if tc := k.P.ToolCall; k.P.Kind == v2.PartToolCall && tc != nil {
-			c.names[tc.ID] = tc.Name // history ids are taken; a new call must not reuse them
+			c.call(tc.ID, tc.Name) // history ids are taken; a new call must not reuse them
 		}
 		return k.P, true, nil
 	}
@@ -145,7 +159,7 @@ func (c *conv) part(p v1.MessagePart) (out v2.Part, ok bool, err error) {
 		if t.ProviderExecuted {
 			return out, false, nil // replays only through its carrier
 		}
-		c.names[t.ToolCallID] = t.ToolName
+		c.call(t.ToolCallID, t.ToolName)
 		call := v2.ToolCall{ID: t.ToolCallID, Name: t.ToolName, Input: jsontext.Value(t.Input)}
 		switch {
 		case t.Input == "":
@@ -213,20 +227,20 @@ func valid(p *v2.Part) bool {
 // agent could not pair results with calls. No map back is kept: v1 files
 // the result under the id it was given, and the same id reaches v2 on the
 // call and on its result.
-func callID(p *v2.Part, i int, used map[string]string) string {
-	var id, name string
+func callID(p *v2.Part, i int, used map[string]struct{}) string {
+	var id string
 	switch p.Kind {
 	case v2.PartToolCall:
-		id, name = p.ToolCall.ID, p.ToolCall.Name
+		id = p.ToolCall.ID
 	case v2.PartProvider:
-		id, name = p.Provider.Type+"-"+strconv.Itoa(i), p.Provider.Type
+		id = p.Provider.Type + "-" + strconv.Itoa(i)
 	default:
 		return strconv.Itoa(i)
 	}
 	if _, dup := used[id]; dup || id == "" {
 		id = uuid.NewString()
 	}
-	used[id] = name
+	used[id] = struct{}{}
 	return id
 }
 
@@ -351,8 +365,11 @@ func title(fe *v2.Error, status int, typ string) string {
 		return named()
 	case status/100 == 2:
 		return "stream error"
-	case v1.ErrorTitleForStatusCode(status) != "":
-		return v1.ErrorTitleForStatusCode(status)
+	}
+	if t := v1.ErrorTitleForStatusCode(status); t != "" {
+		return t
+	}
+	switch {
 	case typ != "":
 		return named()
 	case fe.Kind == v2.ErrTransient:
@@ -383,8 +400,12 @@ func mapErr(err error, midStream bool) error {
 	}
 	hdr := make(map[string]string, 2*len(fe.Header))
 	for k, v := range fe.Header {
-		if len(v) > 0 {
-			hdr[k], hdr[strings.ToLower(k)] = v[len(v)-1], v[len(v)-1]
+		if len(v) == 0 {
+			continue
+		}
+		hdr[k] = v[len(v)-1]
+		if lk := strings.ToLower(k); lk != k {
+			hdr[lk] = v[len(v)-1]
 		}
 	}
 	pe := &v1.ProviderError{

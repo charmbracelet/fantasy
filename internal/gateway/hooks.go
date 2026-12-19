@@ -60,12 +60,37 @@ func IsClaude(model string) bool {
 	return false
 }
 
-// CacheControl is Anthropic's cache_control for h.
+// CacheControl is Anthropic's cache_control for h, as api/messages sends
+// it: no ttl member for a hint with no TTL, "5m" up to five minutes, and
+// "1h" beyond. A ten-minute hint asks for the hour: it must not fall back
+// to the default five minutes.
 func CacheControl(h *fantasy.CacheHint) jsontext.Value {
-	if h.TTL >= time.Hour {
-		return jsontext.Value(`{"type":"ephemeral","ttl":"1h"}`)
+	switch {
+	case h == nil, h.TTL == 0:
+		return jsontext.Value(`{"type":"ephemeral"}`)
+	case h.TTL <= 5*time.Minute:
+		return jsontext.Value(`{"type":"ephemeral","ttl":"5m"}`)
 	}
-	return jsontext.Value(`{"type":"ephemeral"}`)
+	return jsontext.Value(`{"type":"ephemeral","ttl":"1h"}`)
+}
+
+// Producer is the fantasy.Reasoning.Producer of reasoning gateway
+// ("openrouter", "vercel") returned in format for model; such reasoning
+// replays only to the same model through the same gateway. format must be
+// one of the exported Format* constants: it is a Producer part, so ":" and
+// "#" in it are written as "_", as the decoder reads them, rather than
+// splitting the Producer.
+func Producer(gateway, format, model string) string {
+	if strings.ContainsAny(format, ":#") {
+		b := []byte(format)
+		for i, c := range b {
+			if c == ':' || c == '#' {
+				b[i] = '_'
+			}
+		}
+		format = string(b)
+	}
+	return fantasy.ProducerOf(gateway+"/"+format, model)
 }
 
 // SetExtra sets a member in an Extra map, creating it.

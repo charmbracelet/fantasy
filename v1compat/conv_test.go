@@ -16,7 +16,7 @@ func TestTypedChoiceIsDeterministic(t *testing.T) {
 		google.Name:    &google.ReasoningMetadata{Signature: "AAAA"},
 	}
 	for range 100 {
-		p := (&conv{model: "m", names: map[string]string{}}).reasoning("t", opts)
+		p := newConv("m").reasoning("t", opts)
 		if p.Reasoning.Producer != "messages:m" {
 			t.Fatalf("producer %s", p.Reasoning.Producer)
 		}

@@ -56,6 +56,43 @@ func TestPost(t *testing.T) {
 // Each outcome is the same whenever the timer fires (before the headers,
 // in the body, or before the request is even sent), so the timers are a
 // few milliseconds: nothing here depends on how long the server takes.
+// TestPostPrepared: the header a caller prepared is the whole header. Post
+// merges Client.Header under it; PostPrepared leaves out what is not there,
+// as an adapter's Prepare removed it, and still sends what it kept.
+func TestPostPrepared(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Kept") != "k" || r.Header.Get("X-App") != "" {
+			t.Errorf("bad request header: %v", r.Header)
+		}
+		w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Header: http.Header{"X-App": {"a"}}}
+	h := MergeHeader(make(http.Header), c.Header, http.Header{"X-Kept": {"k"}})
+	h.Del("X-App") // what Prepare decided; Post would add it back
+
+	resp, err := c.PostPrepared(t.Context(), "test", "/chat", []byte(`{}`), h, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if c.Header.Get("X-App") != "a" {
+		t.Errorf("PostPrepared changed Client.Header: %v", c.Header)
+	}
+
+	c.Auth = Bearer("")
+	if c.Auth != nil {
+		t.Errorf("Bearer(\"\") is %T, want nil", c.Auth)
+	}
+}
+
+// TestTimeouts: an http.Client timeout is transient (worth retrying), a
+// caller's deadline or cancellation is ErrCanceled, while connecting or
+// while reading the body.
+//
+// Each outcome is the same whenever the timer fires (before the headers,
+// in the body, or before the request is even sent), so the timers are a
+// few milliseconds: nothing here depends on how long the server takes.
 func TestTimeouts(t *testing.T) {
 	stall := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

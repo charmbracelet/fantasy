@@ -59,26 +59,36 @@ func level(value string) (fantasy.Effort, bool) {
 // level is the nearest thing to off, and false says the ask was refused.
 // A thinking mode this version does not know comes back unchanged with
 // false, as does a model that cannot reason.
-func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
+// canThink reports whether the catalog says the model takes a thinking
+// parameter: it is toggleable, or always thinks and lists levels to choose
+// between. Never, unset, and a mode this version does not know are guesses
+// an upstream may reject, so Effort and Reasoning both refuse them; an
+// always-thinking model with no levels has nothing to choose either.
+func canThink(m catwalk.Model) bool {
 	switch m.Reasoning.Thinking {
-	case "", catwalk.ThinkingNever:
-		return want, false
-	case catwalk.ThinkingAlways:
-		// A model that always thinks but still lists levels takes a
-		// level, so the user's ask is clamped to them like any other. One
-		// that lists none takes none, and Reasoning says the same.
-		if len(m.Reasoning.EffortLevels) == 0 {
-			return fantasy.EffortDefault, false
-		}
 	case catwalk.ThinkingToggleable:
-	default:
-		// A thinking mode this version does not know. Refusing is the
-		// same stance as an unnameable level: the api package decides.
+		return true
+	case catwalk.ThinkingAlways:
+		return len(m.Reasoning.EffortLevels) > 0
+	}
+	return false
+}
+
+func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
+	if !canThink(m) {
+		if m.Reasoning.Thinking == catwalk.ThinkingAlways {
+			return fantasy.EffortDefault, false // no levels to choose
+		}
 		return want, false
 	}
 	levels := m.Reasoning.EffortLevels
 	if len(levels) == 0 {
 		return want, true
+	}
+	// The model's own default needs no scan: a level this version cannot
+	// name is no reason to refuse it.
+	if want == fantasy.EffortDefault {
+		return DefaultEffort(m)
 	}
 	// lo is the nearest level to off; pick the highest level at or below
 	// want, which is want itself when the model lists it.
@@ -98,10 +108,7 @@ func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
 			pick, havePick = e, true
 		}
 	}
-	switch want {
-	case fantasy.EffortDefault:
-		return DefaultEffort(m)
-	case fantasy.EffortNone:
+	if want == fantasy.EffortNone {
 		if lo == fantasy.EffortNone {
 			return fantasy.EffortNone, true
 		}
@@ -138,7 +145,7 @@ func DefaultEffort(m catwalk.Model) (fantasy.Effort, bool) {
 // thinking parameter for those is a guess an upstream may reject.
 //
 // A model that always thinks reports false when it lists no levels, since
-// there is then nothing to choose. Fourteen published models are marked
+// there is then nothing to choose. Some published models are marked
 // always-thinking yet list levels, and Effort clamps a choice to them, so
 // those report true with their default level: the two functions must agree
 // or the caller never reaches the clamp.
@@ -147,22 +154,10 @@ func DefaultEffort(m catwalk.Model) (fantasy.Effort, bool) {
 // thinking on is exactly what the field is for, and EffortDefault leaves
 // the level to the api package.
 func Reasoning(m catwalk.Model) (fantasy.ReasoningConfig, bool) {
-	switch m.Reasoning.Thinking {
-	case "", catwalk.ThinkingNever:
-		return fantasy.ReasoningConfig{}, false
-	case catwalk.ThinkingAlways:
-		if len(m.Reasoning.EffortLevels) == 0 {
-			return fantasy.ReasoningConfig{Effort: fantasy.EffortDefault}, false
-		}
-	case catwalk.ThinkingToggleable:
-	default:
-		// A thinking mode this version does not know: sending a thinking
-		// parameter for it would be a guess.
+	if !canThink(m) {
 		return fantasy.ReasoningConfig{}, false
 	}
-	e, ok := DefaultEffort(m)
-	if !ok {
-		e = fantasy.EffortDefault
-	}
+	// DefaultEffort reports EffortDefault when there is no level to name.
+	e, _ := DefaultEffort(m)
 	return fantasy.ReasoningConfig{Effort: e}, true
 }

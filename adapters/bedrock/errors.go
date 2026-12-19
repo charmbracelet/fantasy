@@ -137,7 +137,7 @@ func looseName(s string) string {
 // exceptionError is an exception message received mid-stream.
 func exceptionError(api, code string, payload []byte) *fantasy.Error {
 	e := parseAWSError(payload)
-	code = firstNonEmpty(code, e.Code, e.Type)
+	code = cmp.Or(code, e.Code, e.Type)
 	return &fantasy.Error{
 		Kind:    exceptionKind(code, e.Message),
 		API:     api,
@@ -157,19 +157,10 @@ const streamErrorMessage = "error in stream"
 func classifyStatus(se *transport.StatusError, api string) *fantasy.Error {
 	e := parseAWSError(se.Body)
 	code, _, _ := strings.Cut(se.Header.Get("X-Amzn-Errortype"), ":")
-	code = firstNonEmpty(code, e.Code, e.Type)
+	code = cmp.Or(code, e.Code, e.Type)
 	fe := se.Classify(api, code, e.Message)
 	if k := exceptionKind(code, e.Message); k != fantasy.ErrUnknown {
 		fe.Kind = k
 	}
 	return fe
-}
-
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

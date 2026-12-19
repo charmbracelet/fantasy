@@ -136,7 +136,7 @@ const (
 // them; plain go test replays them, in parallel.
 func Conformance(t *testing.T, tg Target) {
 	t.Helper()
-	scs := append(scenarios(), optInScenarios()...)
+	scs := scenarios()
 	validate(t, &tg, scs)
 	for _, sc := range scs {
 		if sc.optIn && !slices.Contains(tg.OptIn, sc.name) {
@@ -186,6 +186,7 @@ func validate(t testing.TB, tg *Target, scs []scenario) {
 	switch {
 	case tg.New == nil:
 		t.Fatalf("fantasytest: Target.New is nil")
+	// Direct and Dir are exclusive: exactly one of them must be set.
 	case tg.Direct == (tg.Dir != ""):
 		t.Fatalf("fantasytest: set exactly one of Target.Dir (cassettes) and Target.Direct")
 	case tg.Dir != "" && !Recording():

@@ -34,7 +34,7 @@ func collect(opts []Option) options {
 			f.apply(&o)
 		}
 	}
-	o.redact = append(cassette.DefaultRedact[:], o.redact...)
+	o.redact = append(slices.Clone(cassette.DefaultRedact[:]), o.redact...)
 	return o
 }
 

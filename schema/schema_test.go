@@ -165,7 +165,7 @@ type LoopA *LoopB
 type LoopB *LoopA
 
 func TestGenerate(t *testing.T) {
-	nodeDef := `{"type":"object","properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"$ref":"#/$defs/Node"}}},"required":["value"],"additionalProperties":false}`
+	nodeDef := `{"type":"object","properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"anyOf":[{"$ref":"#/$defs/Node"},{"type":"null"}]}}},"required":["value"],"additionalProperties":false}`
 	tests := []struct {
 		name string
 		typ  reflect.Type
@@ -197,14 +197,14 @@ func TestGenerate(t *testing.T) {
 		{
 			"recursive root",
 			reflect.TypeFor[*Node](),
-			`{"type":"object","properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"$ref":"#/$defs/Node"}}},"required":["value"],"additionalProperties":false,` +
+			`{"type":"object","properties":{"value":{"type":"integer"},"children":{"type":"array","items":{"anyOf":[{"$ref":"#/$defs/Node"},{"type":"null"}]}}},"required":["value"],"additionalProperties":false,` +
 				`"$defs":{"Node":` + nodeDef + `}}`,
 		},
 		{
-			"recursive pointer is optional and nullable",
+			"required recursive pointer",
 			reflect.TypeFor[Chain](),
-			`{"type":"object","properties":{"id":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/Chain"},{"type":"null"}],"description":"the rest"}},"required":["id"],"additionalProperties":false,` +
-				`"$defs":{"Chain":{"type":"object","properties":{"id":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/Chain"},{"type":"null"}],"description":"the rest"}},"required":["id"],"additionalProperties":false}}}`,
+			`{"type":"object","properties":{"id":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/Chain"},{"type":"null"}],"description":"the rest"}},"required":["id","next"],"additionalProperties":false,` +
+				`"$defs":{"Chain":{"type":"object","properties":{"id":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/Chain"},{"type":"null"}],"description":"the rest"}},"required":["id","next"],"additionalProperties":false}}}`,
 		},
 		{
 			"recursive named slice",
@@ -242,7 +242,7 @@ func TestGenerate(t *testing.T) {
 			`{"type":"object","properties":{"a":{"$ref":"#/$defs/Node"},"b":{"$ref":"#/$defs/Node_2"},"c":{"$ref":"#/$defs/Box_int_"}},"required":["a","b","c"],"additionalProperties":false,"$defs":{` +
 				`"Node":` + nodeDef + `,` +
 				`"Node_2":{"type":"object","properties":{"next":{"type":"array","items":{"$ref":"#/$defs/Node_2"}}},"required":["next"],"additionalProperties":false},` +
-				`"Box_int_":{"type":"object","properties":{"item":{"type":"integer"},"more":{"type":"array","items":{"$ref":"#/$defs/Box_int_"}}},"required":["item","more"],"additionalProperties":false}}}`,
+				`"Box_int_":{"type":"object","properties":{"item":{"type":"integer"},"more":{"type":"array","items":{"anyOf":[{"$ref":"#/$defs/Box_int_"},{"type":"null"}]}}},"required":["item","more"],"additionalProperties":false}}}`,
 		},
 		{
 			"embedded",
@@ -662,5 +662,25 @@ func BenchmarkGenerate(b *testing.B) {
 		if _, err := Generate(typ); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// A pointer is anyOf [T, null] wherever it is, and a pointer field stays
+// required unless tagged omitzero.
+func TestPointersAreNullable(t *testing.T) {
+	type in struct {
+		N    *int            `json:"n"`
+		O    *int            `json:"o,omitzero"`
+		List []*string       `json:"list"`
+		Map  map[string]*int `json:"map"`
+	}
+	const want = `{"type":"object","properties":{` +
+		`"n":{"anyOf":[{"type":"integer"},{"type":"null"}]},` +
+		`"o":{"anyOf":[{"type":"integer"},{"type":"null"}]},` +
+		`"list":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"null"}]}},` +
+		`"map":{"type":"object","additionalProperties":{"anyOf":[{"type":"integer"},{"type":"null"}]}}},` +
+		`"required":["n","list","map"],"additionalProperties":false}`
+	if got := string(For[in]()); got != want {
+		t.Errorf("schema = %s\nwant     %s", got, want)
 	}
 }

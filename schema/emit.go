@@ -127,11 +127,11 @@ func (e *emitter) document(root *node, defs []*node) {
 	})
 }
 
-// edge writes the schema for a reference from parent; m carries the
-// field's annotations, if the reference is a struct field.
-func (e *emitter) edge(parent *node, to edge, m *member, required bool) {
-	nullable := m != nil && to.ptr
-	if !nullable {
+// edge writes the schema for a reference; m carries the field's
+// annotations, if the reference is a struct field. A pointer is written
+// anyOf [T, null], wherever it is: a field, a slice element, a map value.
+func (e *emitter) edge(to edge, m *member) {
+	if !to.ptr {
 		e.ref(to.n, m)
 		return
 	}
@@ -224,7 +224,7 @@ func (e *emitter) body(n *node, m *member, tail func()) {
 			items = &member{enum: m.itemEnum}
 		}
 		e.key("items")
-		e.edge(n, n.elem, items, n.kind == kArray)
+		e.edge(n.elem, items)
 		if n.kind == kArray {
 			e.key("minItems")
 			e.tok(jsontext.Int(int64(n.t.Len())))
@@ -233,7 +233,7 @@ func (e *emitter) body(n *node, m *member, tail func()) {
 		}
 	case kMap:
 		e.key("additionalProperties")
-		e.edge(n, n.elem, nil, false)
+		e.edge(n.elem, nil)
 	case kStruct:
 		e.object(n)
 	}
@@ -250,7 +250,7 @@ func (e *emitter) object(n *node) {
 	for i := range n.fields {
 		f := &n.fields[i]
 		e.key(f.name)
-		e.edge(n, f.edge, f, f.required)
+		e.edge(f.edge, f)
 		if f.required {
 			required++
 		}
@@ -269,7 +269,7 @@ func (e *emitter) object(n *node) {
 	switch {
 	case n.extra != nil:
 		e.key("additionalProperties")
-		e.edge(n, *n.extra, nil, false)
+		e.edge(*n.extra, nil)
 	case !n.open:
 		e.key("additionalProperties")
 		e.tok(jsontext.False)

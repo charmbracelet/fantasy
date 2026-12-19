@@ -5,9 +5,10 @@
 //
 //   - Struct fields use their `json` names, or the Go field name when
 //     untagged; `json:"-"` and unexported fields are skipped. Fields
-//     without omitempty or omitzero are required, except pointer fields,
-//     which are optional and nullable (anyOf the type and null): a model
-//     may omit one or send null, which decodes to a nil pointer. Struct tags are checked
+//     without omitempty or omitzero are required. A pointer, as a field, a
+//     slice element or a map value, is written anyOf [T, null], so a model
+//     may answer null, which decodes to nil; a pointer field without
+//     omitzero stays required, as OpenAI's strict mode wants. Struct tags are checked
 //     by encoding/json/v2 itself, so any tag it rejects (including every
 //     `format` option) is an error here.
 //   - Embedded structs and `json:",embed"` fields are promoted with v2's
@@ -25,9 +26,9 @@
 //   - Recursive named types are written under the root's $defs and
 //     referenced as "#/$defs/Name", never "#" (a recursive root is also
 //     written inline at the top), since some converters only resolve
-//     direct children of root $defs. A pointer field back into its own
-//     cycle is optional and nullable like any pointer field, so every
-//     schema has a finite instance.
+//     direct children of root $defs. A pointer back into its own
+//     cycle is nullable like any pointer, so every schema has a finite
+//     instance.
 //
 // Generate fails, and For panics, for types encoding/json/v2 cannot
 // decode into: channels, funcs, complex numbers, unsafe pointers,

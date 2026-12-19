@@ -304,7 +304,8 @@ func TestNullWhereUnconstrained(t *testing.T) {
 	if _, err := GenerateValue(ctx, newFake(textTurn(`{"n":null}`)), Call{Request: template(), Mode: ModeNative, Schema: typed}); err != nil {
 		t.Error(err)
 	}
-	// A pointer field is optional and may be null.
+	// A pointer field is listed as required but may be omitted or null; a
+	// required string may not be omitted.
 	type opt struct {
 		N *int    `json:"n"`
 		S *string `json:"s"`
@@ -316,6 +317,22 @@ func TestNullWhereUnconstrained(t *testing.T) {
 	}
 	if _, err := Generate[opt](ctx, newFake(textTurn(`{"n":"x"}`)), Call{Request: template(), Mode: ModeNative}); err == nil {
 		t.Error("a string accepted for *int")
+	}
+	type mixed struct {
+		N    *int   `json:"n"`
+		Name string `json:"name"`
+	}
+	if r, err := Generate[mixed](ctx, newFake(textTurn(`{"name":"a"}`)), Call{Request: template(), Mode: ModeNative}); err != nil || r.Object.N != nil || r.Object.Name != "a" {
+		t.Errorf("omitted *int: %+v %v", r, err)
+	}
+	if _, err := Generate[mixed](ctx, newFake(textTurn(`{"n":1}`)), Call{Request: template(), Mode: ModeNative}); err == nil || !strings.Contains(err.Error(), "missing required member(s) name") {
+		t.Errorf("omitted required string: %v", err)
+	}
+	if _, err := Generate[map[string]*int](ctx, newFake(textTurn(`{"a":null,"b":2}`)), Call{Request: template(), Mode: ModeNative}); err != nil {
+		t.Errorf("null map value: %v", err)
+	}
+	if _, err := Generate[[]*int](ctx, newFake(textTurn(`[1,null]`)), Call{Request: template(), Mode: ModeNative}); err != nil {
+		t.Errorf("null slice element: %v", err)
 	}
 }
 
@@ -480,4 +497,43 @@ func TestPartialAppliesResultsRule(t *testing.T) {
 	if o, e, err := run(ModeNative, profileJSON, nil); o == 0 || e != 0 || err != nil {
 		t.Errorf("native, clean: %d objects, %d errors, Result %v", o, e, err)
 	}
+}
+
+// A number is valid before it is complete; a cut-off root number is not
+// an answer, while a closed string, array or object is.
+func TestLengthWithRootNumber(t *testing.T) {
+	cut := func(s string) fantasytest.Turn {
+		return fantasytest.Turn{Parts: []fantasy.Part{fantasy.TextPart(s)}, Usage: usage1, Finish: fantasy.FinishLength}
+	}
+	ctx := t.Context()
+	f := newFake(cut("12"), textTurn("123"))
+	_, err := Generate[int](ctx, f, Call{Request: template(), Mode: ModeNative, Attempts: 3})
+	if e := asError(t, err); !errors.Is(err, ErrTruncated) || e.Attempts != 1 || string(e.Raw) != "12" || len(f.Requests()) != 1 {
+		t.Errorf("number: %v", err)
+	}
+	if _, err := Generate[float64](ctx, newFake(cut("1.5")), Call{Request: template(), Mode: ModeNative}); !errors.Is(err, ErrTruncated) {
+		t.Errorf("float: %v", err)
+	}
+	if r, err := Generate[int](ctx, newFake(textTurn("12")), Call{Request: template(), Mode: ModeNative}); err != nil || r.Object != 12 {
+		t.Errorf("a number that finished normally: %v", err)
+	}
+	if r, err := Generate[string](ctx, newFake(cut(`"ab"`)), Call{Request: template(), Mode: ModeNative}); err != nil || r.Object != "ab" || r.Finish != fantasy.FinishLength {
+		t.Errorf("string: %v", err)
+	}
+	if r, err := Generate[[]int](ctx, newFake(cut(`[1,2]`)), Call{Request: template(), Mode: ModeNative}); err != nil || len(r.Object) != 2 {
+		t.Errorf("array: %v", err)
+	}
+	if r, err := Generate[bool](ctx, newFake(cut(`true`)), Call{Request: template(), Mode: ModeNative}); err != nil || !r.Object {
+		t.Errorf("bool: %v", err)
+	}
+	if _, err := Stream[int](ctx, newFake(cut("12")), Call{Request: template(), Mode: ModeNative}).Result(); !errors.Is(err, ErrTruncated) {
+		t.Errorf("stream: %v", err)
+	}
+}
+
+func TestToolModeErrorNamesTheType(t *testing.T) {
+	_, err := GenerateValue(t.Context(), newFake(), Call{Request: template(), Mode: ModeTool, Schema: jsontext.Value(`{"properties":{"a":{"type":"string"}}}`)})
+	invalidRequest(t, err, "schema", "root has no type")
+	_, err = GenerateValue(t.Context(), newFake(), Call{Request: template(), Mode: ModeTool, Schema: jsontext.Value(`{"type":"array"}`)})
+	invalidRequest(t, err, "schema", "root is array")
 }

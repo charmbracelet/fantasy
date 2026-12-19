@@ -75,6 +75,11 @@ type shape struct {
 	kinds    kindSet
 	nullable bool // null is explicitly allowed; an unconstrained schema does not allow it
 	never    bool // the schema is false: no value matches
+	// nullType says the schema names null (type null, or an anyOf branch
+	// that does), as a Go pointer's does. A required member of such a type
+	// may be omitted: omitted and null both decode to nil. A schema that
+	// merely does not constrain the type is not nullType.
+	nullType bool
 	props    map[string]*shape
 	required []string
 	closed   bool   // additionalProperties is false
@@ -308,7 +313,7 @@ func (s *shape) setTypes(v jsontext.Value) {
 		switch t {
 		case "null":
 			s.kinds |= kNull
-			s.nullable = true
+			s.nullable, s.nullType = true, true
 		case "boolean":
 			s.kinds |= kBool
 		case "string":
@@ -345,6 +350,7 @@ func (s *shape) finish(enum, enumNull bool) {
 		}
 		s.nullable = s.nullable || nullable
 		for _, a := range s.anyOf {
+			s.nullType = s.nullType || a.nullType
 			if a.kinds == kNull {
 				continue
 			}

@@ -35,6 +35,8 @@ func TestToolNullAndPointerFields(t *testing.T) {
 		{`{"any":1,"extra":{},"name":"x","sub":{"x":null}}`, "must not be null"},
 		{`{"any":1,"extra":{},"name":null}`, "must not be null"},
 		{`{"any":1,"extra":{}}`, "missing required member(s) name"},
+		{`{"extra":{},"name":"x"}`, "missing required member(s) any"}, // unconstrained is not nullable-named: it must be sent
+		{`{"any":1,"name":"x"}`, "missing required member(s) extra"},
 	} {
 		got = in{}
 		res, err := tool.Run(t.Context(), fantasy.ToolCall{Name: "t", Input: []byte(tc.input)})
@@ -56,7 +58,7 @@ func TestSchemaForPointerFields(t *testing.T) {
 		N *int `json:"n"`
 		M int  `json:"m"`
 	}
-	const want = `{"type":"object","properties":{"n":{"anyOf":[{"type":"integer"},{"type":"null"}]},"m":{"type":"integer"}},"required":["m"],"additionalProperties":false}`
+	const want = `{"type":"object","properties":{"n":{"anyOf":[{"type":"integer"},{"type":"null"}]},"m":{"type":"integer"}},"required":["n","m"],"additionalProperties":false}`
 	if got := string(schema.For[in]()); got != want {
 		t.Errorf("schema = %s\nwant     %s", got, want)
 	}

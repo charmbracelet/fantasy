@@ -173,7 +173,11 @@ func (d *driver) checkCall() error {
 	}
 	usesTool := d.c.Mode == ModeTool || d.c.Mode == ModeAuto && d.tool
 	if d.c.Mode == ModeTool && !d.tool {
-		return bad("schema", "ModeTool needs a schema whose root is an object (type \"object\"), not %s; use ModeNative or ModeText", d.shape.kinds)
+		have := "has no type"
+		if d.shape.kinds != 0 {
+			have = "is " + d.shape.kinds.String()
+		}
+		return bad("schema", "ModeTool needs a schema whose root is an object (type \"object\"), but the root %s; use ModeNative or ModeText", have)
 	}
 	if usesTool {
 		for _, t := range d.c.Request.Tools {
@@ -252,10 +256,12 @@ func (d *driver) run(ctx context.Context) (out outcome, err error) {
 			}
 			v, kind, err := d.accept(raw)
 			switch {
-			case err == nil:
+			case err == nil && kindOf(v[0]) != kNumber:
+				// A number is valid before it is complete (12 may be 123);
+				// every other root ends with a byte that proves it whole.
 				out.raw = v
 				return out, nil
-			case kind == failParse:
+			case err == nil || kind == failParse:
 				return fail(ErrTruncated)
 			}
 			return fail(err)

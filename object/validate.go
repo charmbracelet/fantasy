@@ -130,7 +130,7 @@ func (s *shape) walkObject(v jsontext.Value, p *path) error {
 		}
 		var missing []string
 		for i, ok := range seen {
-			if !ok {
+			if child, _ := s.member([]byte(s.required[i])); !ok && (child == nil || !child.nullType) {
 				missing = append(missing, s.required[i])
 			}
 		}

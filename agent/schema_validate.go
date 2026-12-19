@@ -180,7 +180,10 @@ func (s *inputSchema) checkObject(value jsontext.Value, raw rawSchema, path stri
 	}
 	var missing []string
 	for _, name := range raw.Required {
-		if _, ok := members[name]; !ok {
+		// A member of a nullable type may be omitted: a Go pointer field is
+		// listed as required for strict-mode providers, and omitted and
+		// null both decode to nil.
+		if _, ok := members[name]; !ok && !s.namesNull(raw.Properties[name]) {
 			missing = append(missing, joinPath(path, name))
 		}
 	}
@@ -213,6 +216,32 @@ func (s *inputSchema) checkObject(value jsontext.Value, raw rawSchema, path stri
 		}
 	}
 	return nil
+}
+
+// namesNull reports whether sch says null explicitly: type "null", a type
+// list including it, or an anyOf with such a branch. An unconstrained
+// schema permits null but does not name it.
+func (s *inputSchema) namesNull(sch jsontext.Value) bool {
+	if len(bytes.TrimSpace(sch)) == 0 {
+		return false
+	}
+	resolved, err := s.deref(sch)
+	if err != nil {
+		return false
+	}
+	raw, err := parseRawSchema(resolved)
+	if err != nil {
+		return false
+	}
+	if typeAllowsNull(raw.Type) {
+		return true
+	}
+	for _, alt := range raw.AnyOf {
+		if s.namesNull(alt) {
+			return true
+		}
+	}
+	return false
 }
 
 // allowsNull reports whether sch permits null: type "null", a type list

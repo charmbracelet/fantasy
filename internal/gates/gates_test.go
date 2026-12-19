@@ -201,11 +201,16 @@ func TestBinarySize(t *testing.T) {
 	for name, budget := range budgets {
 		got := size(name) - base
 		t.Logf("%s: baseline + %d KiB (budget %d KiB)", name, got>>10, budget>>10)
-		if got > budget {
+		if got > budget+sizeSlack {
 			t.Errorf("%s is %d KiB over budget", name, (got-budget)>>10)
 		}
 	}
 }
+
+// sizeSlack is the build-to-build variation in section bytes between
+// machines and Go patch releases (one to two KiB). A budget is a bound on
+// growth, not a byte count, so the gate trips only past it.
+const sizeSlack = 2 << 10
 
 // TestObjectOverChatcompletions bounds what package object adds to a
 // program that already talks to a model: the same chat-completions

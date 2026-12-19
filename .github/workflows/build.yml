@@ -48,9 +48,14 @@ jobs:
       # go vet with and without the live tag; the live build only compiles.
       - name: Vet
         run: |
-          for m in . adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli benchmarks v1compat; do
+          for m in . adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat; do
             (cd "$m" && go vet ./... && go vet -tags live ./...)
           done
+          # The benchmark harness measures peak memory with getrusage, which
+          # is Unix-only.
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            (cd benchmarks && go vet ./... && go vet -tags live ./...)
+          fi
         shell: bash
       # go test ./... at the root never enters the nested modules, and the
       # race pass skips the allocation-budget tests (build tag !race).
@@ -64,7 +69,9 @@ jobs:
           for m in adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat; do
             (cd "$m" && go test -race -count=1 ./...)
           done
-          (cd benchmarks && go test -count=1 ./...)
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            (cd benchmarks && go test -count=1 ./...)
+          fi
         shell: bash
       # The size budgets are section bytes measured on darwin/arm64, so the
       # gates skip themselves everywhere else; this step enforces them on

@@ -105,12 +105,12 @@ func TestServerStreamThinkingAndTools(t *testing.T) {
 	call := &fantasy.ToolCall{ID: "toolu_a", Name: "get_weather", Input: jsontext.Value(`{"city":"Paris","unit":"°C"}`)}
 	events := []fantasy.Event{
 		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_fixed", Model: "claude-x"}},
-		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{}}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
 		{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "let me "},
 		{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "think"},
-		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "let me think", Signature: sig}}},
-		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{}}},
-		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Encrypted: []byte("ZW5jcnlwdGVk")}}},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: "let me think", Signature: sig})}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Encrypted: []byte("ZW5jcnlwdGVk")})}},
 		{Kind: fantasy.EventPartStart, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "toolu_a", Name: "get_weather"}}},
 		{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `{"city":`},
 		{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `"Paris",`},
@@ -190,10 +190,10 @@ func TestServerStreamSplitUTF8(t *testing.T) {
 		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "a" + emoji[:1]},
 		{Kind: fantasy.EventTextDelta, Index: 0, Delta: emoji[1:] + "b"},
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "a" + emoji + "b"}},
-		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{}}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
 		{Kind: fantasy.EventReasoningDelta, Index: 1, Delta: emoji[:2]},
 		{Kind: fantasy.EventReasoningDelta, Index: 1, Delta: emoji[2:]},
-		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: emoji, Signature: []byte("s")}}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: emoji, Signature: []byte("s")})}},
 		{Kind: fantasy.EventPartStart, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f"}}},
 		{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `{"emoji":"` + emoji[:1]},
 		{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: emoji[1:] + `"}`},
@@ -401,5 +401,248 @@ func TestServerStreamRejectsBadEvents(t *testing.T) {
 		if fe, ok := err.(*fantasy.Error); err == nil || !ok || fe.Kind != fantasy.ErrInvalidRequest {
 			t.Errorf("%s: got %v, want ErrInvalidRequest", name, err)
 		}
+	}
+}
+
+// thinkingOf is a reasoning made by this API's model claude-x, as a client
+// of this API stamps the parts of its streams.
+func thinkingOf(r fantasy.Reasoning) *fantasy.Reasoning {
+	r.Producer = fantasy.ProducerOf(API, "claude-x")
+	return &r
+}
+
+// TestServerStreamSplitRuneAtPartEnd: the last delta before a part's end
+// ends inside a rune and the end carries the part's whole content. The
+// whole content completes the rune: the bytes held from the delta must not
+// be written again ahead of it, which the client read as U+FFFD and a
+// double.
+func TestServerStreamSplitRuneAtPartEnd(t *testing.T) {
+	const euro = "€" // E2 82 AC
+	cases := []struct {
+		name  string
+		scale func(d string) []fantasy.Event
+	}{
+		{"text", func(d string) []fantasy.Event {
+			return []fantasy.Event{
+				{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+				{Kind: fantasy.EventTextDelta, Index: 0, Delta: d},
+				{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "a€b"}},
+			}
+		}},
+		{"thinking", func(d string) []fantasy.Event {
+			return []fantasy.Event{
+				{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
+				{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: d},
+				{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: "a€b", Signature: []byte("sig")})}},
+			}
+		}},
+		{"tool input", func(d string) []fantasy.Event {
+			return []fantasy.Event{
+				{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f"}}},
+				{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: d},
+				{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f", Input: jsontext.Value(`{"a":"€"}`)}}},
+			}
+		}},
+		// A call cut inside its arguments: the partial text is the call's
+		// input as a JSON string, with the rune completed by the adapter.
+		{"cut tool input", func(d string) []fantasy.Event {
+			return []fantasy.Event{
+				{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f"}}},
+				{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: d},
+				{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f", Input: jsontext.Value(`"{\"city\":\"M€"`), Invalid: true}}},
+			}
+		}},
+	}
+	for _, c := range cases {
+		for _, n := range []int{1, 2} { // the first byte of the rune, or its first two
+			t.Run(fmt.Sprintf("%s %d byte(s)", c.name, n), func(t *testing.T) {
+				// What the delta says before the rune, per kind; the part's
+				// end then carries the whole of it.
+				delta := "a"
+				if c.name == "tool input" {
+					delta = `{"a":"`
+				} else if c.name == "cut tool input" {
+					delta = `{"city":"M`
+				}
+				events := append([]fantasy.Event{{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_1", Model: "claude-x"}}}, c.scale(delta+euro[:n])...)
+				finish := fantasy.FinishStop
+				if c.name == "cut tool input" {
+					finish = fantasy.FinishLength
+				}
+				events = append(events, fantasy.Event{Kind: fantasy.EventFinish, Finish: finish})
+				wire, again := serverStream(t, events, StreamOptions{})
+				if bytes.Contains(wire, []byte("\uFFFD")) || bytes.Contains(wire, []byte(`\ufffd`)) {
+					t.Errorf("a split rune was replaced:\n%s", wire)
+				}
+				got := gather(t, again)
+				switch c.name {
+				case "text":
+					if got.Message.Parts[0].Text != "a€b" {
+						t.Errorf("text: got %q, want %q", got.Message.Parts[0].Text, "a€b")
+					}
+				case "thinking":
+					if got.Message.Parts[0].Reasoning.Text != "a€b" {
+						t.Errorf("thinking: got %q, want %q", got.Message.Parts[0].Reasoning.Text, "a€b")
+					}
+				case "tool input":
+					if string(got.Message.Parts[0].ToolCall.Input) != `{"a":"€"}` {
+						t.Errorf("input: got %s", got.Message.Parts[0].ToolCall.Input)
+					}
+				case "cut tool input":
+					if call := got.Message.Parts[0].ToolCall; !call.Invalid || string(call.Input) != `"{\"city\":\"M€"` {
+						t.Errorf("cut call: got %+v", call)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestServerStreamForeignParts: a reasoning or provider part another API
+// made writes no block, in a stream as in a whole reply, and the client
+// sees the same events as with the part absent. What this API made is
+// written: redacted thinking alone when it also carries text.
+func TestServerStreamForeignParts(t *testing.T) {
+	gemini := fantasy.ProducerOf("generatecontent", "gemini-x")
+	openai := fantasy.ProducerOf("responses", "gpt-5")
+	ours := fantasy.ProducerOf(API, "claude-x")
+	keep := []fantasy.Event{
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "answer"},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "answer"}},
+	}
+	cases := []struct {
+		name   string
+		before []fantasy.Event
+	}{
+		{"gemini reasoning", []fantasy.Event{
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: gemini}}},
+			{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "gemini thinking"},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "gemini thinking", Signature: []byte("Z2VtaW5pLXNpZw=="), Producer: gemini}}},
+		}},
+		{"openai encrypted reasoning", []fantasy.Event{
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: openai}}},
+			{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "summary"},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "summary", Encrypted: []byte("b3BlbmFpLWVuYw=="), Producer: openai}}},
+		}},
+		{"gemini provider block", []fantasy.Event{
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: gemini, Type: "gemini_grounding"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: gemini, Type: "gemini_grounding", Data: jsontext.Value(`{"type":"gemini_grounding","x":1}`)}}},
+		}},
+		// Reasoning with no producer at all is nobody's to replay: as the
+		// client converter drops it, the stream writes no block.
+		{"producerless reasoning", []fantasy.Event{
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{}}},
+			{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "thought"},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "thought"}}},
+		}},
+		// A provider block of this API that carries nothing, or not an
+		// object, is no block.
+		{"empty provider block", []fantasy.Event{
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block"}}},
+		}},
+		{"non-object provider block", []fantasy.Event{
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`[]`)}}},
+		}},
+	}
+	withIndexes := func(events []fantasy.Event, from int) []fantasy.Event {
+		out := make([]fantasy.Event, 0, len(events)+len(keep)+2)
+		out = append(out, fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_1", Model: "claude-x"}})
+		for _, ev := range events {
+			ev.Index += from
+			out = append(out, ev)
+		}
+		for _, ev := range keep {
+			ev.Index += from + 1 - 1 // text part follows the skipped ones at index 1
+			out = append(out, ev)
+		}
+		return append(out, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
+	}
+	// The text part sits at index 1 in both streams, so the client's events
+	// are comparable event by event.
+	plain := withIndexes(nil, 0)
+	plainWire, plainEvents := serverStream(t, plain, StreamOptions{})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			wire, again := serverStream(t, withIndexes(c.before, 0), StreamOptions{})
+			if bytes.Contains(wire, []byte(`"type":""`)) || bytes.Contains(wire, []byte("gemini")) || bytes.Contains(wire, []byte("thought")) {
+				t.Errorf("another API's part reached the wire:\n%s", wire)
+			}
+			if string(wire) != string(plainWire) {
+				t.Errorf("the stream differs from one without the part:\n%s\nwant\n%s", wire, plainWire)
+			}
+			checkEvents(t, plainEvents, again, true)
+		})
+	}
+	// This API's own unsigned thinking that streamed nothing writes no
+	// block, since the API rejects it. (Text streamed before a signature
+	// arrives was already written as thinking deltas; the client converter
+	// sends the data alone for redacted thinking that also carries text, and
+	// a whole reply does the same, in TestEncodeResponseSkipsParts.)
+	wire, again := serverStream(t, []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_1", Model: "claude-x"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Signature: []byte("sig")})}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	}, StreamOptions{ID: "msg_1"})
+	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start content_block_start content_block_delta content_block_stop message_delta message_stop" {
+		t.Errorf("events %v, want the signed block only", got)
+	}
+	if !bytes.Contains(wire, []byte(`"delta":{"type":"signature_delta","signature":"sig"}`)) {
+		t.Errorf("the signature did not reach the wire:\n%s", wire)
+	}
+	if parts := gather(t, again).Message.Parts; len(parts) != 1 || parts[0].Reasoning == nil || len(parts[0].Reasoning.Signature) == 0 {
+		t.Errorf("parts: %+v", parts)
+	}
+}
+
+// TestServerStreamFinishedIsSticky: nothing follows message_stop. A
+// keepalive, a delta or a part's end that arrive after Finish, and a second
+// Finish or a Fail, return an error and write nothing.
+func TestServerStreamFinishedIsSticky(t *testing.T) {
+	for name, late := range map[string][]fantasy.Event{
+		"keepalive":     {{Kind: fantasy.EventKeepalive}},
+		"delta":         {{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"}},
+		"part end":      {{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "x"}}},
+		"part start":    {{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText}}},
+		"usage":         {{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{OutputTokens: 9}}},
+		"start":         {{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "again"}}},
+		"finish":        {{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}},
+		"finish + ping": {{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}, {Kind: fantasy.EventKeepalive}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			e := NewStreamEncoder(&out, StreamOptions{Model: "claude-x"})
+			for _, ev := range serverTextEvents {
+				if err := streamEvent(e, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := out.String()
+			if !strings.HasSuffix(before, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n") {
+				t.Fatalf("stream did not end with message_stop:\n%s", before)
+			}
+			for _, ev := range late {
+				if err := streamEvent(e, ev); err == nil {
+					t.Errorf("%v after Finish wrote without an error", ev.Kind)
+				}
+			}
+			if err := e.Fail(errors.New("late")); err == nil {
+				t.Error("Fail after Finish wrote without an error")
+			}
+			if err := e.Start(fantasy.ResponseInfo{}); err == nil {
+				t.Error("Start after Finish returned no error")
+			}
+			if out.String() != before {
+				t.Errorf("something was written after message_stop:\n%s", out.String()[len(before):])
+			}
+			if err := e.Flush(); err != nil {
+				t.Errorf("Flush after Finish: %v", err)
+			}
+		})
 	}
 }

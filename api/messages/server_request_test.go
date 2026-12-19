@@ -69,7 +69,7 @@ func TestDecodeRequest(t *testing.T) {
 			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tool_choice":{"type":"any","disable_parallel_tool_use":true}}`},
 		{"server tool", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":1}],"tool_choice":{"type":"auto"}}`,
 			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":1}],"tool_choice":{"type":"auto"}}`},
-		{"thinking", `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":1000,"display":"summarized"}}`,
+		{"thinking", `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"thinking":{"type":"enabled","budget_tokens":1000,"display":"summarized"}}`,
 			`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"thinking":{"type":"enabled","budget_tokens":1000,"display":"summarized"}}`},
 		{"adaptive thinking and effort", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"adaptive"},"output_config":{"effort":"low","format":{"type":"json_schema","schema":{"type":"object"}}}}`,
 			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"thinking":{"type":"adaptive"},"output_config":{"effort":"low","format":{"type":"json_schema","schema":{"type":"object"}}}}`},
@@ -200,6 +200,22 @@ func TestDecodeRequestRejects(t *testing.T) {
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"document","content":[{"type":"text","text":"a","citations":[]}]}]}]}`, "messages[0].content[0].content[0]"},
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"a","cache_control":{"type":"block"}}]}]}`, "messages[0].content[0].cache_control.type"},
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"a","cache_control":{"type":"ephemeral","ttl":"10m"}}]}]}`, "messages[0].content[0].cache_control.ttl"},
+		// A member of another block type would be dropped on the way back.
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"a","is_error":true}]}]}`, "messages[0].content[0].is_error"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"a","content":[{"type":"text","text":"b"}]}]}]}`, "messages[0].content[0].content"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"a","source":{"type":"url","url":"https://x"}}]}]}`, "messages[0].content[0].source"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"f","input":{},"title":"t"}]}]}`, "messages[0].content[0].title"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"f","input":{},"is_error":true}]}]}`, "messages[0].content[0].is_error"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"image","title":"t","source":{"type":"url","url":"https://x/a.png"}}]}]}`, "messages[0].content[0].title"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"s","id":"i"}]}]}`, "messages[0].content[0].id"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"d","signature":"s"}]}]}`, "messages[0].content[0].signature"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"x","id":"i"}]}]}`, "messages[0].content[0].id"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"a"},"content":[{"type":"text","text":"b"}]}]}]}`, "messages[0].content[0].content"},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"document","content":[{"type":"text","text":"a","is_error":true}]}]}]}`, "messages[0].content[0].content[0]"},
+		// The API rejects a sampler other than its default with thinking on.
+		{`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"thinking":{"type":"enabled","budget_tokens":1000},"temperature":0.7}`, "temperature"},
+		{`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"thinking":{"type":"adaptive"},"top_p":0.5}`, "top_p"},
+		{`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"thinking":{"type":"enabled","budget_tokens":1000},"top_k":5}`, "top_k"},
 		{`{"model":"m","max_tokens":5,"system":[{"type":"image","source":{"type":"url","url":"https://x/a.png"}}],"messages":[{"role":"user","content":"hi"}]}`, "system[0]"},
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"tools":[null]}`, "tools[0]"},
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"tools":[{"description":"d"}]}`, "tools[0].name"},
@@ -216,7 +232,7 @@ func TestDecodeRequestRejects(t *testing.T) {
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled","budget_tokens":10}}`, "thinking"},
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":1000}}`, "max_tokens"},
 		// The API answers 400 to a forced tool with thinking on.
-		{`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":1000},"tool_choice":{"type":"any"}}`, "tool_choice"},
+		{`{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"thinking":{"type":"enabled","budget_tokens":1000},"tool_choice":{"type":"any"}}`, "tool_choice"},
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"temperature":"hot"}}`, "temperature"},
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"top_k":1.5}}`, "top_k"},
 		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"stop_sequences":"x"}`, "stop_sequences"},
@@ -254,6 +270,14 @@ func TestDecodeRequestRejects(t *testing.T) {
 // back to the same url source; a document holding plain text content blocks
 // decodes to one text/plain file, which the client sends back as a text
 // source (the older content shape is not written).
+//
+// A base64 source's media type decides the block on the way back, not the
+// block's own type, since fantasy.File has only the media type: an image
+// block carrying application/pdf or text/plain is sent as a document, and a
+// document carrying image/png as an image. The request is legal either way
+// and means the same to the model. Likewise temperature or top_p of 1 with
+// thinking on is the API default and is left out by the client encoder,
+// which drops samplers with thinking.
 var serverRequestLosses = map[string]string{
 	"disable_parallel_tool_use": "tool_choice.disable_parallel_tool_use false is the API default and has no carrier: Options.ParallelToolCalls nil and true both leave it unset",
 }
@@ -355,4 +379,194 @@ func FuzzDecodeRequest(f *testing.F) {
 			t.Fatalf("not a fixed point\ninput %q\nonce  %q\ntwice %q", body, once, twice)
 		}
 	})
+}
+
+// TestDecodeRequestKeepsUnknownMembers: every member of metadata and
+// output_config is read, whatever its type, so a legal request with one
+// this package does not model is not refused. The member stays whole in
+// Extra and the request re-encodes unchanged.
+func TestDecodeRequestKeepsUnknownMembers(t *testing.T) {
+	// base ends inside the request object; each member is added and closed.
+	base := `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]`
+	for _, member := range []string{
+		`,"metadata":{"user_id":"u","team":{"x":1}}`,
+		`,"metadata":{"user_id":"u","team":"x","n":1}`,
+		`,"metadata":{"team":"user_id","user_id":"u"}`,
+		`,"metadata":{"user_id":"u","extra":null}`,
+		`,"output_config":{"effort":"high","x":1}`,
+		`,"thinking":{"type":"adaptive"},"output_config":{"effort":"high","x":{"a":1}}`,
+		`,"thinking":{"type":"adaptive"},"output_config":{"effort":"high","format":{"type":"json_schema","schema":{"type":"object"}},"x":true}`,
+		`,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}`,
+	} {
+		body := base + member + `}`
+		t.Run(member, func(t *testing.T) {
+			req, err := DecodeRequest([]byte(body))
+			if err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(body)); len(diff) > 0 {
+				t.Errorf("re-encoded body differs: %v\n%s", diff, encodeRequest(t, req))
+			}
+		})
+	}
+}
+
+// TestDecodeRequestNullIsAbsent: a JSON null is an absent member for every
+// optional member, as for temperature; the request re-encodes as if the
+// member were not there.
+func TestDecodeRequestNullIsAbsent(t *testing.T) {
+	base := `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]`
+	for _, tc := range []struct{ null, plain string }{
+		{`,"stop_sequences":null`, ``},
+		{`,"tools":null`, ``},
+		{`,"thinking":null`, ``},
+		{`,"output_config":null`, ``},
+		{`,"metadata":null`, ``},
+		{`,"tool_choice":null`, ``},
+		{`,"system":null`, ``},
+		{`,"tools":[{"name":"f","input_schema":{},"description":null}]`, `,"tools":[{"name":"f","input_schema":{}}],"tool_choice":{"type":"auto"}`},
+		{`,"tools":[{"name":"f","input_schema":{},"cache_control":null}]`, `,"tools":[{"name":"f","input_schema":{}}],"tool_choice":{"type":"auto"}`},
+		{`,"system":[{"type":"text","text":"a","cache_control":null}]`, `,"system":[{"type":"text","text":"a"}]`},
+		{`,"system":[{"type":"text","text":"a","cache_control":{"type":"ephemeral","ttl":null}}]`, `,"system":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}}]`},
+	} {
+		t.Run(tc.null, func(t *testing.T) {
+			req, err := DecodeRequest([]byte(base + tc.null + `}`))
+			if err != nil {
+				t.Fatalf("null member rejected: %v", err)
+			}
+			if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(base+tc.plain+`}`)); len(diff) > 0 {
+				t.Errorf("%s re-encodes differently: %v", tc.null, diff)
+			}
+		})
+	}
+	// After a set member, a null one is the last value: unset.
+	for _, body := range []string{
+		base + `,"stop_sequences":["a"],"stop_sequences":null}`,
+		base + `,"tools":[{"name":"f","input_schema":{}}],"tools":null}`,
+		base + `,"thinking":{"type":"enabled","budget_tokens":1000},"thinking":null}`,
+		base + `,"metadata":{"user_id":"u"},"metadata":null}`,
+	} {
+		req, err := DecodeRequest([]byte(body))
+		if err != nil {
+			t.Fatalf("rejected: %v", err)
+		}
+		if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(base+`}`)); len(diff) > 0 {
+			t.Errorf("a null after a set member did not unset it: %v", diff)
+		}
+	}
+}
+
+// TestDecodeRequestLastMemberWins: a member that appears twice keeps its
+// last value, as decoding the body again would, whatever the first one set.
+func TestDecodeRequestLastMemberWins(t *testing.T) {
+	base := `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]`
+	for _, tc := range []struct{ body, want string }{
+		{base + `,"thinking":{"type":"adaptive"},"thinking":{"type":"enabled","budget_tokens":1000}}`, base + `,"thinking":{"type":"enabled","budget_tokens":1000}}`},
+		{base + `,"thinking":{"type":"enabled","budget_tokens":1000},"thinking":{"type":"adaptive"}}`, base + `,"thinking":{"type":"adaptive"}}`},
+		{base + `,"thinking":{"type":"enabled","budget_tokens":1000,"display":"summarized"},"thinking":{"type":"disabled"}}`, base + `,"thinking":{"type":"disabled"}}`},
+		{base + `,"tools":[{"name":"f","input_schema":{}}],"tool_choice":{"type":"auto","disable_parallel_tool_use":true},"tool_choice":{"type":"auto"}}`, base + `,"tools":[{"name":"f","input_schema":{}}],"tool_choice":{"type":"auto"}}`},
+		{base + `,"metadata":{"user_id":"u"},"metadata":{"team":"x"}}`, base + `,"metadata":{"team":"x"}}`},
+		{base + `,"metadata":{"user_id":"a"},"metadata":{"user_id":"b"}}`, base + `,"metadata":{"user_id":"b"}}`},
+		{base + `,"tools":[{"name":"a","input_schema":{}}],"tools":[{"name":"b","input_schema":{}}]}`, base + `,"tools":[{"name":"b","input_schema":{}}],"tool_choice":{"type":"auto"}}`},
+	} {
+		req, err := DecodeRequest([]byte(tc.body))
+		if err != nil {
+			t.Fatalf("rejected: %v\n%s", err, tc.body)
+		}
+		if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(tc.want)); len(diff) > 0 {
+			t.Errorf("last value did not win: %v\n%s", diff, tc.body)
+		}
+	}
+}
+
+// TestDecodeRequestSamplersWithThinking: the API default passes, any other
+// sampler is refused by name, with either kind of thinking.
+func TestDecodeRequestSamplersWithThinking(t *testing.T) {
+	base := `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]`
+	for _, thinking := range []string{`,"thinking":{"type":"enabled","budget_tokens":1000}`, `,"thinking":{"type":"adaptive"}`} {
+		for _, ok := range []string{`,"temperature":1`, `,"top_p":1`, `,"temperature":1,"top_p":1`} {
+			req, err := DecodeRequest([]byte(base + thinking + ok + `}`))
+			if err != nil {
+				t.Fatalf("default sampler %s with thinking rejected: %v", ok, err)
+			}
+			// The default is left out with thinking on (see serverRequestLosses).
+			if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(base+thinking+`}`)); len(diff) > 0 {
+				t.Errorf("re-encoded body differs: %v", diff)
+			}
+		}
+		// Without thinking a sampler stays.
+		req, err := DecodeRequest([]byte(base + `,"temperature":0.2,"top_p":0.9,"top_k":3}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(base+`,"temperature":0.2,"top_p":0.9,"top_k":3}`)); len(diff) > 0 {
+			t.Errorf("samplers without thinking were changed: %v", diff)
+		}
+	}
+	// Disabled thinking is no thinking.
+	if _, err := DecodeRequest([]byte(base + `,"thinking":{"type":"disabled"},"temperature":0.2}`)); err != nil {
+		t.Errorf("sampler with thinking disabled rejected: %v", err)
+	}
+}
+
+// TestDecodeRequestBlockErrors: a type error inside a content block names
+// the block's index, and quotes the block, since the wire decoder's error
+// says only what it expected.
+func TestDecodeRequestBlockErrors(t *testing.T) {
+	for _, tc := range []struct{ body, param, msg string }{
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":1}]}]}`, "messages[0].content[0]", `invalid content block: expected string, got number in {"type":"text","text":1}`},
+		{`{"model":"m","max_tokens":5,"system":[{"type":"text","text":"a"},{"type":"text","text":"b","cache_control":{"type":1}}],"messages":[{"role":"user","content":"hi"}]}`, "system[1]", `invalid content block: expected string, got number in {"type":"text","text":"b","cache_control":{"type":1}}`},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_result","tool_use_id":"c","is_error":"yes"}]}]}`, "messages[1].content[0]", `invalid content block: expected boolean, got string`},
+		// The wire decoder's error does not name the member: the block is quoted.
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ==","url":1}}]}]}`, "messages[0].content[0]", snippetErr(`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ==","url":1}}`)},
+		{`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"document","content":[{"type":"text","text":"a","source":null,"text":1}]}]}]}`, "messages[0].content[0]", snippetErr(`{"type":"document","content":[{"type":"text","text":"a","source":null,"text":1}]}`)},
+	} {
+		fe := checkInvalid(t, tc.body, tc.param)
+		if !strings.Contains(fe.Message, tc.msg) {
+			t.Errorf("%s: message %q, want it to contain %q", tc.body, fe.Message, tc.msg)
+		}
+	}
+	// A long block is quoted in part.
+	long := strings.Repeat("x", 200)
+	fe := checkInvalid(t, `{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"`+long+`","title":1}]}]}`, "messages[0].content[0]")
+	if !strings.HasSuffix(fe.Message, "…") || strings.Contains(fe.Message, long) {
+		t.Errorf("a long block is not cut short: %q", fe.Message)
+	}
+}
+
+// TestDecodeRequestMediaTypeDecidesBlock: a base64 source's media type, not
+// the block's type, decides the block on the way back (see the note by
+// serverRequestLosses).
+func TestDecodeRequestMediaTypeDecidesBlock(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"type":"image","source":{"type":"base64","media_type":"application/pdf","data":"YQ=="}}`, `{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"YQ=="}}`},
+		{`{"type":"image","source":{"type":"base64","media_type":"text/plain","data":"YQ=="}}`, `{"type":"document","source":{"type":"text","media_type":"text/plain","data":"a"}}`},
+		{`{"type":"document","source":{"type":"base64","media_type":"image/png","data":"YQ=="}}`, `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}}`},
+	} {
+		body := `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[` + tc.body + `]}]}`
+		req, err := DecodeRequest([]byte(body))
+		if err != nil {
+			t.Fatalf("rejected: %v", err)
+		}
+		want := `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[` + tc.want + `]}]}`
+		if diff := cassette.BodyDiff(encodeRequest(t, req), []byte(want)); len(diff) > 0 {
+			t.Errorf("%s re-encodes differently: %v", tc.body, diff)
+		}
+	}
+}
+
+// TestDecodeRequestNestedProviderBlock: a server tool block inside a
+// tool_result is legal, and is refused in so many words, since it cannot be
+// forwarded: the client converter drops provider blocks there.
+func TestDecodeRequestNestedProviderBlock(t *testing.T) {
+	fe := checkInvalid(t, `{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"web_search_tool_result","tool_use_id":"s","content":[]}]}]}]}`, "messages[0].content[0].content[0]")
+	if fe.Param != "messages[0].content[0].content[0]" || fe.Message != "a web_search_tool_result block at messages[0].content[0].content[0] cannot be carried by fantasy and is not forwarded" {
+		t.Errorf("got param %q, message %q", fe.Param, fe.Message)
+	}
+}
+
+// snippetErr is the error of a block whose text member is a number: the
+// wire decoder's message, then the first snippetLen bytes of the block.
+func snippetErr(block string) string {
+	return `invalid content block: expected string, got number in ` + block[:snippetLen] + "…"
 }

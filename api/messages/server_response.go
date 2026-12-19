@@ -18,7 +18,11 @@ import (
 // an assistant message holding text, thinking (with its signature),
 // redacted thinking and tool calls. A provider part made by this API is
 // written back as the block it came from; one from another API has no
-// Messages shape and is left out.
+// Messages shape and is left out, as is a reasoning part another API made
+// (its signature would not verify here) or unsigned thinking, which the API
+// rejects. Parts that carry nothing write no block, as in a stream: an
+// empty text part, a tool call without its call, a provider block that is
+// not a JSON object.
 //
 // A tool call marked Invalid was cut off. It stops the reply with
 // max_tokens and its input is sent as it was when the partial text is still
@@ -53,19 +57,26 @@ func serverReply(resp *fantasy.Response) Response {
 }
 
 // replyBlock is part p as a whole-reply block; ok is false for a part with
-// no Messages shape, and cut reports a tool call that was cut off.
+// no block to write, and cut reports a tool call that was cut off. The
+// rules are the client converter's (appendPart, reasoningBlock).
 func replyBlock(p *fantasy.Part) (b ContentBlock, ok, cut bool) {
 	switch p.Kind {
 	case fantasy.PartText:
+		if p.Text == "" {
+			return b, false, false // the API rejects an empty text block
+		}
 		b = ContentBlock{Type: BlockText, Text: p.Text}
 		if cites := citationsOf(p); len(cites) > 0 {
 			b.Extra = map[string]jsontext.Value{"citations": cites}
 		}
 	case fantasy.PartReasoning:
-		if r := p.Reasoning; r != nil {
-			if len(r.Encrypted) > 0 {
+		// Signed thinking is accepted across Claude models; any other
+		// producer's is not this API's to replay.
+		if r := p.Reasoning; r != nil && r.From(API, "") {
+			switch {
+			case len(r.Encrypted) > 0:
 				b = ContentBlock{Type: BlockRedactedThinking, Data: string(r.Encrypted)}
-			} else if r.Text != "" || len(r.Signature) > 0 {
+			case len(r.Signature) > 0:
 				b = ContentBlock{Type: BlockThinking, Thinking: r.Text, Signature: string(r.Signature)}
 			}
 		}
@@ -84,11 +95,12 @@ func replyBlock(p *fantasy.Part) (b ContentBlock, ok, cut bool) {
 			b = ContentBlock{Type: BlockToolUse, ID: c.ID, Name: c.Name, Input: c.Input}
 		}
 	case fantasy.PartProvider:
-		if v := p.Provider; v != nil && v.From(API, "") && len(v.Data) > 0 {
+		if v := p.Provider; v != nil && v.From(API, "") && isObject(v.Data) {
 			b = ContentBlock{Type: v.Type, Raw: v.Data}
 		}
-	default:
-		return b, false, false
+	}
+	if b.Type == "" && len(b.Raw) == 0 {
+		return b, false, false // nothing was built: a block without a type
 	}
 	return b, true, cut
 }
@@ -99,7 +111,7 @@ func citationsOf(p *fantasy.Part) jsontext.Value {
 	var out []byte
 	for i := range p.Annotations {
 		a := &p.Annotations[i]
-		if !a.From(API, "") || len(a.Raw) == 0 {
+		if !a.From(API, "") || !isObject(a.Raw) {
 			continue
 		}
 		if len(out) > 0 {
@@ -193,8 +205,13 @@ func (e *enc) usage(u *Usage, fixed bool) {
 // message tells apart), 400 billing_error, 401 authentication_error,
 // 404 not_found_error, 408 timeout_error, 429 rate_limit_error, 500
 // api_error and 529 overloaded_error. A 502 or 503 from an upstream is a
-// transient failure and goes out as 500 api_error. A canceled request is
-// 499, which the API does not document, since its client is gone.
+// transient failure and goes out as 500 api_error. The upstream status
+// tells apart two failures the kind folds: 403 permission_error from a bad
+// key (401), and 413 request_too_large, a body over the size limit, from a
+// prompt too long (400). A canceled request is 499, which the API does not
+// document, since its client is gone; it carries the timeout's type, the
+// closest one it names, so the client classifies it instead of reading an
+// unknown type.
 func EncodeError(err error) (body []byte, status int, err2 error) {
 	d, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(d.Message))}}
@@ -237,13 +254,23 @@ func serverError(err error) (ErrorDetail, int) {
 	case fantasy.ErrInvalidRequest, fantasy.ErrContextOverflow, fantasy.ErrContentFilter, fantasy.ErrReasoningRejected:
 		status, d.Type = 400, "invalid_request_error"
 	case fantasy.ErrCanceled:
-		status, d.Type = 499, "canceled"
+		status, d.Type = 499, "timeout_error"
+	}
+	if fe != nil {
+		switch fe.Status {
+		case 403:
+			status, d.Type = 403, "permission_error"
+		case 413:
+			status, d.Type = 413, "request_too_large"
+		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		status, d.Type = 408, "timeout_error"
 	}
 	if d.Message == "" {
 		switch {
+		case status == 413:
+			d.Message = "request is too large" // the body, not the prompt
 		case kind == fantasy.ErrContextOverflow:
 			d.Message = "prompt is too long" // what the client classifies by
 		case kind == fantasy.ErrReasoningRejected:

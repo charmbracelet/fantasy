@@ -2,13 +2,11 @@ package messages
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
@@ -23,7 +21,9 @@ import (
 // is hoisted to Request.System; user and assistant messages map to fantasy
 // roles, and each tool_result block to a tool result part inside the user
 // message that carries it, which is how the client sends it back.
-// cache_control becomes a cache hint on the part or tool it marks.
+// cache_control becomes a cache hint on the part or tool it marks. A
+// content block the wire decoder refuses is reported at its index, with a
+// snippet of the block, since its error names neither.
 // thinking and redacted_thinking blocks become reasoning with its
 // signature or encrypted data, which replays to this API; a thinking block
 // without a signature cannot replay and is rejected, as the API rejects it.
@@ -35,25 +35,34 @@ import (
 //
 // A member fantasy cannot carry is rejected with ErrInvalidRequest naming
 // it, never dropped: an unknown member of a message, a content block or a
-// source; a document context; a tool_use whose input is not an object; a
-// tool_choice or thinking type this package cannot name. Two members carry
-// nothing a request needs and are left out: citations on a text block, which
-// are output, and empty text blocks, which the API rejects.
+// source; a member that belongs to a block of another type (is_error on a
+// text block, a title on a tool_use, a document with both a source and text
+// content); a document context; a tool_use whose input is not an object; a
+// tool_choice or thinking type this package cannot name; a sampler other
+// than the API default with thinking on, which the API rejects. Two
+// members carry nothing a request needs and are left out: citations on a
+// text block, which are output, and empty text blocks, which the API
+// rejects. A JSON null is an absent member, wherever the member is optional.
+// A member that appears twice keeps its last value, as decoding it again
+// would.
 //
 // An image or document fetched by url has no media type on the wire. It
 // becomes a file of type image/* or application/pdf, the only kinds the API
-// fetches, and each maps back to its block. Tools are client tools (type
-// absent or custom) and need input_schema. A list that holds a server tool
-// (web_search_...) is kept whole in Extra["tools"], since fantasy cannot
-// model it faithfully; Extra["tools"] wins over Request.Tools on encode, so
-// edit it there.
+// fetches, and each maps back to its block. A base64 source's media type
+// decides the block too, not the block's own type: an image block carrying
+// a PDF is sent back as a document, and a document carrying plain text as a
+// text source. Tools are client tools (type absent or custom) and need
+// input_schema. A list that holds a server tool (web_search_...) is kept
+// whole in Extra["tools"], since fantasy cannot model it faithfully;
+// Extra["tools"] wins over Request.Tools on encode, so edit it there.
 //
 // thinking sets Request.Reasoning: enabled with its budget, disabled as
 // EffortNone, adaptive through *Options, where output_config.effort gives
 // the effort. metadata.user_id is Options.User; a metadata with any other
 // member stays whole in Extra["metadata"], as does an output_config this
 // package cannot model (an effort without adaptive thinking, a format that
-// is not a JSON schema). tool_choice maps to fantasy.ToolChoice, and
+// is not a JSON schema). Every member of both is read, so one that is not
+// a string is no error. tool_choice maps to fantasy.ToolChoice, and
 // disable_parallel_tool_use true to *Options.
 //
 // Last, NewRequest runs over the result: what the converter cannot send,
@@ -61,7 +70,7 @@ import (
 // is rejected here with the converter's own error. Everything DecodeRequest
 // accepts therefore re-encodes.
 func DecodeRequest(body []byte) (*fantasy.Request, error) {
-	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}}
+	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}, src: body}
 	d.d = jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowDuplicateNames(true))
 	if d.d.PeekKind() != '{' {
 		return nil, invalid("", "request body must be a JSON object")
@@ -87,9 +96,12 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 // requestDecoder reads the body with one jsontext decoder; at names the
 // member being read, for errors. The first failure is kept in err.
 type requestDecoder struct {
-	d    *jsontext.Decoder
-	s    []byte
-	at   string
+	d  *jsontext.Decoder
+	s  []byte
+	at string
+	// src is what d reads: the body, or the raw value of the object a
+	// with-callback walks. A snippet of a refused block is cut from it.
+	src  []byte
 	req  *fantasy.Request
 	opts *Options
 	err  *fantasy.Error
@@ -116,11 +128,16 @@ func (d *requestDecoder) readErr(err error) {
 	if err == nil || d.err != nil {
 		return
 	}
-	msg := strings.TrimPrefix(strings.TrimPrefix(err.Error(), API+": "), "jsontext: ")
+	msg := wireMessage(err)
 	if d.at == "" {
 		msg = "invalid JSON: " + msg
 	}
 	d.fail(d.at, msg)
+}
+
+// wireMessage is err without the package prefixes the wire decoder adds.
+func wireMessage(err error) string {
+	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), API+": "), "jsontext: ")
 }
 
 func (d *requestDecoder) member(name []byte) error {
@@ -135,11 +152,11 @@ func (d *requestDecoder) member(name []byte) error {
 		d.readErr(err)
 		d.req.MaxTokens = int(v)
 	case "system", "messages":
-		var c Content
 		if n == "messages" && d.d.PeekKind() != '[' {
 			d.fail("messages", "messages must be an array")
+			break
 		}
-		d.readErr(c.UnmarshalJSONFrom(d.d))
+		c := d.blocks(n)
 		d.at = n
 		if n == "system" {
 			d.system(c)
@@ -147,8 +164,12 @@ func (d *requestDecoder) member(name []byte) error {
 			d.messages(c)
 		}
 	case "tools":
-		d.rawTools = d.raw()
-		d.tools(d.rawTools)
+		// A repeated member keeps its last value; null is an absent one.
+		d.req.Tools, d.rawTools, d.foreignTools = nil, nil, false
+		if v := d.raw(); v.Kind() != 'n' {
+			d.rawTools = v
+			d.tools(v)
+		}
 	case "tool_choice":
 		if v := d.raw(); v.Kind() == '{' {
 			d.rawToolChoice = v
@@ -165,19 +186,32 @@ func (d *requestDecoder) member(name []byte) error {
 			*d.req.TopK = int(*v)
 		}
 	case "stop_sequences":
-		d.list("stop_sequences", d.raw(), func(where string, v jsontext.Value) {
-			if s := d.text(where, v); s != "" {
-				d.req.Stop = append(d.req.Stop, s)
-			} else {
-				d.fail(where, "a stop sequence must be a non-empty string")
-			}
-		})
+		d.req.Stop = nil
+		if v := d.raw(); v.Kind() != 'n' {
+			d.list("stop_sequences", v, func(where string, v jsontext.Value) {
+				if s := d.text(where, v); s != "" {
+					d.req.Stop = append(d.req.Stop, s)
+				} else {
+					d.fail(where, "a stop sequence must be a non-empty string")
+				}
+			})
+		}
 	case "thinking":
-		d.thinking(d.raw())
+		d.req.Reasoning, d.opts.AdaptiveThinking, d.opts.ThinkingDisplay = nil, false, ""
+		if v := d.raw(); v.Kind() != 'n' {
+			d.thinking(v)
+		}
 	case "output_config":
-		d.rawOutputConfig = d.raw()
+		d.rawOutputConfig = nil
+		if v := d.raw(); v.Kind() != 'n' {
+			d.rawOutputConfig = v
+		}
 	case "metadata":
-		d.metadata(d.raw())
+		delete(d.req.Extra, "metadata")
+		d.opts.User = ""
+		if v := d.raw(); v.Kind() != 'n' {
+			d.metadata(v)
+		}
 	default:
 		// stream included: the client sets it, a gateway reads it here.
 		d.readErr(jsonr.Extra(d.d, &d.req.Extra, name))
@@ -270,8 +304,8 @@ func (d *requestDecoder) with(where string, v jsontext.Value, f func(name string
 		d.fail(where, where+" must be an object")
 		return
 	}
-	outer := d.d
-	d.d = subDecoder(v)
+	outer, src := d.d, d.src
+	d.d, d.src = subDecoder(v), v
 	err := jsonr.Object(d.d, &d.s, API, func(name []byte) error {
 		d.at = where + "." + string(name)
 		f(string(name))
@@ -280,7 +314,7 @@ func (d *requestDecoder) with(where string, v jsontext.Value, f func(name string
 		}
 		return nil
 	})
-	d.d, d.at = outer, where
+	d.d, d.src, d.at = outer, src, where
 	if !errors.Is(err, errStop) {
 		d.readErr(err)
 	}
@@ -290,22 +324,6 @@ var errStop = errors.New("stop reading this object")
 
 func subDecoder(v jsontext.Value) *jsontext.Decoder {
 	return jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-}
-
-func (d *requestDecoder) system(c Content) {
-	var parts []fantasy.Part
-	for i := range c {
-		p, ok := d.part("system["+strconv.Itoa(i)+"]", fantasy.RoleUser, &c[i])
-		if !ok {
-			continue
-		}
-		if p.Kind != fantasy.PartText {
-			d.fail("system["+strconv.Itoa(i)+"]", "system blocks must be text")
-			return
-		}
-		parts = append(parts, p)
-	}
-	d.req.System = parts
 }
 
 // messages maps each turn. The wire decoder treats a message as a block of
@@ -327,7 +345,7 @@ func (d *requestDecoder) messages(c Content) {
 					d.fail(d.at, "unknown message role "+r)
 				}
 			case "content":
-				d.readErr(content.UnmarshalJSONFrom(d.d))
+				content = d.blocks(d.at)
 			default:
 				d.fail(d.at, "message member "+name+" cannot be represented")
 			}
@@ -344,183 +362,9 @@ func (d *requestDecoder) messages(c Content) {
 	}
 }
 
-// parts maps the blocks of c for a message of role; blocks that carry
-// nothing (empty text) are left out.
-func (d *requestDecoder) parts(where string, role fantasy.Role, c Content) []fantasy.Part {
-	var parts []fantasy.Part
-	for i := range c {
-		if p, ok := d.part(where+"["+strconv.Itoa(i)+"]", role, &c[i]); ok {
-			parts = append(parts, p)
-		}
-	}
-	return parts
-}
-
-// part maps one content block of a message of role. ok is false for a block
-// that carries nothing.
-func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) (fantasy.Part, bool) {
-	d.at = where
-	for name := range b.Extra {
-		if name == "citations" && b.Type == BlockText {
-			continue // output: a request never sends citations back
-		}
-		d.fail(where+"."+name, b.Type+" block member "+name+" cannot be represented")
-		return fantasy.Part{}, false
-	}
-	// only enforces where the API accepts the block.
-	only := func(roles ...fantasy.Role) bool {
-		for _, r := range roles {
-			if role == r {
-				return true
-			}
-		}
-		d.fail(where+".type", "a "+b.Type+" block is not valid in a "+role.String()+" message")
-		return false
-	}
-	var p fantasy.Part
-	switch b.Type {
-	case "":
-		d.fail(where, "content block requires a type")
-	case BlockText:
-		if b.Text != "" {
-			return fantasy.Part{Kind: fantasy.PartText, Text: b.Text, Cache: d.cache(where, b.CacheControl)}, true
-		}
-	case BlockImage, BlockDocument:
-		if b.Context != "" {
-			d.fail(where+".context", "a document context cannot be represented")
-		} else if only(fantasy.RoleUser, fantasy.RoleTool) {
-			return fantasy.Part{Kind: fantasy.PartFile, File: d.file(where, b), Cache: d.cache(where, b.CacheControl)}, true
-		}
-	case BlockToolUse:
-		if only(fantasy.RoleAssistant) {
-			switch {
-			case b.ID == "" || b.Name == "":
-				d.fail(where, "tool_use block requires an id and a name")
-			case b.Input.Kind() != '{':
-				d.fail(where+".input", "tool_use input must be an object")
-			default:
-				p = fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: b.ID, Name: b.Name, Input: b.Input}}
-			}
-		}
-	case BlockToolResult:
-		if only(fantasy.RoleUser) && b.ToolUseID != "" {
-			res := &fantasy.ToolResult{CallID: b.ToolUseID, IsError: b.IsError}
-			res.Parts = d.parts(where+".content", fantasy.RoleTool, b.Content)
-			p = fantasy.Part{Kind: fantasy.PartToolResult, ToolResult: res}
-		} else if d.err == nil {
-			d.fail(where+".tool_use_id", "tool_result block requires a tool_use_id")
-		}
-	case BlockThinking, BlockRedactedThinking:
-		if only(fantasy.RoleAssistant) {
-			r := new(fantasy.Reasoning)
-			if b.Type == BlockRedactedThinking {
-				r.Encrypted = []byte(b.Data)
-				if b.Data == "" {
-					d.fail(where+".data", "redacted_thinking block requires data")
-				}
-			} else {
-				// Unsigned thinking would be dropped by the converter, which
-				// changes the history: reject it as the API does.
-				r.Text, r.Signature = b.Thinking, []byte(b.Signature)
-				if b.Signature == "" {
-					d.fail(where+".signature", "a thinking block needs its signature to be replayed")
-				}
-			}
-			p = fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: r}
-		}
-	default:
-		// A type this package does not model replays verbatim, from an
-		// assistant message: the client converter drops provider blocks
-		// anywhere else, such as inside a tool_result.
-		if !only(fantasy.RoleAssistant) {
-			return fantasy.Part{}, false
-		}
-		return fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: b.Type, Data: b.Raw}}, true
-	}
-	if d.err != nil || p.Kind == 0 {
-		return fantasy.Part{}, false // a failed block, or empty text
-	}
-	p.Cache = d.cache(where, b.CacheControl)
-	return p, true
-}
-
-// file maps an image or document source. The wire has no media type for a
-// fetched file: image/* and application/pdf are what the API fetches, and
-// each maps back to its block.
-func (d *requestDecoder) file(where string, b *ContentBlock) *fantasy.File {
-	s := b.Source
-	if s == nil {
-		return d.textDocument(where, b)
-	}
-	for name := range s.Extra {
-		d.fail(where+".source."+name, "source member "+name+" cannot be represented")
-		return nil
-	}
-	switch {
-	case s.Type == "url" && s.URL != "":
-		if b.Type == BlockImage {
-			return &fantasy.File{MediaType: "image/*", URL: s.URL}
-		}
-		return &fantasy.File{MediaType: "application/pdf", URL: s.URL, Name: b.Title}
-	case (s.Type == "base64" || s.Type == "text") && s.MediaType != "": // empty data is an empty file
-		data := []byte(s.Data)
-		if s.Type == "base64" {
-			var err error
-			if data, err = base64.StdEncoding.DecodeString(s.Data); err != nil {
-				d.fail(where+".source.data", "source data is not valid base64")
-				return nil
-			}
-		}
-		return &fantasy.File{MediaType: s.MediaType, Data: data, Name: b.Title}
-	}
-	d.fail(where+".source", "unsupported "+b.Type+" source")
-	return nil
-}
-
-// textDocument maps a document that holds text blocks instead of a source,
-// the older text document shape, to one text/plain file: the client sends
-// it back as a text source, which means the same to the model.
-func (d *requestDecoder) textDocument(where string, b *ContentBlock) *fantasy.File {
-	if b.Type != BlockDocument || len(b.Content) == 0 {
-		d.fail(where+".source", b.Type+" block requires a source")
-		return nil
-	}
-	var text []string
-	for i := range b.Content {
-		c := &b.Content[i]
-		if c.Type != BlockText || len(c.Extra) > 0 || c.CacheControl != nil {
-			d.fail(where+".content["+strconv.Itoa(i)+"]", "document content must hold plain text blocks")
-			return nil
-		}
-		text = append(text, c.Text)
-	}
-	return &fantasy.File{MediaType: "text/plain", Data: []byte(strings.Join(text, "\n")), Name: b.Title}
-}
-
-// cache maps a cache_control object. An absent ttl is the API default, which
-// a zero TTL means.
-func (d *requestDecoder) cache(where string, c *CacheControl) *fantasy.CacheHint {
-	if c == nil {
-		return nil
-	}
-	d.at = where + ".cache_control"
-	switch {
-	case c.Type != "ephemeral":
-		d.fail(d.at+".type", "unsupported cache_control type "+c.Type)
-	case c.TTL == "":
-		return new(fantasy.CacheHint)
-	case c.TTL == "5m":
-		return &fantasy.CacheHint{TTL: 5 * time.Minute}
-	case c.TTL == "1h":
-		return &fantasy.CacheHint{TTL: time.Hour}
-	default:
-		d.fail(d.at+".ttl", "unsupported cache_control ttl "+c.TTL)
-	}
-	return nil
-}
-
 // metadata keeps a lone user id in Options.User; anything else stays whole
-// in Extra.
+// in Extra. Every member is read, whatever its type: one kept whole is not
+// decoded.
 func (d *requestDecoder) metadata(v jsontext.Value) {
 	var user string
 	members := 0
@@ -528,6 +372,8 @@ func (d *requestDecoder) metadata(v jsontext.Value) {
 		members++
 		if name == "user_id" {
 			user = d.str()
+		} else {
+			d.raw()
 		}
 	})
 	if d.err != nil {
@@ -603,10 +449,18 @@ func (d *requestDecoder) tools(raw jsontext.Value) {
 			case "name":
 				spec.Name = d.str()
 			case "description":
-				spec.Description = d.str()
+				if d.d.PeekKind() == 'n' { // null is an absent description
+					d.readErr(d.d.SkipValue())
+				} else {
+					spec.Description = d.str()
+				}
 			case "input_schema":
 				schema = d.raw()
 			case "cache_control":
+				if d.d.PeekKind() == 'n' {
+					d.readErr(d.d.SkipValue())
+					break
+				}
 				c := new(CacheControl)
 				d.readErr(jsonr.Object(d.d, &d.s, API, func(n []byte) error {
 					if string(n) == "type" {
@@ -642,7 +496,8 @@ func (d *requestDecoder) tools(raw jsontext.Value) {
 
 // toolChoice decodes tool_choice once the tools are known.
 func (d *requestDecoder) toolChoice(v jsontext.Value) {
-	var typ, name string
+	typ, name := "", ""
+	d.opts.ParallelToolCalls = nil // a repeated member keeps its last value
 	d.with("tool_choice", v, func(member string) {
 		switch member {
 		case "type":
@@ -691,6 +546,28 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 	}
 }
 
+// samplers rejects a sampler other than the API default with thinking on:
+// the API rejects it, and the client encoder would drop it unsaid.
+func (d *requestDecoder) samplers() {
+	if rc := d.req.Reasoning; rc == nil || rc.Effort == fantasy.EffortNone {
+		return
+	}
+	for _, s := range []struct {
+		name string
+		v    *float64
+	}{
+		{"temperature", d.req.Temperature}, {"top_p", d.req.TopP},
+	} {
+		if s.v != nil && *s.v != 1 {
+			d.fail(s.name, s.name+" must be 1 or unset with thinking on; the Messages API rejects any other value")
+			return
+		}
+	}
+	if d.req.TopK != nil {
+		d.fail("top_k", "top_k must be unset with thinking on; the Messages API rejects any value")
+	}
+}
+
 // outputConfig decodes output_config once thinking is known: an effort
 // needs adaptive thinking, and a format must be a JSON schema. Anything
 // else keeps the whole member in Extra.
@@ -700,10 +577,13 @@ func (d *requestDecoder) outputConfig(v jsontext.Value) {
 	members, modeled := 0, 0
 	d.with("output_config", v, func(name string) {
 		members++
-		if name == "effort" {
+		switch name {
+		case "effort":
 			effort = d.str()
-		} else if name == "format" {
+		case "format":
 			schema = jsonSchema(d.raw())
+		default:
+			d.raw() // read past: the whole member stays in Extra
 		}
 	})
 	if d.err != nil {
@@ -803,6 +683,7 @@ func (d *requestDecoder) finish() {
 	if d.rawOutputConfig != nil {
 		d.outputConfig(d.rawOutputConfig)
 	}
+	d.samplers()
 	if d.err != nil {
 		return
 	}

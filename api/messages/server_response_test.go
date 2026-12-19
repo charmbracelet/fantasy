@@ -164,11 +164,11 @@ func TestEncodeResponse(t *testing.T) {
 		}, `"stop_reason":"end_turn"`, ""},
 		{"thinking, redacted thinking and a tool call", []fantasy.Event{
 			{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_2", Model: "claude-x"}},
-			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{}}},
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
 			{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "let me think"},
-			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "let me think", Signature: []byte("c2ln")}}},
-			{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{}}},
-			{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Encrypted: []byte("ZW5j")}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: "let me think", Signature: []byte("c2ln")})}},
+			{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
+			{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Encrypted: []byte("ZW5j")})}},
 			{Kind: fantasy.EventPartStart, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "toolu_1", Name: "get_weather"}}},
 			{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `{"city":`},
 			{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `"Paris"}`},
@@ -276,7 +276,9 @@ func TestEncodeErrorKinds(t *testing.T) {
 		{fantasy.ErrNotFound, 404, "not_found_error"},
 		{fantasy.ErrContentFilter, 400, "invalid_request_error"},
 		{fantasy.ErrReasoningRejected, 400, "invalid_request_error"},
-		{fantasy.ErrCanceled, 499, "canceled"},
+		// 499 is not documented; the timeout's type is the closest the client
+		// classifies (as transient) where a type of its own reads as unknown.
+		{fantasy.ErrCanceled, 499, "timeout_error"},
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
 			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\"", Param: "model", RequestID: "req_1"})
@@ -308,7 +310,7 @@ func TestEncodeErrorDefaultsAndRedaction(t *testing.T) {
 		{"credentials in a cause", &fantasy.Error{Kind: fantasy.ErrTransient, Cause: errors.New("Post https://user:secret@example.test/v1: timeout")}, 500, "api_error", "upstream request failed"},
 		{"deadline", context.DeadlineExceeded, 408, "timeout_error", "upstream request timed out"},
 		{"wrapped deadline", fmt.Errorf("read: %w", context.DeadlineExceeded), 408, "timeout_error", "upstream request timed out"},
-		{"canceled", context.Canceled, 499, "canceled", "request canceled"},
+		{"canceled", context.Canceled, 499, "timeout_error", "request canceled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, status, err := EncodeError(tc.err)
@@ -327,5 +329,127 @@ func TestEncodeErrorDefaultsAndRedaction(t *testing.T) {
 	body, status, err := EncodeError(nil)
 	if err != nil || status != 500 || !bytes.Contains(body, []byte(`"type":"error"`)) {
 		t.Fatalf("nil: status %d, error %v, body %s", status, err, body)
+	}
+}
+
+// TestEncodeErrorUpstreamStatus: the upstream status tells apart failures
+// the kind folds, and the client classifies each body it reads back.
+func TestEncodeErrorUpstreamStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		typ    string
+		msg    string
+		kind   fantasy.ErrorKind
+	}{
+		{"forbidden", &fantasy.Error{Kind: fantasy.ErrAuth, Status: 403, Message: "nope"}, 403, "permission_error", "nope", fantasy.ErrAuth},
+		{"body too large", &fantasy.Error{Kind: fantasy.ErrContextOverflow, Status: 413}, 413, "request_too_large", "request is too large", fantasy.ErrContextOverflow},
+		{"prompt too long", &fantasy.Error{Kind: fantasy.ErrContextOverflow, Status: 400}, 400, "invalid_request_error", "prompt is too long", fantasy.ErrContextOverflow},
+		{"canceled", fmt.Errorf("ctx: %w", context.Canceled), 499, "timeout_error", "request canceled", fantasy.ErrTransient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, status, err := EncodeError(tc.err)
+			if err != nil || status != tc.status {
+				t.Fatalf("EncodeError = status %d, error %v", status, err)
+			}
+			// What the client makes of the same body, whole and in a stream.
+			body = bytes.Replace(body, []byte(`"type":"error"`), []byte(`"type":"error","request_id":"req_9"`), 1)
+			wire := parseError(body)
+			if wire.Error.Type != tc.typ || wire.Error.Message != tc.msg {
+				t.Fatalf("body %s parsed as %+v, want %s %q", body, wire, tc.typ, tc.msg)
+			}
+			// In a stream an error event has no status: the type alone.
+			if got := errorKind(fantasy.ErrUnknown, wire.Error.Type, wire.Error.Message); got != tc.kind {
+				t.Errorf("client reads the type back as %v, want %v", got, tc.kind)
+			}
+			if got := statusError(&transport.StatusError{Status: status, Body: body}); got.Kind != tc.kind || got.Message != tc.msg || got.RequestID != "req_9" {
+				t.Errorf("client reads the %d reply back as %+v, want %v", status, got, tc.kind)
+			}
+		})
+	}
+}
+
+// TestEncodeResponseSkipsParts: a part with no Messages block writes none,
+// as the stream encoder does. The rules are the client converter's: a
+// reasoning or provider part is written only when this API made it,
+// thinking needs a signature, redacted thinking goes alone, and a provider
+// block is a JSON object. Nothing here may reach the wire as a block
+// without a type; every body parses back with the client.
+func TestEncodeResponseSkipsParts(t *testing.T) {
+	ours := fantasy.ProducerOf(API, "claude-x")
+	gemini := fantasy.ProducerOf("generatecontent", "gemini-x")
+	openai := fantasy.ProducerOf("responses", "gpt-5")
+	sig := []byte("c2ln")
+	for _, tc := range []struct {
+		name  string
+		parts []fantasy.Part
+	}{
+		{"nil reasoning", []fantasy.Part{{Kind: fantasy.PartReasoning}}},
+		{"nil tool call", []fantasy.Part{{Kind: fantasy.PartToolCall}}},
+		{"provider without data", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block"}}}},
+		{"provider with a null", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`null`)}}}},
+		{"provider with an array", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`[]`)}}}},
+		{"provider with a string", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`"x"`)}}}},
+		{"another API's provider block", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: gemini, Type: "gemini_grounding", Data: jsontext.Value(`{"type":"gemini_grounding","x":1}`)}}}},
+		{"producerless provider block", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: "web_search_tool_result", Data: jsontext.Value(`{"type":"web_search_tool_result","content":[]}`)}}}},
+		{"gemini reasoning", []fantasy.Part{{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: gemini, Text: "thought", Signature: []byte("Z2Vt")}}}},
+		{"openai encrypted reasoning", []fantasy.Part{{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: openai, Encrypted: []byte("enc")}}}},
+		{"producerless reasoning", []fantasy.Part{{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "thought", Signature: sig}}}},
+		{"unsigned thinking", []fantasy.Part{{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: ours, Text: "thought"}}}},
+		{"empty text", []fantasy.Part{{Kind: fantasy.PartText}}},
+		{"file", []fantasy.Part{{Kind: fantasy.PartFile, File: &fantasy.File{MediaType: "image/png", Data: []byte("x")}}}},
+		{"tool result", []fantasy.Part{{Kind: fantasy.PartToolResult, ToolResult: &fantasy.ToolResult{CallID: "c", Parts: []fantasy.Part{fantasy.TextPart("r")}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := EncodeResponse(&fantasy.Response{
+				Finish:  fantasy.FinishStop,
+				Info:    fantasy.ResponseInfo{ID: "msg_1", Model: "claude-x"},
+				Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: tc.parts},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}` {
+				t.Fatalf("a part without a block reached the wire: %s", body)
+			}
+			if len(gather(t, serverEvents(t, body, false, "claude-x")).Message.Parts) != 0 {
+				t.Fatalf("the client saw a part in %s", body)
+			}
+		})
+	}
+	// What this API made is written, each as the client sends it back.
+	for _, tc := range []struct {
+		name string
+		part fantasy.Part
+		want string
+	}{
+		{"signed thinking", fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: ours, Text: "t", Signature: sig}},
+			`{"type":"thinking","thinking":"t","signature":"c2ln"}`},
+		{"signed thinking, no text", fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: ours, Signature: sig}},
+			`{"type":"thinking","thinking":"","signature":"c2ln"}`},
+		// Redacted thinking that also carries text is the data alone.
+		{"redacted thinking with text", fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: ours, Text: "summary", Encrypted: []byte("ZW5j")}},
+			`{"type":"redacted_thinking","data":"ZW5j"}`},
+		{"provider block", fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`{"type":"future_block","x":1}`)}},
+			`{"type":"future_block","x":1}`},
+		{"text", fantasy.Part{Kind: fantasy.PartText, Text: "hi"}, `{"type":"text","text":"hi"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := EncodeResponse(&fantasy.Response{
+				Finish:  fantasy.FinishStop,
+				Info:    fantasy.ResponseInfo{ID: "msg_1", Model: "claude-x"},
+				Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{tc.part}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `"content":[` + tc.want + `]`; !bytes.Contains(body, []byte(want)) {
+				t.Fatalf("body lacks %s: %s", want, body)
+			}
+			if parts := gather(t, serverEvents(t, body, false, "claude-x")).Message.Parts; len(parts) != 1 || parts[0].Kind != tc.part.Kind {
+				t.Fatalf("the client read %d parts from %s", len(parts), body)
+			}
+		})
 	}
 }

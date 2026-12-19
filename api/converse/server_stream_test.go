@@ -1,0 +1,642 @@
+package converse
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/sse"
+	"charm.land/fantasy/v2/transport"
+)
+
+// bodyRT answers every request with body and the given content type.
+type bodyRT struct {
+	body  []byte
+	ctype string
+	hdr   http.Header
+}
+
+func (r bodyRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	io.Copy(io.Discard, req.Body)
+	req.Body.Close()
+	h := http.Header{"Content-Type": {r.ctype}}
+	for k, v := range r.hdr {
+		h[k] = v
+	}
+	return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(bytes.NewReader(r.body)), Request: req}, nil
+}
+
+// eventTypeOf names the event a payload carries, which the eventstream
+// header would name on the wire.
+func eventTypeOf(p []byte) string {
+	switch {
+	case bytes.Contains(p, []byte(`"role"`)):
+		return EventMessageStart
+	case bytes.Contains(p, []byte(`"start"`)):
+		return EventContentBlockStart
+	case bytes.Contains(p, []byte(`"delta"`)):
+		return EventContentBlockDelta
+	case bytes.Contains(p, []byte(`"stopReason"`)):
+		return EventMessageStop
+	case bytes.Contains(p, []byte(`"usage"`)):
+		return EventMetadata
+	default:
+		return EventContentBlockStop
+	}
+}
+
+// encodeEvents encodes events into payloads, taking Start and Finish through
+// their methods.
+func encodeEvents(t *testing.T, e *StreamEncoder, events []fantasy.Event) [][]byte {
+	t.Helper()
+	var out [][]byte
+	add := func(ps [][]byte, err error) {
+		if err != nil {
+			t.Fatalf("encoding: %v", err)
+		}
+		out = append(out, ps...)
+	}
+	for _, ev := range events {
+		switch ev.Kind {
+		case fantasy.EventStart:
+			if ev.Info == nil {
+				t.Fatal("start event without info")
+			}
+			p, err := e.Start(*ev.Info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p != nil {
+				out = append(out, p)
+			}
+		case fantasy.EventFinish:
+			ps, err := e.Finish(ev)
+			add(ps, err)
+		default:
+			ps, err := e.Event(ev)
+			add(ps, err)
+		}
+	}
+	return out
+}
+
+// streamModel answers a request with payloads as ConverseStream events.
+func streamModel(payloads [][]byte) *Client {
+	evs := make([]ev, len(payloads))
+	for i, p := range payloads {
+		evs[i] = ev{eventTypeOf(p), string(p)}
+	}
+	src := &source{evs: evs}
+	return &Client{
+		Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: payloadRT{}}},
+		Adapter:   Adapter{Events: func(*http.Response) sse.Source { return src }},
+	}
+}
+
+type payloadRT struct{}
+
+func (payloadRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	io.Copy(io.Discard, req.Body)
+	req.Body.Close()
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}, "X-Amzn-Requestid": {"rid"}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+}
+
+// readBack feeds payloads through the client and returns the events, failing
+// on an unexpected error.
+func readBack(t *testing.T, payloads [][]byte, model string) []fantasy.Event {
+	t.Helper()
+	evs, err := readStream(t, streamModel(payloads), model)
+	if err != nil {
+		t.Fatalf("client rejected the stream: %v", err)
+	}
+	return evs
+}
+
+func readStream(t *testing.T, m fantasy.Model, model string) ([]fantasy.Event, error) {
+	t.Helper()
+	var out []fantasy.Event
+	var got error
+	for ev, err := range fantasytest.Check(t, API, m).Stream(t.Context(), &fantasy.Request{Model: model, MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}) {
+		if err != nil {
+			got = err
+			break
+		}
+		out = append(out, ev)
+	}
+	return out, got
+}
+
+func gather(t *testing.T, events []fantasy.Event) *fantasy.Response {
+	t.Helper()
+	var a fantasy.Accumulator
+	for _, ev := range events {
+		a.Add(ev)
+	}
+	if !a.Finished() {
+		t.Fatalf("no finish in %d events", len(events))
+	}
+	return a.Response()
+}
+
+// checkStreamEvents compares the meaningful stream: event kinds and delta
+// text (usage folded), and the collected response.
+func checkStreamEvents(t *testing.T, want, got []fantasy.Event) {
+	t.Helper()
+	w, g := gather(t, want), gather(t, got)
+	if w.Finish != g.Finish || w.Usage != g.Usage || w.Info.ID != g.Info.ID && w.Info.ID != "" || w.Info.FinishRaw != "" && w.Info.FinishRaw != g.Info.FinishRaw {
+		t.Errorf("finish/info/usage: got %v %q %+v, want %v %q %+v", g.Finish, g.Info.FinishRaw, g.Usage, w.Finish, w.Info.FinishRaw, w.Usage)
+	}
+	if len(w.Message.Parts) != len(g.Message.Parts) {
+		t.Fatalf("parts: got %d, want %d\ngot  %+v\nwant %+v", len(g.Message.Parts), len(w.Message.Parts), g.Message.Parts, w.Message.Parts)
+	}
+	for i := range w.Message.Parts {
+		a, b := &w.Message.Parts[i], &g.Message.Parts[i]
+		if a.Kind != b.Kind || a.Text != b.Text {
+			t.Errorf("part %d: got %v %q, want %v %q", i, b.Kind, b.Text, a.Kind, a.Text)
+		}
+		if (a.Reasoning == nil) != (b.Reasoning == nil) {
+			t.Errorf("part %d reasoning: got %+v, want %+v", i, b.Reasoning, a.Reasoning)
+		} else if a.Reasoning != nil && (a.Reasoning.Text != b.Reasoning.Text || !bytes.Equal(a.Reasoning.Signature, b.Reasoning.Signature) || !bytes.Equal(a.Reasoning.Encrypted, b.Reasoning.Encrypted) || a.Reasoning.Producer != b.Reasoning.Producer) {
+			t.Errorf("part %d reasoning: got %+v, want %+v", i, b.Reasoning, a.Reasoning)
+		}
+		if (a.ToolCall == nil) != (b.ToolCall == nil) {
+			t.Errorf("part %d tool call: got %+v, want %+v", i, b.ToolCall, a.ToolCall)
+		} else if a.ToolCall != nil && (a.ToolCall.ID != "" && a.ToolCall.ID != b.ToolCall.ID || a.ToolCall.Name != b.ToolCall.Name || !bytes.Equal(a.ToolCall.Input, b.ToolCall.Input) || a.ToolCall.Invalid != b.ToolCall.Invalid) {
+			t.Errorf("part %d tool call: got %+v, want %+v", i, b.ToolCall, a.ToolCall)
+		}
+	}
+	// Event kinds and deltas, usage events excluded (the encoder folds them
+	// into metadata).
+	filter := func(evs []fantasy.Event) []fantasy.Event {
+		var out []fantasy.Event
+		for _, ev := range evs {
+			if ev.Kind != fantasy.EventUsage && ev.Kind != fantasy.EventKeepalive {
+				out = append(out, ev)
+			}
+		}
+		return out
+	}
+	we, ge := filter(want), filter(got)
+	if len(we) != len(ge) {
+		t.Fatalf("events: got %d, want %d\ngot  %+v\nwant %+v", len(ge), len(we), ge, we)
+	}
+	for i := range we {
+		a, b := we[i], ge[i]
+		if a.Kind != b.Kind || a.Index != b.Index || a.Delta != b.Delta {
+			t.Errorf("event %d: got %v[%d] %q, want %v[%d] %q", i, b.Kind, b.Index, b.Delta, a.Kind, a.Index, a.Delta)
+		}
+	}
+}
+
+func TestServerStreamTextAndUsage(t *testing.T) {
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "rid", Model: "m"}},
+		{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 110, CacheReadTokens: 100}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "Hel"},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "lo"},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "Hello"}},
+		{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{OutputTokens: 2}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	}
+	e := NewStreamEncoder(StreamOptions{})
+	payloads := encodeEvents(t, e, events)
+	if len(payloads) != 6 {
+		t.Fatalf("got %d payloads: %q", len(payloads), payloads)
+	}
+	want := []string{
+		`{"role":"assistant"}`,
+		`{"contentBlockIndex":0,"delta":{"text":"Hel"}}`,
+		`{"contentBlockIndex":0,"delta":{"text":"lo"}}`,
+		`{"contentBlockIndex":0}`,
+		`{"stopReason":"end_turn"}`,
+		`{"usage":{"inputTokens":10,"outputTokens":2,"totalTokens":112,"cacheReadInputTokens":100}}`,
+	}
+	for i, w := range want {
+		if string(payloads[i]) != w {
+			t.Errorf("payload %d: got %s, want %s", i, payloads[i], w)
+		}
+	}
+	checkStreamEvents(t, events, readBack(t, payloads, "m"))
+}
+
+func TestServerStreamReasoningAndParallelTools(t *testing.T) {
+	producer := fantasy.ProducerOf(API, "m")
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "rid", Model: "m"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{}}},
+		{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "let me "},
+		{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "think"},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "let me think", Signature: []byte("c2ln"), Producer: producer}}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{}}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Encrypted: []byte{1, 2, 3}, Producer: producer}}},
+		{Kind: fantasy.EventPartStart, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "tooluse_a", Name: "get_weather"}}},
+		{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `{"city":`},
+		{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `"Paris"}`},
+		{Kind: fantasy.EventPartEnd, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "tooluse_a", Name: "get_weather", Input: []byte(`{"city":"Paris"}`)}}},
+		{Kind: fantasy.EventPartStart, Index: 3, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{Name: "get_time"}}},
+		{Kind: fantasy.EventPartEnd, Index: 3, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{Name: "get_time", Input: []byte(`{}`)}}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
+	}
+	e := NewStreamEncoder(StreamOptions{})
+	payloads := encodeEvents(t, e, events)
+	all := string(bytes.Join(payloads, []byte("\n")))
+	for _, want := range []string{
+		`{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"let me "}}}`,
+		`{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"think"}}}`,
+		`{"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"c2ln"}}}`,
+		`{"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"AQID"}}}`,
+		`{"contentBlockIndex":2,"start":{"toolUse":{"toolUseId":"tooluse_a","name":"get_weather"}}}`,
+		`{"contentBlockIndex":2,"delta":{"toolUse":{"input":"{\"city\":"}}}`,
+		`{"contentBlockIndex":2,"delta":{"toolUse":{"input":"\"Paris\"}"}}}`,
+		`{"contentBlockIndex":3,"start":{"toolUse":{"toolUseId":"tooluse_`,
+		`"name":"get_time"}}`,
+		`{"stopReason":"tool_use"}`,
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("payloads lack %s:\n%s", want, all)
+		}
+	}
+	got := readBack(t, payloads, "m")
+	checkStreamEvents(t, events, got)
+	// The generated toolUseId survived and is distinct.
+	parts := gather(t, got).Message.Parts
+	if parts[2].ToolCall.ID != "tooluse_a" || parts[3].ToolCall.ID == "" || parts[3].ToolCall.ID == "tooluse_a" {
+		t.Errorf("tool ids: %q %q", parts[2].ToolCall.ID, parts[3].ToolCall.ID)
+	}
+}
+
+func TestServerStreamInvalidToolCall(t *testing.T) {
+	partial := `{"text":"every number`
+	input := []byte(fmt.Sprintf("%q", partial))
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "rid", Model: "m"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "tooluse_cut", Name: "save"}}},
+		{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: partial},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "tooluse_cut", Name: "save", Input: input, Invalid: true}}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls}, // a cut call forces max_tokens
+	}
+	e := NewStreamEncoder(StreamOptions{})
+	payloads := encodeEvents(t, e, events)
+	all := string(bytes.Join(payloads, []byte("\n")))
+	if strings.Count(all, `"toolUse":{"input"`) != 1 || !strings.Contains(all, `"stopReason":"max_tokens"`) || strings.Contains(all, `"contentBlockIndex":0}`) {
+		t.Errorf("cut call payloads:\n%s", all)
+	}
+	got := readBack(t, payloads, "m")
+	call := gather(t, got).Message.ToolCalls()[0]
+	if !call.Invalid || call.ID != "tooluse_cut" || string(call.Input) != fmt.Sprintf("%q", partial) {
+		t.Errorf("cut call did not survive: %+v", call)
+	}
+	if f := gather(t, got).Finish; f != fantasy.FinishLength {
+		t.Errorf("finish %v, want length", f)
+	}
+}
+
+func TestServerStreamSplitUTF8(t *testing.T) {
+	const emoji = "😀"
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "a" + emoji[:1]},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: emoji[1:] + "b"},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "a" + emoji + "b"}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f"}}},
+		{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: `{"emoji":"` + emoji[:1]},
+		{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: emoji[1:] + `"}`},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f", Input: []byte(`{"emoji":"` + emoji + `"}`)}}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
+	}
+	e := NewStreamEncoder(StreamOptions{})
+	payloads := encodeEvents(t, e, events)
+	all := string(bytes.Join(payloads, []byte("\n")))
+	if strings.Contains(all, "\uFFFD") || strings.Contains(all, `\ufffd`) {
+		t.Errorf("a split rune was replaced:\n%s", all)
+	}
+	if !strings.Contains(all, `"text":"😀b"`) || !strings.Contains(all, `"input":"😀\"}"`) {
+		t.Errorf("runes not carried:\n%s", all)
+	}
+	checkParts(t, events, readBack(t, payloads, "m"))
+	// A rune completed by the part's end is not duplicated.
+	evs := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x" + emoji[:2]},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "x" + emoji}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	}
+	e = NewStreamEncoder(StreamOptions{})
+	payloads = encodeEvents(t, e, evs)
+	got := readBack(t, payloads, "m")
+	if txt := gather(t, got).Text(); txt != "x"+emoji {
+		t.Errorf("text %q, want %q", txt, "x"+emoji)
+	}
+}
+
+// checkParts compares the collected response only, for streams whose delta
+// boundaries may differ (a carried rune changes them).
+func checkParts(t *testing.T, want, got []fantasy.Event) {
+	t.Helper()
+	w, g := gather(t, want), gather(t, got)
+	if w.Finish != g.Finish || w.Usage != g.Usage || len(w.Message.Parts) != len(g.Message.Parts) {
+		t.Fatalf("response: got %+v, want %+v", g, w)
+	}
+	for i := range w.Message.Parts {
+		a, b := &w.Message.Parts[i], &g.Message.Parts[i]
+		if a.Kind != b.Kind || a.Text != b.Text || (a.Reasoning == nil) != (b.Reasoning == nil) || a.Reasoning != nil && (a.Reasoning.Text != b.Reasoning.Text || !bytes.Equal(a.Reasoning.Signature, b.Reasoning.Signature)) {
+			t.Errorf("part %d: got %+v, want %+v", i, b, a)
+		}
+		if (a.ToolCall == nil) != (b.ToolCall == nil) || a.ToolCall != nil && (a.ToolCall.ID != "" && a.ToolCall.ID != b.ToolCall.ID || a.ToolCall.Name != b.ToolCall.Name || !bytes.Equal(a.ToolCall.Input, b.ToolCall.Input)) {
+			t.Errorf("part %d call: got %+v, want %+v", i, b.ToolCall, a.ToolCall)
+		}
+	}
+}
+
+func TestServerStreamEmptyProviderAndBadEvents(t *testing.T) {
+	producer := fantasy.ProducerOf(API, "m")
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	}
+	e := NewStreamEncoder(StreamOptions{})
+	payloads := encodeEvents(t, e, events)
+	if got := len(payloads); got != 3 { // messageStart, messageStop, metadata
+		t.Errorf("empty/provider stream wrote %d payloads: %q", got, payloads)
+	}
+	if g := gather(t, readBack(t, payloads, "m")); len(g.Message.Parts) != 0 || g.Finish != fantasy.FinishStop {
+		t.Errorf("empty/provider stream: %+v", g)
+	}
+	// A provider part ending without its Provider is an invalid event.
+	e = NewStreamEncoder(StreamOptions{})
+	if _, err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.Event(fantasy.Event{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider}})
+	if fe, ok := err.(*fantasy.Error); err == nil || !ok || fe.Kind != fantasy.ErrInvalidRequest {
+		t.Errorf("provider without Provider: %v", err)
+	}
+	for name, ev := range map[string]fantasy.Event{
+		"start without info": {Kind: fantasy.EventStart},
+		"delta before part":  {Kind: fantasy.EventTextDelta, Index: 1, Delta: "x"},
+		"end before part":    {Kind: fantasy.EventPartEnd, Index: 0},
+		"tool without call":  {Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall}},
+	} {
+		e := NewStreamEncoder(StreamOptions{})
+		_, err := e.Event(ev)
+		if fe, ok := err.(*fantasy.Error); err == nil || !ok || fe.Kind != fantasy.ErrInvalidRequest {
+			t.Errorf("%s: got %v, want ErrInvalidRequest", name, err)
+		}
+	}
+}
+
+func TestServerStreamFailAndSticky(t *testing.T) {
+	e := NewStreamEncoder(StreamOptions{})
+	var payloads [][]byte
+	for _, ev := range []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "partial"},
+	} {
+		ps, err := e.Event(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payloads = append(payloads, ps...)
+	}
+	failPayload, err := e.Fail(&fantasy.Error{Kind: fantasy.ErrRateLimit, Message: "Too many requests"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(failPayload) != `{"message":"Too many requests","__type":"ThrottlingException"}` {
+		t.Errorf("fail payload %s", failPayload)
+	}
+	// Failed is sticky.
+	for _, call := range []func() error{
+		func() error { _, err := e.Start(fantasy.ResponseInfo{}); return err },
+		func() error {
+			_, err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"})
+			return err
+		},
+		func() error { _, err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish}); return err },
+		func() error { _, err := e.Fail(errors.New("again")); return err },
+	} {
+		if err := call(); err == nil {
+			t.Error("call after Fail succeeded")
+		}
+	}
+	// The client sees the error when the adapter reports it.
+	var prefix []ev
+	for _, p := range payloads {
+		prefix = append(prefix, ev{eventTypeOf(p), string(p)})
+	}
+	src := &source{evs: prefix, err: &fantasy.Error{Kind: fantasy.ErrRateLimit, API: API, Code: "ThrottlingException", Message: "Too many requests"}}
+	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: payloadRT{}}}, Adapter: Adapter{Events: func(*http.Response) sse.Source { return src }}}
+	_, err = readStream(t, c, "m")
+	if fantasy.KindOf(err) != fantasy.ErrRateLimit || err == nil {
+		t.Errorf("client error: %v", err)
+	}
+
+	// Finished is sticky too.
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	}
+	e = NewStreamEncoder(StreamOptions{})
+	if _, err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Finish(events[1]); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []func() error{
+		func() error { _, err := e.Start(fantasy.ResponseInfo{}); return err },
+		func() error {
+			_, err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"})
+			return err
+		},
+		func() error { _, err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish}); return err },
+		func() error { _, err := e.Fail(errors.New("again")); return err },
+	} {
+		if err := call(); err == nil {
+			t.Error("call after Finish succeeded")
+		}
+	}
+}
+
+func TestServerStreamMetadataTrace(t *testing.T) {
+	trace := jsontext.Value(`{"promptRouter":{"name":"r"}}`)
+	ev := fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop, Info: &fantasy.ResponseInfo{Extra: map[string]jsontext.Value{"trace": trace}}}
+	for _, on := range []bool{false, true} {
+		e := NewStreamEncoder(StreamOptions{Trace: on})
+		if _, err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+		ps, err := e.Finish(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta := string(ps[len(ps)-1])
+		if strings.Contains(meta, `"trace"`) != on {
+			t.Errorf("Trace=%v: metadata %s", on, meta)
+		}
+		if on && !strings.Contains(meta, `"trace":{"promptRouter":{"name":"r"}}`) {
+			t.Errorf("trace missing: %s", meta)
+		}
+	}
+}
+
+func TestEncodeResponse(t *testing.T) {
+	producer := fantasy.ProducerOf(API, "m")
+	resp := &fantasy.Response{
+		Finish: fantasy.FinishToolCalls,
+		Usage:  fantasy.Usage{InputTokens: 100, CacheReadTokens: 60, CacheWriteTokens: 20, OutputTokens: 7},
+		Info:   fantasy.ResponseInfo{Model: "m"},
+		Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+			fantasy.TextPart("hi "),
+			fantasy.TextPart(""),
+			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "think", Signature: []byte("sig"), Producer: producer}},
+			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Encrypted: []byte{1, 2, 3}, Producer: producer}},
+			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "unsigned", Producer: producer}},
+			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "foreign", Signature: []byte("x"), Producer: fantasy.ProducerOf("other", "m")}},
+			{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}},
+			fantasy.ToolCallPart(fantasy.ToolCall{ID: "tooluse_1", Name: "f", Input: []byte(`{"a":1}`)}),
+		}},
+	}
+	body, err := EncodeResponse(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := string(body)
+	for _, want := range []string{
+		`"role":"assistant"`,
+		`{"text":"hi "}`,
+		`{"reasoningContent":{"reasoningText":{"text":"think","signature":"sig"}}}`,
+		`{"reasoningContent":{"redactedContent":"AQID"}}`,
+		`{"toolUse":{"toolUseId":"tooluse_1","name":"f","input":{"a":1}}}`,
+		`"stopReason":"tool_use"`,
+		`"inputTokens":20,"outputTokens":7,"totalTokens":107,"cacheReadInputTokens":60,"cacheWriteInputTokens":20`,
+	} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("body lacks %s: %s", want, body)
+		}
+	}
+	for _, absent := range []string{"unsigned", "foreign", `"x":1`} {
+		if strings.Contains(all, absent) {
+			t.Errorf("body copied a part it should skip (%q): %s", absent, body)
+		}
+	}
+	// The v2 client reads the reply back into the same response.
+	got := readJSON(t, body, "m")
+	g := got
+	// Compare parts that were written.
+	if len(g.Message.Parts) != 4 || g.Usage != resp.Usage || g.Finish != fantasy.FinishToolCalls || g.Info.FinishRaw != "tool_use" {
+		t.Fatalf("read back: %+v", g)
+	}
+	if g.Message.Parts[0].Text != "hi " || string(g.Message.Parts[1].Reasoning.Signature) != "sig" || !bytes.Equal(g.Message.Parts[2].Reasoning.Encrypted, []byte{1, 2, 3}) || g.Message.Parts[3].ToolCall.ID != "tooluse_1" {
+		t.Fatalf("parts: %+v", g.Message.Parts)
+	}
+	// Empty response: content [] and zero usage.
+	body, err = EncodeResponse(&fantasy.Response{Finish: fantasy.FinishStop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body, []byte(`"content":[]`)) || !bytes.Contains(body, []byte(`"usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}`)) {
+		t.Errorf("empty reply: %s", body)
+	}
+	if _, err := EncodeResponse(nil); err == nil {
+		t.Error("nil response encoded")
+	}
+	// A cut call stops on max_tokens and comes back Invalid.
+	cut := &fantasy.Response{
+		Finish:  fantasy.FinishStop,
+		Message: fantasy.Message{Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{ID: "t", Name: "save", Input: []byte(`"{\"a\":1"`), Invalid: true})}},
+	}
+	body, err = EncodeResponse(cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body, []byte(`"stopReason":"max_tokens"`)) {
+		t.Errorf("cut reply: %s", body)
+	}
+	g = readJSON(t, body, "m")
+	call := g.Message.ToolCalls()[0]
+	if g.Finish != fantasy.FinishLength || !call.Invalid || string(call.Input) != `"{}"` || call.ID != "t" {
+		t.Errorf("cut call read back: %+v", g)
+	}
+	// A generated toolUseId is tooluse_-shaped.
+	body, _ = EncodeResponse(&fantasy.Response{Finish: fantasy.FinishToolCalls, Message: fantasy.Message{Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{Name: "f", Input: []byte(`{}`)})}}})
+	if !bytes.Contains(body, []byte(`"toolUseId":"tooluse_`)) {
+		t.Errorf("no generated toolUseId: %s", body)
+	}
+}
+
+// readJSON reads a whole Converse reply through the v2 client.
+func readJSON(t *testing.T, body []byte, model string) *fantasy.Response {
+	t.Helper()
+	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: bodyRT{body: body, ctype: "application/json", hdr: http.Header{"X-Amzn-Requestid": {"rid"}}}}}}
+	evs, err := readStream(t, c, model)
+	if err != nil {
+		t.Fatalf("client rejected the JSON reply: %v\n%s", err, body)
+	}
+	return gather(t, evs)
+}
+
+func TestEncodeErrorKinds(t *testing.T) {
+	for _, tc := range []struct {
+		kind   fantasy.ErrorKind
+		status int
+		typ    string
+	}{
+		{fantasy.ErrUnknown, 500, "internalServerException"},
+		{fantasy.ErrAuth, 403, "AccessDeniedException"},
+		{fantasy.ErrRateLimit, 429, "ThrottlingException"},
+		{fantasy.ErrQuota, 429, "ServiceQuotaExceededException"},
+		{fantasy.ErrOverloaded, 503, "ServiceUnavailableException"},
+		{fantasy.ErrTransient, 500, "ModelStreamErrorException"},
+		{fantasy.ErrContextOverflow, 400, "ValidationException"},
+		{fantasy.ErrInvalidRequest, 400, "ValidationException"},
+		{fantasy.ErrNotFound, 404, "ResourceNotFoundException"},
+		{fantasy.ErrContentFilter, 400, "ValidationException"},
+		{fantasy.ErrReasoningRejected, 400, "ValidationException"},
+		{fantasy.ErrCanceled, 499, "ModelTimeoutException"},
+	} {
+		t.Run(tc.kind.String(), func(t *testing.T) {
+			body, status, err := EncodeError(fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\""}))
+			if err != nil || status != tc.status {
+				t.Fatalf("EncodeError = %d, %v", status, err)
+			}
+			want := `{"message":"bad \"thing\"","__type":"` + tc.typ + `"}`
+			if string(body) != want {
+				t.Fatalf("body %s, want %s", body, want)
+			}
+		})
+	}
+	// Internal text is redacted; defaults name the kind's cause.
+	for _, tc := range []struct {
+		err    error
+		status int
+		typ    string
+		msg    string
+	}{
+		{errors.New("dial tcp 10.1.2.3:443: connection refused"), 500, "internalServerException", "upstream request failed"},
+		{&fantasy.Error{Kind: fantasy.ErrTransient, Cause: errors.New("dial tcp 10.1.2.3:443")}, 500, "ModelStreamErrorException", "upstream request failed"},
+		{context.DeadlineExceeded, 408, "ModelTimeoutException", "upstream request timed out"},
+		{&fantasy.Error{Kind: fantasy.ErrContextOverflow}, 400, "ValidationException", "prompt is too long"},
+	} {
+		body, status, err := EncodeError(tc.err)
+		if err != nil || status != tc.status || !bytes.Contains(body, []byte(`"__type":"`+tc.typ+`"`)) || !bytes.Contains(body, []byte(`"message":"`+tc.msg+`"`)) {
+			t.Errorf("EncodeError(%v) = %d %s %v", tc.err, status, body, err)
+		}
+	}
+}

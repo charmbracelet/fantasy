@@ -181,7 +181,7 @@ var budgets = map[string]int64{
 	"messages":              340 << 10, // measured 333 KiB with the reasoning hold, source union checks and repeated-member check
 	"bedrock":               364 << 10, // messages + eventstream + adapter; measured 362.87 KiB with citations and Extra
 	"bedrock-chat":          344 << 10, // chatcompletions + NewChatCompletions; measured 345.57 KiB (within the 2 KiB slack)
-	"converse":              350 << 10, // converse + eventstream + bedrock.NewConverse; measured 349.96 KiB with Extra, raised from 344
+	"converse":              360 << 10, // converse + eventstream + bedrock.NewConverse; measured 350 KiB with the server codec helpers linked, with headroom
 	"generatecontent":       372 << 10, // measured 361 KiB with the server codec helpers linked; headroom
 	"responses":             384 << 10, // measured 377 KiB with ItemID/Extra and the server codec helpers; headroom
 	"vertex-gemini":         369 << 10, // generatecontent + adapter; measured 368.65 KiB with Extra, raised from 364
@@ -193,6 +193,7 @@ var budgets = map[string]int64{
 	"server":                452 << 10, // chatcompletions + server codec; measured 444 KiB with the repeated-member check
 	"serverresponses":       532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 522 KiB (145 over responses), with headroom
 	"servergeneratecontent": 520 << 10, // generatecontent + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 506 KiB (145 over generatecontent), with headroom
+	"serverconverse":        528 << 10, // converse + eventstream writer + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 512 KiB (162 over converse), with headroom
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

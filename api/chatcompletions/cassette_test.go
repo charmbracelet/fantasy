@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -27,25 +26,59 @@ type expected struct {
 	finish          fantasy.FinishReason
 	usage           fantasy.Usage
 	id, model       string
+	rawUsage        map[string]any
 }
 
 type expCall struct{ id, name, args string }
 
-func oracle(t *testing.T, body string) expected {
+// finishTable maps a recorded finish_reason to what fantasy should report.
+// It is written out here, not read from the production mapper, so a wrong
+// mapping there fails. Lower case: the decoder is case-insensitive.
+var finishTable = map[string]fantasy.FinishReason{
+	"stop":           fantasy.FinishStop,
+	"end_turn":       fantasy.FinishStop,
+	"length":         fantasy.FinishLength,
+	"max_tokens":     fantasy.FinishLength,
+	"tool_calls":     fantasy.FinishToolCalls,
+	"tool_use":       fantasy.FinishToolCalls,
+	"content_filter": fantasy.FinishContentFilter,
+}
+
+// oracle computes what a recorded reply implies. A streamed body is a
+// series of "data:" chunks whose choices carry deltas; a plain reply is one
+// JSON object whose choices carry messages.
+func oracle(t *testing.T, body string, streamed bool) expected {
 	t.Helper()
-	var e expected
-	var finish string
-	byIndex := map[float64]int{}
-	for line := range strings.SplitSeq(body, "\n") {
-		data, ok := strings.CutPrefix(line, "data:")
-		data = strings.TrimSpace(data)
-		if !ok || !strings.HasPrefix(data, "{") {
-			continue
+	var chunks []map[string]any
+	if streamed {
+		for line := range strings.SplitSeq(body, "\n") {
+			data, ok := strings.CutPrefix(line, "data:")
+			data = strings.TrimSpace(data)
+			if !ok || !strings.HasPrefix(data, "{") {
+				continue
+			}
+			var c map[string]any
+			if err := json.Unmarshal([]byte(data), &c); err != nil {
+				t.Fatalf("oracle: %v", err)
+			}
+			chunks = append(chunks, c)
 		}
+	} else {
 		var c map[string]any
-		if err := json.Unmarshal([]byte(data), &c); err != nil {
+		if err := json.Unmarshal([]byte(body), &c); err != nil {
 			t.Fatalf("oracle: %v", err)
 		}
+		chunks = append(chunks, c)
+	}
+	field := "delta"
+	if !streamed {
+		field = "message"
+	}
+	var e expected
+	var finish string
+	var usage map[string]any
+	byIndex := map[float64]int{}
+	for _, c := range chunks {
 		if e.id == "" {
 			e.id, _ = c["id"].(string)
 			e.model, _ = c["model"].(string)
@@ -54,9 +87,9 @@ func oracle(t *testing.T, body string) expected {
 		for _, ch := range choices {
 			ch := ch.(map[string]any)
 			if fr, _ := ch["finish_reason"].(string); fr != "" {
-				finish = fr
+				finish = strings.ToLower(fr)
 			}
-			d, _ := ch["delta"].(map[string]any)
+			d, _ := ch[field].(map[string]any)
 			for _, k := range []string{"reasoning_content", "reasoning", "reasoning_text"} {
 				if s, _ := d[k].(string); s != "" {
 					e.reasoning += s
@@ -67,9 +100,12 @@ func oracle(t *testing.T, body string) expected {
 				e.text += s
 			}
 			tcs, _ := d["tool_calls"].([]any)
-			for _, tc := range tcs {
+			for pos, tc := range tcs {
 				tc := tc.(map[string]any)
-				idx := tc["index"].(float64)
+				idx := float64(pos) // a plain reply has no index
+				if v, ok := tc["index"].(float64); ok {
+					idx = v
+				}
 				fn, _ := tc["function"].(map[string]any)
 				name, _ := fn["name"].(string)
 				args, _ := fn["arguments"].(string)
@@ -84,27 +120,47 @@ func oracle(t *testing.T, body string) expected {
 			}
 		}
 		if u, ok := c["usage"].(map[string]any); ok {
-			num := func(m map[string]any, k string) int64 { f, _ := m[k].(float64); return int64(f) }
-			pd, _ := u["prompt_tokens_details"].(map[string]any)
-			cd, _ := u["completion_tokens_details"].(map[string]any)
-			p, comp, total, r := num(u, "prompt_tokens"), num(u, "completion_tokens"), num(u, "total_tokens"), num(cd, "reasoning_tokens")
-			if r > 0 && (p+comp+r == total || r > comp) {
-				comp += r // xAI reports reasoning outside completion_tokens
-			}
-			cost, _ := u["cost"].(float64)
-			e.usage = e.usage.Merge(fantasy.Usage{InputTokens: p, OutputTokens: comp, ReasoningTokens: r,
-				CacheReadTokens: num(pd, "cached_tokens"), CacheWriteTokens: num(pd, "cache_write_tokens"), CostUSD: cost})
+			usage = u
 		}
 	}
-	switch {
-	case finish == "tool_calls" || (finish == "stop" || finish == "") && len(e.calls) > 0:
+	if finish != "" {
+		want, ok := finishTable[finish]
+		if !ok {
+			t.Fatalf("oracle: finish_reason %q is not in finishTable", finish)
+		}
+		e.finish = want
+	}
+	// Some servers say "stop" for a turn that ended in tool calls.
+	if len(e.calls) > 0 && (finish == "" || finish == "stop") {
 		e.finish = fantasy.FinishToolCalls
-	case finish == "stop":
-		e.finish = fantasy.FinishStop
-	case finish == "length":
-		e.finish = fantasy.FinishLength
+	}
+	if usage != nil {
+		e.rawUsage = usage
+		e.usage = wantUsage(usage)
 	}
 	return e
+}
+
+// wantUsage reads the wire usage object directly. completion_tokens counts
+// reasoning on most servers and excludes it on xAI, so the output count is
+// total_tokens - prompt_tokens, which is right for both.
+func wantUsage(u map[string]any) fantasy.Usage {
+	num := func(m map[string]any, k string) int64 { f, _ := m[k].(float64); return int64(f) }
+	pd, _ := u["prompt_tokens_details"].(map[string]any)
+	cd, _ := u["completion_tokens_details"].(map[string]any)
+	out := num(u, "completion_tokens")
+	if total := num(u, "total_tokens"); total > 0 {
+		out = total - num(u, "prompt_tokens")
+	}
+	cost, _ := u["cost"].(float64)
+	return fantasy.Usage{
+		InputTokens:      num(u, "prompt_tokens"),
+		OutputTokens:     out,
+		ReasoningTokens:  num(cd, "reasoning_tokens"),
+		CacheReadTokens:  num(pd, "cached_tokens"),
+		CacheWriteTokens: num(pd, "cache_write_tokens"),
+		CostUSD:          cost,
+	}
 }
 
 func check(t *testing.T, got *fantasy.Response, want expected) {
@@ -144,6 +200,23 @@ func check(t *testing.T, got *fantasy.Response, want expected) {
 	}
 	if got.Usage != want.usage {
 		t.Errorf("usage: got %+v want %+v", got.Usage, want.usage)
+	}
+	// Invariants that hold whatever the server's accounting: input counts
+	// the cached tokens, and output counts the reasoning.
+	if u := got.Usage; want.rawUsage != nil {
+		prompt, _ := want.rawUsage["prompt_tokens"].(float64)
+		comp, _ := want.rawUsage["completion_tokens"].(float64)
+		if u.InputTokens != int64(prompt) {
+			t.Errorf("InputTokens %d != prompt_tokens %v", u.InputTokens, prompt)
+		}
+		if u.FreshInputTokens()+u.CacheReadTokens+u.CacheWriteTokens != u.InputTokens {
+			t.Errorf("fresh %d + cache read %d + cache write %d != input %d", u.FreshInputTokens(), u.CacheReadTokens, u.CacheWriteTokens, u.InputTokens)
+		}
+		if u.OutputTokens < u.ReasoningTokens || u.OutputTokens < int64(comp) || u.OutputTokens > int64(comp)+u.ReasoningTokens {
+			t.Errorf("output %d outside [max(completion_tokens %v, reasoning %d), completion + reasoning]", u.OutputTokens, comp, u.ReasoningTokens)
+		}
+	} else if !u.IsZero() {
+		t.Errorf("usage %+v, but the recording has none", u)
 	}
 	if got.Info.ID != want.id || got.Info.Model != want.model {
 		t.Errorf("info: got %q %q want %q %q", got.Info.ID, got.Info.Model, want.id, want.model)
@@ -304,48 +377,79 @@ func knownDiff(d string) string {
 	return ""
 }
 
+// Floors and pins for TestCassettes. A cassette that stops replaying, or a
+// new class or count of request difference, must fail the test rather than
+// shrink what it covers.
+const (
+	wantStreamedReplays = 89 // streamed interactions replayed
+	wantPlainReplays    = 82 // non-streamed interactions replayed
+)
+
+// wantKnown is the exact number of request differences per suppression
+// reason across all cassettes.
+var wantKnown = map[string]int{
+	"v1 always sends function.strict=false; we omit it unless Options.StrictTools is set":                         196,
+	"OpenRouter reasoning_details replay belongs to the openrouter adapter":                                       16,
+	"we replay same-model reasoning as reasoning_content; v1's openrouter adapter used reasoning_details instead": 12,
+	"v1 joined an assistant's text parts with \n; we concatenate them as streamed":                                3,
+}
+
 func TestCassettes(t *testing.T) {
 	var files []string
 	for _, dir := range []string{"TestOpenAICompatibleCommon", "TestOpenAICompatibleThinking", "TestOpenAICommon", "TestOpenRouterCommon"} {
-		f, _ := filepath.Glob(filepath.Join("..", "..", "testdata", "cassettes", dir, "*", "*.json"))
+		f, err := filepath.Glob(filepath.Join("..", "..", "testdata", "cassettes", dir, "*", "*.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		files = append(files, f...)
 	}
 	if len(files) == 0 {
 		t.Fatal("no cassettes")
 	}
 	known := map[string]int{}
-	streams := 0
+	streamed, plain := 0, 0
 	for _, f := range files {
 		is, err := cassette.Load(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(is) == 0 || !strings.HasSuffix(is[0].Request.URL, DefaultPath) {
-			continue
-		}
 		name := strings.TrimSuffix(strings.TrimPrefix(f, filepath.Join("..", "..", "testdata", "cassettes")+"/"), ".json")
 		t.Run(name, func(t *testing.T) {
-			if !is[0].IsStream() {
-				// Non-streamed bodies exercise the Response type instead.
-				for _, in := range is {
-					var r Response
-					if err := json.Unmarshal([]byte(in.Response.Body), &r); err != nil || len(r.Choices) == 0 || r.Usage == nil {
-						t.Fatalf("decode Response: %v (%d choices)", err, len(r.Choices))
-					}
-				}
-				return
+			if len(is) == 0 {
+				t.Fatal("empty cassette")
 			}
+			// A skipped cassette would let the test pass while checking
+			// nothing, so a cassette for another path is an error.
+			for n, in := range is {
+				if !strings.HasSuffix(in.Request.URL, DefaultPath) {
+					t.Fatalf("interaction %d is for %s, not %s", n, in.Request.URL, DefaultPath)
+				}
+				if in.IsStream() != is[0].IsStream() {
+					t.Fatalf("interaction %d mixes streamed and plain replies", n)
+				}
+			}
+			isStream := is[0].IsStream()
 			rp := cassette.NewReplayer(is)
 			c := &Client{Transport: transport.Client{BaseURL: strings.TrimSuffix(is[0].Request.URL, DefaultPath), HTTP: &http.Client{Transport: rp}}}
 			req, _ := firstTurn(t, is[0].Request.Body)
 			for n := range is {
-				streams++
+				// The client always asks for a stream; a server that ignores
+				// that sends one JSON reply, which is what plain cassettes
+				// hold, so both go through Stream.
 				resp, err := fantasy.Collect(c.Stream(t.Context(), req))
 				if err != nil {
 					t.Fatalf("turn %d: %v", n, err)
 				}
-				check(t, resp, oracle(t, is[n].Response.Body))
+				if isStream {
+					streamed++
+				} else {
+					plain++
+				}
+				check(t, resp, oracle(t, is[n].Response.Body, isStream))
 				for _, d := range diffRequest(rp.Sent[n], []byte(is[n].Request.Body)) {
+					if !isStream && (strings.HasPrefix(d, "stream:") || strings.HasPrefix(d, "stream_options")) {
+						continue // v1 asked for a plain reply; we always stream
+					}
 					if why := knownDiff(d); why != "" {
 						known[why]++
 						continue
@@ -362,11 +466,14 @@ func TestCassettes(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("replayed %d streams", streams)
-	whys := slices.Collect(maps.Keys(known))
-	sort.Strings(whys)
-	for _, why := range whys {
-		t.Logf("known request difference x%d: %s", known[why], why)
+	if streamed < wantStreamedReplays {
+		t.Errorf("replayed %d streamed interactions, want at least %d", streamed, wantStreamedReplays)
+	}
+	if plain < wantPlainReplays {
+		t.Errorf("replayed %d plain interactions, want at least %d", plain, wantPlainReplays)
+	}
+	if !maps.Equal(known, wantKnown) {
+		t.Errorf("suppressed request differences changed:\n got %v\nwant %v", known, wantKnown)
 	}
 }
 

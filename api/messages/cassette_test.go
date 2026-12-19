@@ -221,13 +221,28 @@ func toolResults(t *testing.T, body string) []string {
 	return out
 }
 
+// finishTable is what each recorded stop_reason must map to, written out
+// so that a wrong mapping in the decoder fails instead of agreeing with
+// itself. A stop_reason missing here fails the test.
+var finishTable = map[string]fantasy.FinishReason{
+	"end_turn":      fantasy.FinishStop,
+	"stop_sequence": fantasy.FinishStop,
+	"tool_use":      fantasy.FinishToolCalls,
+	"max_tokens":    fantasy.FinishLength,
+	"refusal":       fantasy.FinishContentFilter,
+}
+
 func compareEvents(t *testing.T, got *fantasy.Response, want expected) {
 	t.Helper()
 	if got.Info.ID != want.id || got.Info.Model != want.model {
 		t.Errorf("info = %q %q, want %q %q", got.Info.ID, got.Info.Model, want.id, want.model)
 	}
-	if got.Finish != finishReason(want.finish) || got.Finish == fantasy.FinishUnknown {
-		t.Errorf("finish = %v, want %s", got.Finish, want.finish)
+	wantFinish, ok := finishTable[want.finish]
+	if !ok {
+		t.Fatalf("recorded stop_reason %q is not in finishTable", want.finish)
+	}
+	if got.Finish != wantFinish {
+		t.Errorf("finish = %v, want %v (stop_reason %s)", got.Finish, wantFinish, want.finish)
 	}
 	if got.Usage != want.usage {
 		t.Errorf("usage = %+v, want %+v", got.Usage, want.usage)

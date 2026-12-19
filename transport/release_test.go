@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,8 +22,18 @@ type releaseCounter struct {
 	buf  []byte
 }
 
-func newReleaseCounter(buf []byte) *releaseCounter {
-	return &releaseCounter{done: make(chan struct{}), buf: buf}
+// newReleaseCounter also checks, when the test ends, that release was
+// called exactly once. A second call has no deadline to be waited out, so
+// that check runs at the end of the test, when every call the test caused
+// has been made, and its outcome does not depend on timing.
+func newReleaseCounter(t *testing.T, buf []byte) *releaseCounter {
+	r := &releaseCounter{done: make(chan struct{}), buf: buf}
+	t.Cleanup(func() {
+		if n := r.n.Load(); n != 1 {
+			t.Errorf("release called %d times", n)
+		}
+	})
+	return r
 }
 
 func (r *releaseCounter) release() {
@@ -36,12 +47,8 @@ func (r *releaseCounter) wait(t *testing.T) {
 	t.Helper()
 	select {
 	case <-r.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(5 * time.Second): // only bounds a hang
 		t.Fatal("release never called")
-	}
-	time.Sleep(20 * time.Millisecond)
-	if n := r.n.Load(); n != 1 {
-		t.Fatalf("release called %d times", n)
 	}
 }
 
@@ -85,7 +92,7 @@ func TestPostRelease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			buf := bytes.Clone(big)
-			rc := newReleaseCounter(buf)
+			rc := newReleaseCounter(t, buf)
 			resp, err := tc.client.Post(tc.ctx, "test", tc.path, buf, tc.header, rc.release)
 			if tc.ok {
 				if err != nil {
@@ -103,7 +110,7 @@ func TestPostRelease(t *testing.T) {
 func TestPostReleaseOnAuthPanic(t *testing.T) {
 	for _, compress := range []Compressor{nil, new(Gzip)} {
 		buf := bytes.Repeat([]byte("x"), 4096)
-		rc := newReleaseCounter(buf)
+		rc := newReleaseCounter(t, buf)
 		c := &Client{BaseURL: "http://127.0.0.1:1", Compress: compress, Auth: AuthFunc(func(context.Context, *http.Request, []byte) error {
 			panic("signer bug")
 		})}
@@ -128,6 +135,11 @@ type lateReader struct {
 	status   []int // per attempt
 	attempts int
 	read     chan struct{}
+	// upload is closed by the test when the late upload may begin: after
+	// it has checked that nothing was released while the upload was
+	// still pending.
+	upload chan struct{}
+	wg     sync.WaitGroup
 }
 
 func (l *lateReader) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -138,8 +150,12 @@ func (l *lateReader) RoundTrip(req *http.Request) (*http.Response, error) {
 		io.Copy(io.Discard, req.Body)
 		req.Body.Close()
 	} else {
-		go func() {
-			time.Sleep(50 * time.Millisecond)
+		l.wg.Go(func() {
+			select {
+			case <-l.upload:
+			case <-l.t.Context().Done(): // the test failed before starting it
+				return
+			}
 			if l.rc.n.Load() != 0 {
 				l.t.Error("released before the body was read")
 			}
@@ -149,7 +165,7 @@ func (l *lateReader) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			req.Body.Close()
 			close(l.read)
-		}()
+		})
 	}
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
 }
@@ -166,8 +182,11 @@ func TestPostReleaseAfterLateUpload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			buf := bytes.Clone(big)
-			rc := newReleaseCounter(buf)
-			lr := &lateReader{t: t, want: big, rc: rc, status: tc.status, read: make(chan struct{})}
+			rc := newReleaseCounter(t, buf)
+			lr := &lateReader{t: t, want: big, rc: rc, status: tc.status, read: make(chan struct{}), upload: make(chan struct{})}
+			// The upload goroutine reports with t, so it must be done
+			// before the test is.
+			t.Cleanup(lr.wg.Wait)
 			c := &Client{BaseURL: "http://x", HTTP: &http.Client{Transport: lr}, Compress: tc.compress}
 			resp, err := c.Post(t.Context(), "test", "/", buf, nil, rc.release)
 			if err != nil {
@@ -177,6 +196,7 @@ func TestPostReleaseAfterLateUpload(t *testing.T) {
 			if rc.n.Load() != 0 {
 				t.Fatal("released while the upload was still pending")
 			}
+			close(lr.upload)
 			<-lr.read
 			rc.wait(t)
 			if lr.attempts != len(tc.status) {

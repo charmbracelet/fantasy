@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -249,19 +250,27 @@ func TestKeepaliveIgnoredByCollect(t *testing.T) {
 }
 
 // Keepalives keep an idle timer alive: each gap here is shorter than the
-// budget, but the gap between real events is longer.
+// budget, but the gap between real events is longer. The virtual clock
+// makes the arithmetic exact: events at 30, 60, 90, 120 and 150ms against
+// a 60ms budget, and 150ms in all.
 func TestIdleTimeoutKeepalive(t *testing.T) {
-	const d = 60 * time.Millisecond
-	ka := step{ev: Event{Kind: EventKeepalive}, wait: d / 2}
-	steps := []step{ev(EventStart), ka, ka, ka, ka, {ev: Event{Kind: EventFinish}, wait: d / 2}}
-	kinds, err := drain(WithIdleTimeout(d, d)(&script{attempts: [][]step{steps}}), t.Context(), &Request{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []EventKind{EventStart, EventKeepalive, EventKeepalive, EventKeepalive, EventKeepalive, EventFinish}
-	if !slices.Equal(kinds, want) {
-		t.Errorf("kinds %v", kinds)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const d = 60 * time.Millisecond
+		ka := step{ev: Event{Kind: EventKeepalive}, wait: d / 2}
+		steps := []step{ev(EventStart), ka, ka, ka, ka, {ev: Event{Kind: EventFinish}, wait: d / 2}}
+		start := time.Now()
+		kinds, err := drain(WithIdleTimeout(d, d)(&script{attempts: [][]step{steps}}), t.Context(), &Request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []EventKind{EventStart, EventKeepalive, EventKeepalive, EventKeepalive, EventKeepalive, EventFinish}
+		if !slices.Equal(kinds, want) {
+			t.Errorf("kinds %v", kinds)
+		}
+		if got := time.Since(start); got != 5*d/2 {
+			t.Errorf("stream took %v of virtual time, want %v: a keepalive did not pass at its time", got, 5*d/2)
+		}
+	})
 }
 
 // A keepalive before output is passed on and does not count as output:

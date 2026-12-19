@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"iter"
-	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -359,19 +360,23 @@ func TestIdleTimeout(t *testing.T) {
 		{"no between limit", short, 0, []step{ev(EventStart), late(EventPartStart), ev(EventFinish)}, []EventKind{EventStart, EventPartStart, EventFinish}, ""},
 		{"no between limit, first fires", short, 0, []step{late(EventStart)}, nil, "no first event within 20ms"},
 	} {
+		// A bubble's clock only moves when every goroutine is blocked, so
+		// each wait below is exact and no scheduler delay can fire a timer.
 		t.Run(tc.name, func(t *testing.T) {
-			kinds, err := drain(WithIdleTimeout(tc.first, tc.between)(&script{attempts: [][]step{tc.steps}}), t.Context(), &Request{})
-			if !slices.Equal(kinds, tc.want) {
-				t.Errorf("kinds %v, want %v", kinds, tc.want)
-			}
-			if errors.Is(err, ErrIdleTimeout) != (tc.msg != "") {
-				t.Fatalf("err %v", err)
-			}
-			if tc.msg != "" {
-				if e, _ := errors.AsType[*Error](err); e.Kind != ErrTransient || e.API != "fake" || e.Message != tc.msg {
-					t.Fatalf("idle error %+v", e)
+			synctest.Test(t, func(t *testing.T) {
+				kinds, err := drain(WithIdleTimeout(tc.first, tc.between)(&script{attempts: [][]step{tc.steps}}), t.Context(), &Request{})
+				if !slices.Equal(kinds, tc.want) {
+					t.Errorf("kinds %v, want %v", kinds, tc.want)
 				}
-			}
+				if errors.Is(err, ErrIdleTimeout) != (tc.msg != "") {
+					t.Fatalf("err %v", err)
+				}
+				if tc.msg != "" {
+					if e, _ := errors.AsType[*Error](err); e.Kind != ErrTransient || e.API != "fake" || e.Message != tc.msg {
+						t.Fatalf("idle error %+v", e)
+					}
+				}
+			})
 		})
 	}
 	s := &script{attempts: [][]step{finishSteps()}}
@@ -380,64 +385,85 @@ func TestIdleTimeout(t *testing.T) {
 	}
 }
 
-// The caller's time with an event is not the model's silence.
+// The caller's time with an event is not the model's silence. On the
+// virtual clock the consumer sleeps three budgets with each event in hand;
+// a timer left running while it did would have fired by the next event.
 func TestIdleTimeoutSlowConsumer(t *testing.T) {
-	const d = 10 * time.Millisecond
-	m := WithIdleTimeout(d, d)(&script{attempts: [][]step{finishSteps()}})
-	for _, err := range m.Stream(t.Context(), &Request{}) {
-		if err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		const d = 10 * time.Millisecond
+		m := WithIdleTimeout(d, d)(&script{attempts: [][]step{finishSteps()}})
+		n := 0
+		for _, err := range m.Stream(t.Context(), &Request{}) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			n++
+			time.Sleep(3 * d)
 		}
-		time.Sleep(3 * d)
-	}
+		if n != len(finishSteps()) {
+			t.Errorf("%d events, want %d", n, len(finishSteps()))
+		}
+	})
 }
 
 func TestIdleTimeoutParentCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	time.AfterFunc(10*time.Millisecond, cancel)
-	_, err := drain(WithIdleTimeout(time.Hour, time.Hour)(&script{attempts: [][]step{{hang}}}), ctx, &Request{})
-	if errors.Is(err, ErrIdleTimeout) || KindOf(err) != ErrCanceled {
-		t.Fatalf("err %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(10*time.Millisecond, cancel)
+		_, err := drain(WithIdleTimeout(time.Hour, time.Hour)(&script{attempts: [][]step{{hang}}}), ctx, &Request{})
+		if errors.Is(err, ErrIdleTimeout) || KindOf(err) != ErrCanceled {
+			t.Fatalf("err %v", err)
+		}
+	})
 }
 
+// Every stream, finished or stalled, leaves nothing behind. A bubble ends
+// only when all its goroutines have, and fails if any is stuck, so a
+// timer goroutine or a blocked attempt that outlived its stream fails
+// here, without counting the process's other goroutines.
 func TestIdleTimeoutNoLeak(t *testing.T) {
-	before := runtime.NumGoroutine()
-	var wg sync.WaitGroup
-	for i := range 50 {
-		wg.Go(func() {
-			steps := finishSteps()
-			if i%2 == 0 {
-				steps = []step{ev(EventStart), hang}
-			}
-			drain(WithIdleTimeout(5*time.Millisecond, 5*time.Millisecond)(&script{attempts: [][]step{steps}}), context.Background(), &Request{})
-		})
-	}
-	wg.Wait()
-	deadline := time.Now().Add(2 * time.Second)
-	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if n := runtime.NumGoroutine(); n > before {
-		t.Fatalf("%d goroutines, %d before", n, before)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var wg sync.WaitGroup
+		var timedOut, finished atomic.Int32
+		for i := range 50 {
+			wg.Go(func() {
+				steps := finishSteps()
+				if i%2 == 0 {
+					steps = []step{ev(EventStart), hang}
+				}
+				_, err := drain(WithIdleTimeout(5*time.Millisecond, 5*time.Millisecond)(&script{attempts: [][]step{steps}}), context.Background(), &Request{})
+				if errors.Is(err, ErrIdleTimeout) {
+					timedOut.Add(1)
+				} else if err == nil {
+					finished.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		synctest.Wait() // every goroutine but this one is blocked or gone
+		if timedOut.Load() != 25 || finished.Load() != 25 {
+			t.Errorf("%d timed out and %d finished, want 25 each", timedOut.Load(), finished.Load())
+		}
+	})
 }
 
 func TestRetryIdleCompose(t *testing.T) {
-	const d = 50 * time.Millisecond
-	// An attempt that stalls before output is retried.
-	s := &script{attempts: [][]step{{ev(EventStart), hang}, finishSteps()}}
-	m := Wrap(s, WithRetry(fast), WithIdleTimeout(d, d))
-	r, err := Generate(t.Context(), m, &Request{})
-	if err != nil || s.calls() != 2 || r.Finish != FinishStop {
-		t.Fatalf("calls %d, err %v", s.calls(), err)
-	}
-	// One that stalls after output is not.
-	s = &script{attempts: [][]step{{ev(EventStart), ev(EventPartStart), hang}, finishSteps()}}
-	_, err = drain(Wrap(s, WithRetry(fast), WithIdleTimeout(d, d)), t.Context(), &Request{})
-	if s.calls() != 1 || !errors.Is(err, ErrIdleTimeout) {
-		t.Fatalf("calls %d, err %v", s.calls(), err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const d = 50 * time.Millisecond
+		// An attempt that stalls before output is retried.
+		s := &script{attempts: [][]step{{ev(EventStart), hang}, finishSteps()}}
+		m := Wrap(s, WithRetry(fast), WithIdleTimeout(d, d))
+		r, err := Generate(t.Context(), m, &Request{})
+		if err != nil || s.calls() != 2 || r.Finish != FinishStop {
+			t.Fatalf("calls %d, err %v", s.calls(), err)
+		}
+		// One that stalls after output is not.
+		s = &script{attempts: [][]step{{ev(EventStart), ev(EventPartStart), hang}, finishSteps()}}
+		_, err = drain(Wrap(s, WithRetry(fast), WithIdleTimeout(d, d)), t.Context(), &Request{})
+		if s.calls() != 1 || !errors.Is(err, ErrIdleTimeout) {
+			t.Fatalf("calls %d, err %v", s.calls(), err)
+		}
+	})
 }
 
 // userMW is middleware written the recommended way: a struct with Unwrap.

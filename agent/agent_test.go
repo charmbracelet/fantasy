@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,7 +20,8 @@ type pathIn struct {
 }
 
 func TestToolExecution(t *testing.T) {
-	var inFlight, peakPar, serialRunning atomic.Int32
+	var inFlight, peakPar, serialRunning, arrived atomic.Int32
+	bothIn := make(chan struct{}) // closed once both parallel reads are running
 	var mu sync.Mutex
 	var serialOrder []string
 	read := NewTool("read", "read a file", func(ctx context.Context, in pathIn) (string, error) {
@@ -27,7 +29,18 @@ func TestToolExecution(t *testing.T) {
 		defer inFlight.Add(-1)
 		for p := peakPar.Load(); n > p && !peakPar.CompareAndSwap(p, n); p = peakPar.Load() {
 		}
-		time.Sleep(20 * time.Millisecond)
+		// A barrier, not a sleep: each read waits until the other is
+		// inside too, so they overlap if and only if the agent runs them
+		// together. A serial agent fails after the timeout, not by luck.
+		if arrived.Add(1) == 2 {
+			close(bothIn)
+		}
+		select {
+		case <-bothIn:
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			t.Error("the other parallel read never started")
+		}
 		return "contents of " + in.Path, nil
 	})
 	read.Parallel = true
@@ -43,7 +56,7 @@ func TestToolExecution(t *testing.T) {
 		if err := Confirm(ctx, "diff for "+in.Path); err != nil {
 			return Result{}, err
 		}
-		time.Sleep(10 * time.Millisecond)
+		runtime.Gosched() // a moment for an overlapping serial tool to show
 		return Result{Parts: []fantasy.Part{fantasy.TextPart("edited " + in.Path)}, Meta: in.Path}, nil
 	})
 
@@ -116,8 +129,8 @@ func TestToolExecution(t *testing.T) {
 	}
 	t.Logf("events: %v", kinds)
 
-	if peakPar.Load() < 2 {
-		t.Errorf("parallel reads never overlapped (peak %d)", peakPar.Load())
+	if peakPar.Load() != 2 {
+		t.Errorf("parallel reads overlapped %d at most, want 2", peakPar.Load())
 	}
 	if fmt.Sprint(serialOrder) != "[a.go b.go]" {
 		t.Errorf("serial order %v", serialOrder)
@@ -472,9 +485,11 @@ func TestStreamError(t *testing.T) {
 func TestPolicyRunsPerCall(t *testing.T) {
 	// Both policies must be inside at once to pass the barrier, so they
 	// cannot run serially on the dispatcher. The second serial call's
-	// policy finishes first, but the tools still run in call order.
+	// policy finishes first (the first waits for it), but the tools still
+	// run in call order.
 	var barrier sync.WaitGroup
 	barrier.Add(2)
+	secondDone := make(chan struct{})
 	var mu sync.Mutex
 	var order []string
 	rec := Tool{Name: "rec", Run: func(_ context.Context, c fantasy.ToolCall) (Result, error) {
@@ -490,9 +505,10 @@ func TestPolicyRunsPerCall(t *testing.T) {
 			barrier.Done()
 			barrier.Wait()
 			if c.ID == "1" {
-				time.Sleep(10 * time.Millisecond)
+				<-secondDone
 				return Decision{Input: []byte(`{"v":"rewritten"}`)}
 			}
+			defer close(secondDone)
 			return Decision{}
 		},
 	}

@@ -52,6 +52,10 @@ func TestPost(t *testing.T) {
 // TestTimeouts: an http.Client timeout is transient (worth retrying), a
 // caller's deadline or cancellation is ErrCanceled, while connecting or
 // while reading the body.
+//
+// Each outcome is the same whenever the timer fires (before the headers,
+// in the body, or before the request is even sent), so the timers are a
+// few milliseconds: nothing here depends on how long the server takes.
 func TestTimeouts(t *testing.T) {
 	stall := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,18 +82,18 @@ func TestTimeouts(t *testing.T) {
 	for _, path := range []string{"/headers", "/body"} {
 		t.Run(path, func(t *testing.T) {
 			hc := *srv.Client()
-			hc.Timeout = 50 * time.Millisecond
+			hc.Timeout = 5 * time.Millisecond
 			err := read(t, &Client{BaseURL: srv.URL, HTTP: &hc}, t.Context(), path)
 			if fe, ok := errors.AsType[*fantasy.Error](err); !ok || fe.Kind != fantasy.ErrTransient || fe.API != "test" {
 				t.Errorf("client timeout: got %v, want transient", err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
 			defer cancel()
 			if err := read(t, &Client{BaseURL: srv.URL, HTTP: srv.Client()}, ctx, path); fantasy.KindOf(err) != fantasy.ErrCanceled {
 				t.Errorf("caller deadline: got %v, want canceled", err)
 			}
 			ctx, cancel = context.WithCancel(t.Context())
-			time.AfterFunc(50*time.Millisecond, cancel)
+			time.AfterFunc(5*time.Millisecond, cancel)
 			if err := read(t, &Client{BaseURL: srv.URL, HTTP: srv.Client()}, ctx, path); fantasy.KindOf(err) != fantasy.ErrCanceled {
 				t.Errorf("caller cancel: got %v, want canceled", err)
 			}

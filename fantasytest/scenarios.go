@@ -233,7 +233,7 @@ func toolScenario(e *env) {
 	if len(reqs) < 2 || !hasToolResult(reqs[1].Messages, ds[0].Call.ID, "40 C and sunny") {
 		e.T.Errorf("second request lacks the tool result")
 	}
-	if w := e.Wire(); len(w) >= 2 && (!bytes.Contains(w[1], []byte(strconv.Quote(ds[0].Call.ID))) || !bytes.Contains(w[1], []byte("40 C and sunny"))) {
+	if w := e.wire("the tool result is sent"); len(w) >= 2 && (!bytes.Contains(w[1], []byte(strconv.Quote(ds[0].Call.ID))) || !bytes.Contains(w[1], []byte("40 C and sunny"))) {
 		e.T.Errorf("second request body lacks the tool result")
 	}
 }
@@ -337,7 +337,7 @@ func (e *env) thinkThenAdd(question, want string) *agent.State {
 		e.T.Logf("first reply's reasoning is blank")
 		return s
 	}
-	if w := e.Wire(); len(w) >= 2 && !sentHas(w[1], sigs[0]) {
+	if w := e.wire("the reasoning is replayed"); len(w) >= 2 && !sentHas(w[1], sigs[0]) {
 		e.T.Errorf("second request body does not replay the reasoning")
 	}
 	return s
@@ -375,7 +375,10 @@ func thinkingPersistScenario(e *env) {
 	if reqs := e.Requests(); len(reqs) <= n || !carriesReasoning(reqs[n].Messages, history) {
 		e.T.Errorf("follow-up request does not carry the persisted reasoning")
 	}
-	if w := e.Wire(); len(w) > n && len(sigs) > 0 && !sentHas(w[n], sigs[0]) {
+	if len(sigs) == 0 {
+		return
+	}
+	if w := e.wire("the persisted reasoning is replayed"); len(w) > n && !sentHas(w[n], sigs[0]) {
 		e.T.Errorf("follow-up request body does not replay the persisted reasoning")
 	}
 }

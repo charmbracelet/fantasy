@@ -24,6 +24,10 @@ func patterned(n, k int, seed uint64) []byte {
 func encodeWithScratch(t *testing.T, s *prefixScratch, chunks [][]byte, body []byte, k int) ([]byte, bool) {
 	t.Helper()
 	prefixPool = sync.Pool{New: func() any { return s }}
+	// The pool is a package global: leave a fresh one behind, or every
+	// later encode (in this run or the next -count iteration) would get
+	// this one scratch from New and share it across goroutines.
+	t.Cleanup(func() { prefixPool = sync.Pool{} })
 	return encodePrefixed(nil, chunks, body, k)
 }
 

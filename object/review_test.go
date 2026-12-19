@@ -30,13 +30,21 @@ func invalidRequest(t *testing.T, err error, param, msg string) {
 }
 
 // 1. An abandoned stream must not pin a goroutine and the model's response.
+// The signal is the model's own: each response's deferred close reports
+// on a channel, so the test waits for exactly that event (the GC runs on
+// a ticker until it has come 100 times) and counts no goroutines.
 func TestAbandonedStreamsAreReclaimed(t *testing.T) {
+	const streams = 100
 	var open atomic.Int32
+	closed := make(chan struct{}, streams)
 	m := fantasy.ModelFunc(func(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 		inner := newFake(streamTurn(chunks(profileJSON, 5), "", fantasy.FinishStop)).Stream(ctx, req)
 		return func(yield func(fantasy.Event, error) bool) {
 			open.Add(1)
-			defer open.Add(-1) // stands for closing the HTTP body
+			defer func() { // stands for closing the HTTP body
+				open.Add(-1)
+				closed <- struct{}{}
+			}()
 			for ev, err := range inner {
 				if !yield(ev, err) {
 					return
@@ -44,22 +52,30 @@ func TestAbandonedStreamsAreReclaimed(t *testing.T) {
 			}
 		}
 	})
-	base := runtime.NumGoroutine()
-	for range 100 {
+	for range streams {
 		s := Stream[profile](t.Context(), m, Call{Request: template(), Mode: ModeNative})
 		for range s.Partial() {
 			break
 		}
 	}
-	var goroutines int
-	for range 250 {
-		runtime.GC()
-		if goroutines = runtime.NumGoroutine(); open.Load() == 0 && goroutines <= base+2 {
-			return
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	// Only a bound on a hang: reclaiming takes a few GC cycles.
+	deadline := time.NewTimer(time.Minute)
+	defer deadline.Stop()
+	for reclaimed := 0; reclaimed < streams; {
+		select {
+		case <-closed:
+			reclaimed++
+		case <-tick.C:
+			runtime.GC()
+		case <-deadline.C:
+			t.Fatalf("%d of %d abandoned streams reclaimed, %d responses still open", reclaimed, streams, open.Load())
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Errorf("after 100 abandoned streams: %d goroutines (started with %d), %d responses still open", goroutines, base, open.Load())
+	if n := open.Load(); n != 0 {
+		t.Errorf("%d responses still open", n)
+	}
 }
 
 // 9. Close ends the call with a cause callers can match.

@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"testing"
-	"time"
 )
 
 // bigDoc is an object of about size bytes: a list of records with
@@ -67,10 +66,35 @@ func BenchmarkCloserFold(b *testing.B) {
 	}
 }
 
+// foldWork feeds the deltas and returns the bytes the scanner had to
+// examine: each feed scans its delta plus whatever the previous feed left
+// unverified in the current token (the closer's scanned field is how far
+// the token is verified, so only the tail beyond it is looked at again),
+// and the most any one feed left over. This is the cost the closer's doc
+// promises to keep O(delta), counted instead of timed.
+func foldWork(c *closer, ds []string) (scanned, maxCarry int) {
+	carry := 0
+	for _, d := range ds {
+		scanned += len(d) + carry
+		if err := c.feed(d); err != nil {
+			panic(err)
+		}
+		c.closed()
+		carry = len(c.buf) - c.off - c.scanned
+		maxCarry = max(maxCarry, carry)
+	}
+	return scanned, maxCarry
+}
+
 // TestCloserFoldCost checks the properties the benchmark measures, with
 // numbers that fail loudly: no allocation per byte or per delta once the
-// buffers have grown, and time linear in the document, not quadratic.
+// buffers have grown, and work linear in the document, not quadratic.
+// Work is counted in bytes scanned, not timed, so the result does not
+// depend on the machine or its load.
 func TestCloserFoldCost(t *testing.T) {
+	// A token is verified as it arrives; what a feed leaves unverified is
+	// at most a partial literal, number or escape.
+	const maxCarry = 16
 	for _, tc := range []struct {
 		name string
 		doc  []byte
@@ -85,22 +109,20 @@ func TestCloserFoldCost(t *testing.T) {
 		if allocs > 5 { // 5000 deltas: any per-delta allocation shows
 			t.Errorf("%s: %.0f allocations folding %d deltas of %d bytes", tc.name, allocs, len(ds), len(tc.doc))
 		}
-		time1 := timeFold(tc.doc, 5000)
-		// The same document in 4x as many deltas must not cost 4x as much
-		// per byte: scanning is O(delta), so total time is about equal.
-		time4 := timeFold(tc.doc, 20000)
-		if time4 > 8*time1+50*time.Millisecond {
-			t.Errorf("%s: 20000 deltas took %v, 5000 took %v: cost depends on the delta count", tc.name, time4, time1)
+		// The same document in 4x as many deltas must not cost more to
+		// scan: each byte is examined once, plus a bounded tail per feed.
+		for _, n := range []int{5000, 20000} {
+			ds := deltas(tc.doc, n)
+			c.reset()
+			work, carry := foldWork(c, ds)
+			if carry > maxCarry {
+				t.Errorf("%s, %d deltas: a feed left %d bytes of one token unverified (limit %d): they are scanned again", tc.name, n, carry, maxCarry)
+			}
+			if limit := len(tc.doc) + len(ds)*maxCarry; work > limit {
+				t.Errorf("%s, %d deltas: scanned %d bytes for a %d-byte document (limit %d): cost depends on the delta count", tc.name, n, work, len(tc.doc), limit)
+			}
 		}
 	}
-}
-
-func timeFold(doc []byte, n int) time.Duration {
-	ds := deltas(doc, n)
-	c, _ := newCloser(nil)
-	start := time.Now()
-	foldAll(c, ds)
-	return time.Since(start)
 }
 
 func TestBigDocClosesToItself(t *testing.T) {

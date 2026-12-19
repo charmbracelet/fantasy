@@ -9,18 +9,40 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	brrr "github.com/molecule-man/go-brrr"
 )
 
+// stallReader serves first, then signals on stalled that the handler has
+// asked for more, and blocks that read until release closes.
+type stallReader struct {
+	first   []byte
+	stalled chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *stallReader) Read(p []byte) (int, error) {
+	if len(r.first) > 0 {
+		n := copy(p, r.first)
+		r.first = r.first[n:]
+		return n, nil
+	}
+	r.once.Do(func() { close(r.stalled) })
+	<-r.release
+	return 0, io.ErrUnexpectedEOF
+}
+
 // allocatedWhileStalled sends hdr+first through h with a body that then
-// stalls, and reports bytes allocated by the time the stall is reached.
+// stalls, and reports bytes allocated by the time the handler has read
+// all of first and is waiting for more. The handler itself reports that,
+// so there is no guess at how long it takes.
 func allocatedWhileStalled(t *testing.T, h http.Handler, enc string, claimed int64, first []byte, hdr http.Header) uint64 {
 	t.Helper()
-	pr, pw := io.Pipe()
-	req := httptest.NewRequest(http.MethodPost, "/", pr)
+	body := &stallReader{first: first, stalled: make(chan struct{}), release: make(chan struct{})}
+	req := httptest.NewRequest(http.MethodPost, "/", body)
 	req.ContentLength = claimed
 	req.Header.Set("Content-Encoding", enc)
 	for k, v := range hdr {
@@ -31,13 +53,15 @@ func allocatedWhileStalled(t *testing.T, h http.Handler, enc string, claimed int
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	go func() {
+		defer close(done)
 		h.ServeHTTP(httptest.NewRecorder(), req)
-		close(done)
 	}()
-	pw.Write(first)
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-body.stalled:
+	case <-done: // the handler gave up on its own, which allocates no more
+	}
 	runtime.ReadMemStats(&after)
-	pw.CloseWithError(io.ErrUnexpectedEOF)
+	close(body.release)
 	<-done
 	return after.TotalAlloc - before.TotalAlloc
 }

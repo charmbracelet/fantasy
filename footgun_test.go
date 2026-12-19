@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -205,11 +206,13 @@ func TestWrapIdleRetryOrder(t *testing.T) {
 		{"idle first", []Middleware{WithIdleTimeout(d, d), WithRetry(fast)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &script{attempts: [][]step{{ev(EventStart), hang}, {ev(EventStart), hang}, finishSteps()}}
-			r, err := Generate(t.Context(), Wrap(s, tc.mw...), &Request{})
-			if err != nil || s.calls() != 3 || r.Finish != FinishStop {
-				t.Fatalf("calls %d, err %v, finish %v", s.calls(), err, r.Finish)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				s := &script{attempts: [][]step{{ev(EventStart), hang}, {ev(EventStart), hang}, finishSteps()}}
+				r, err := Generate(t.Context(), Wrap(s, tc.mw...), &Request{})
+				if err != nil || s.calls() != 3 || r.Finish != FinishStop {
+					t.Fatalf("calls %d, err %v, finish %v", s.calls(), err, r.Finish)
+				}
+			})
 		})
 	}
 }

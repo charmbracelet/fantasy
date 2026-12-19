@@ -140,6 +140,9 @@ func Conformance(t *testing.T, tg Target) {
 			}
 			e := newEnv(t, &tg, sc.name)
 			sc.run(e)
+			if e.wireSkips > 0 {
+				t.Logf("%s: %d wire check(s) skipped", sc.name, e.wireSkips)
+			}
 			if b := e.Sent(); tg.CheckRequests != nil && len(b) > 0 && !t.Failed() {
 				tg.CheckRequests(t, sc.name, b)
 			}
@@ -189,6 +192,9 @@ type env struct {
 	mu   sync.Mutex
 	reqs []fantasy.Request
 	logs [][]fantasy.Event
+	// wireSkips counts the wire-level assertions that could not be made
+	// because Wire had no one-to-one request bodies.
+	wireSkips int
 }
 
 func newEnv(t *testing.T, tg *Target, scenario string) *env {
@@ -253,6 +259,24 @@ func (e *env) Wire() [][]byte {
 		return nil
 	}
 	return b
+}
+
+// wire is Wire for a scenario that asserts on the wire: it returns the
+// bodies, or nil after recording the skipped assertion. A target replaying
+// its own cassettes does send HTTP requests, so there a missing or
+// mismatched set of bodies means the assertion would pass without
+// checking anything, and it fails the scenario instead.
+func (e *env) wire(what string) [][]byte {
+	if w := e.Wire(); w != nil {
+		return w
+	}
+	e.wireSkips++
+	if e.Target.Dir != "" && !Recording() {
+		e.T.Errorf("cannot check that %s on the wire: %d HTTP requests for %d model calls", what, len(e.Sent()), len(e.Requests()))
+	} else {
+		e.T.Logf("wire check skipped (%s): %d HTTP requests for %d model calls", what, len(e.Sent()), len(e.Requests()))
+	}
+	return nil
 }
 
 // Requests returns the fantasy requests of every model call so far.

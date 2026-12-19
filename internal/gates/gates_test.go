@@ -194,6 +194,39 @@ func TestBinarySize(t *testing.T) {
 	}
 }
 
+// TestObjectOverChatcompletions bounds what package object adds to a
+// program that already talks to a model: the same chat-completions
+// client, plus Call and Generate[T] for a two-field struct, ModeAuto.
+// Measured 671 KiB over chatcompletions (999 KiB over the bare net/http
+// baseline against chatcompletions' 328; budgets 700 and 1040). Most of it is not object's own: decoding a reply
+// into T with encoding/json/v2 links its reflective arshal machinery,
+// about 540 KiB for any program that unmarshals into a struct (a bare
+// json.Unmarshal into the same struct measures +540 KiB, and the
+// agent's typed tools pay it too). Object itself, with the schema
+// generator, jsonrepair, the partial-JSON closer and the validator, adds
+// about 150 KiB on top (file size of otherwise identical programs). The
+// limit leaves 4% headroom.
+func TestObjectOverChatcompletions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds binaries")
+	}
+	dir := t.TempDir()
+	size := func(name string) int64 {
+		out := filepath.Join(dir, name)
+		goCmd(t, ".", "build", "-trimpath", "-ldflags=-s -w", "-o", out, "./testdata/size/"+name)
+		return sectionBytes(t, out)
+	}
+	base, obj := size("baseline"), size("object")
+	over := obj - size("chatcompletions")
+	t.Logf("object: baseline + %d KiB (budget 1040), %d KiB over chatcompletions (budget 700)", (obj-base)>>10, over>>10)
+	if obj-base > 1040<<10 {
+		t.Errorf("object is %d KiB over the baseline, budget 1040 KiB", (obj-base)>>10)
+	}
+	if over > 700<<10 {
+		t.Errorf("object adds %d KiB to chatcompletions, over the 700 KiB budget", over>>10)
+	}
+}
+
 // sectionBytes sums the loaded sections of a binary. File size moves in
 // whole pages, which hides small changes and turns tiny ones into jumps.
 func sectionBytes(t *testing.T, path string) int64 {

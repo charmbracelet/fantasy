@@ -24,8 +24,33 @@ import (
 	"encoding/json/jsontext"
 	"maps"
 
+	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
+
+// Get returns a pooled encoding buffer and the EncodeCache state to encode
+// with when ec is free: state is nil and unlock nil when there is no cache,
+// it is in use, or its state belongs to another encoder, and the encoder
+// then writes without it. unlock, when non-nil, must be deferred.
+func Get(p *jsonw.Pool, ec *fantasy.EncodeCache) (b *jsonw.Buffer, state any, unlock func()) {
+	b = p.Get()
+	if st, unlock, ok := ec.Lock(); ok {
+		return b, st, unlock
+	}
+	return b, nil, nil
+}
+
+// Done finishes an encode into b: it records the body's length for the
+// next Reset and returns the body with the func that returns b to p. On
+// error b goes back to p and there is nothing to release.
+func Done(p *jsonw.Pool, b *jsonw.Buffer, err error) (body []byte, release func(), err2 error) {
+	b.Done()
+	if err != nil {
+		p.Put(b)
+		return nil, nil, err
+	}
+	return b.B, func() { p.Put(b) }, nil
+}
 
 // List keeps the encoding of each element of one JSON array from the
 // previous Write. Elements are matched by position: an agent's history

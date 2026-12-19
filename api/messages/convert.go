@@ -5,18 +5,15 @@ import (
 	"encoding/json/jsontext"
 	"maps"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // defaultMaxTokens is sent when fantasy.Request.MaxTokens is zero; the API
 // requires max_tokens.
 const defaultMaxTokens = 4096
-
-// minThinkingBudget is the smallest budget_tokens the API accepts.
-const minThinkingBudget = 1024
 
 // Options are Messages API settings. Put one in fantasy.Request.Options,
 // or set Client.Options as the default.
@@ -46,23 +43,10 @@ type Options struct {
 
 func (*Options) API() string { return API }
 
-// effortBudget is the one place a fantasy.Effort becomes Anthropic thinking
-// tokens. EffortDefault means the caller asked for reasoning without a level.
-func effortBudget(e fantasy.Effort) int {
-	switch e {
-	case fantasy.EffortMinimal:
-		return minThinkingBudget
-	case fantasy.EffortLow:
-		return 2048
-	case fantasy.EffortHigh:
-		return 16384
-	case fantasy.EffortXHigh:
-		return 24576
-	case fantasy.EffortMax:
-		return 32768
-	}
-	return 8192 // EffortDefault, EffortMedium
-}
+// effortBudget maps a fantasy.Effort to Anthropic thinking tokens, shared
+// with Converse's Claude models (wire.AnthropicBudget). EffortDefault means
+// the caller asked for reasoning without a level.
+func effortBudget(e fantasy.Effort) int { return wire.AnthropicBudget(e) }
 
 // effortLevel maps a fantasy.Effort to output_config.effort.
 func effortLevel(e fantasy.Effort) string {
@@ -82,29 +66,18 @@ func effortLevel(e fantasy.Effort) string {
 }
 
 // cacheControl maps a cache hint. The API offers 5m and 1h; a TTL longer
-// than 5m rounds up to 1h.
+// than 5m rounds up to 1h (wire.CacheTTL).
 func cacheControl(h *fantasy.CacheHint) *CacheControl {
-	switch {
-	case h == nil:
+	if h == nil {
 		return nil
-	case h.TTL == 0:
-		return &CacheControl{Type: "ephemeral"}
-	case h.TTL <= 5*time.Minute:
-		return &CacheControl{Type: "ephemeral", TTL: "5m"}
 	}
-	return &CacheControl{Type: "ephemeral", TTL: "1h"}
+	return &CacheControl{Type: "ephemeral", TTL: wire.CacheTTL(h)}
 }
 
 // options returns the request's own *Options, else defaults, else zero
 // Options.
 func options(r *fantasy.Request, defaults *Options) *Options {
-	if o, ok := fantasy.OptionFor[*Options](r); ok {
-		return o
-	}
-	if defaults != nil {
-		return defaults
-	}
-	return &Options{}
+	return wire.Options(r, defaults)
 }
 
 // NewRequest converts r to a wire request, with r's own *Options or, when
@@ -221,7 +194,7 @@ func thinking(w *Request, r *fantasy.Request, opts *Options) error {
 	if budget == 0 {
 		budget = effortBudget(rc.Effort)
 		if r.MaxTokens != 0 && budget >= r.MaxTokens {
-			budget = max(r.MaxTokens-1, minThinkingBudget) // fit the level to the caller's cap
+			budget = max(r.MaxTokens-1, wire.MinThinkingBudget) // fit the level to the caller's cap
 		}
 	}
 	switch {

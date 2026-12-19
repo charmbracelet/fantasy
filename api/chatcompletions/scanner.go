@@ -82,16 +82,6 @@ func (s *scanner) end() error {
 	return s.err
 }
 
-// value consumes exactly one value and checks nothing follows it.
-func (s *scanner) value(b []byte) error {
-	s.reset(b)
-	if s.peek() == 0 {
-		s.fail(errSyntax)
-	}
-	s.skip()
-	return s.end()
-}
-
 // first enters an object and returns its first member name; the caller
 // consumes each value, then calls next. null, or any non-object, is
 // skipped and yields nil. Names are valid until the next read.
@@ -289,11 +279,10 @@ const (
 )
 
 // rawString consumes a string and returns the bytes between the quotes,
-// escapes intact, and what kinds of bytes it saw. It rejects raw control
-// bytes and malformed escapes; \u escapes need four hex digits, and a
-// lone surrogate is allowed (it decodes to U+FFFD).
-// rawString consumes a string; the caller has already checked the opening
-// quote is current.
+// escapes intact, and what kinds of bytes it saw. The caller has already
+// checked the opening quote is current. It rejects raw control bytes and
+// malformed escapes; \u escapes need four hex digits, and a lone surrogate
+// is allowed (it decodes to U+FFFD).
 func (s *scanner) rawString() (in []byte, flags int, ok bool) {
 	b := s.b
 	start := s.i + 1

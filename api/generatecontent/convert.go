@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // Options are generateContent settings. Put one in fantasy.Request.Options,
@@ -41,13 +42,7 @@ func (*Options) API() string { return API }
 // options returns the request's own *Options, else defaults, else zero
 // Options.
 func options(r *fantasy.Request, defaults *Options) *Options {
-	if o, ok := fantasy.OptionFor[*Options](r); ok {
-		return o
-	}
-	if defaults != nil {
-		return defaults
-	}
-	return &Options{}
+	return wire.Options(r, defaults)
 }
 
 // NewRequest converts r to a wire request, with r's own *Options or, when
@@ -359,6 +354,6 @@ func filePart(f *fantasy.File) (Part, error) {
 	return Part{InlineData: &Blob{MimeType: f.MediaType, Data: f.Data}}, nil
 }
 
-func invalid(param, msg string) *fantasy.Error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
-}
+// invalid reports a request the API cannot express; the server codecs
+// call it too.
+func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param, msg) }

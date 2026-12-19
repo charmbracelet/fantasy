@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json/jsontext"
-	"errors"
 	"fmt"
-	"io"
 
 	"charm.land/fantasy/v2/internal/jsonr"
 )
@@ -23,11 +21,6 @@ var names = [...]string{
 	FinishSPII, FinishLanguage, FinishMissingThoughtSignature, FinishUnexpectedToolCall,
 	FinishTooManyToolCalls, FinishImageSafety,
 }
-
-var (
-	errTrailing = errors.New("generatecontent: trailing data after the JSON value")
-	errBool     = errors.New("generatecontent: expected boolean")
-)
 
 // UnmarshalJSONFrom decodes a whole reply or chunk.
 func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
@@ -243,7 +236,7 @@ func (p *Part) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "text":
 			p.Text, err = jsonr.String(d, s, API)
 		case "thought":
-			p.Thought, err = readBool(d)
+			p.Thought, err = jsonr.Bool(d, API)
 		case "thoughtSignature":
 			p.ThoughtSignature, err = readBytes(d, s)
 		default:
@@ -411,20 +404,6 @@ func (st *Status) decode(d *jsontext.Decoder, s *[]byte) error {
 	})
 }
 
-func readBool(d *jsontext.Decoder) (bool, error) {
-	t, err := d.ReadToken()
-	if err != nil {
-		return false, err
-	}
-	switch t.Kind() {
-	case 't', 'f':
-		return t.Bool(), nil
-	case 'n':
-		return false, nil
-	}
-	return false, errBool
-}
-
 // readBytes reads a standard base64 string (or null) as bytes, as
 // reflective decoding into []byte does.
 func readBytes(d *jsontext.Decoder, s *[]byte) ([]byte, error) {
@@ -471,27 +450,15 @@ func (p *Part) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 // chunkDecoder decodes stream payloads with no per-chunk setup cost: the
 // jsontext decoder reads straight from the SSE reader's buffer.
 type chunkDecoder struct {
-	bb      bytes.Buffer
-	dec     jsontext.Decoder
-	scratch []byte
-	capture bool // Options.CaptureExtra
+	jsonr.StreamDecoder
 }
 
 func (x *chunkDecoder) decode(data []byte, r *Response) error {
-	// bb aliases data; every value decoded from it is copied before
-	// decode returns, so nothing outlives the SSE reader's buffer.
-	x.bb = *bytes.NewBuffer(data)
-	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
-	if err := r.decode(&x.dec, &x.scratch, false, x.capture); err != nil {
+	x.Reset(data)
+	if err := r.decode(&x.Decoder, &x.Scratch, false, x.Capture); err != nil {
 		return err
 	}
-	// PeekKind returns 0 both at EOF and before a byte that cannot start a
-	// token (x, }, ~, NUL), so it alone would let trailing garbage
-	// through. Only io.EOF from the next token means the value was it all.
-	if _, err := x.dec.ReadToken(); err != io.EOF {
-		return errTrailing
-	}
-	return nil
+	return x.End()
 }
 
 // parseError reads an error body; foreign bodies leave it empty.

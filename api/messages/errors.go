@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -71,6 +72,6 @@ func streamError(d *ErrorDetail) *fantasy.Error {
 // streamErrorMessage is the message of an in-stream error that has none.
 const streamErrorMessage = "error in stream"
 
-func invalid(param, msg string) *fantasy.Error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
-}
+// invalid reports a request the API cannot express; the server codecs
+// call it too.
+func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param, msg) }

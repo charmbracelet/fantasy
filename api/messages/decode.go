@@ -3,8 +3,6 @@ package messages
 import (
 	"bytes"
 	"encoding/json/jsontext"
-	"errors"
-	"io"
 
 	"charm.land/fantasy/v2/internal/jsonr"
 )
@@ -270,30 +268,16 @@ func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full, capture bool) error
 	})
 }
 
-var errTrailing = errors.New("messages: trailing data after the JSON value")
-
 // eventDecoder decodes stream payloads with no per-event setup cost: the
 // jsontext decoder reads straight from the SSE reader's buffer.
 type eventDecoder struct {
-	bb      bytes.Buffer
-	dec     jsontext.Decoder
-	scratch []byte
-	capture bool // Options.CaptureExtra
+	jsonr.StreamDecoder
 }
 
 func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
-	// bb aliases data without copying; every string decoded from it is copied
-	// before decode returns, so nothing outlives the SSE reader's buffer.
-	x.bb = *bytes.NewBuffer(data)
-	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
-	if err := e.decode(&x.dec, &x.scratch, x.capture); err != nil {
+	x.Reset(data)
+	if err := e.decode(&x.Decoder, &x.Scratch, x.Capture); err != nil {
 		return err
 	}
-	// PeekKind returns 0 both at EOF and before a byte that cannot start a
-	// token (x, }, ~, NUL), so it alone would let trailing garbage
-	// through. Only io.EOF from the next token means the value was it all.
-	if _, err := x.dec.ReadToken(); err != io.EOF {
-		return errTrailing
-	}
-	return nil
+	return x.End()
 }

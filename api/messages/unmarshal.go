@@ -13,20 +13,6 @@ import (
 // walk tokens by hand like the stream decoder, so this package never
 // imports encoding/json/v2 (whose init alone costs ~270 KiB of binary).
 
-func readBool(d *jsontext.Decoder) (bool, error) {
-	t, err := d.ReadToken()
-	if err != nil {
-		return false, err
-	}
-	switch t.Kind() {
-	case 't', 'f':
-		return t.Bool(), nil
-	case 'n':
-		return false, nil
-	}
-	return false, fmt.Errorf("messages: expected boolean, got %s", t.Kind())
-}
-
 // UnmarshalJSONFrom decodes a whole reply.
 func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	*r = Response{}
@@ -103,7 +89,7 @@ func (b *ContentBlock) coldMember(d *jsontext.Decoder, s *[]byte, name []byte) (
 	case "content":
 		err = b.Content.UnmarshalJSONFrom(d)
 	case "is_error":
-		b.IsError, err = readBool(d)
+		b.IsError, err = jsonr.Bool(d, API)
 	case "cache_control":
 		if d.PeekKind() == 'n' {
 			return d.SkipValue()

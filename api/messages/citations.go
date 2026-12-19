@@ -12,24 +12,7 @@ import (
 // member, each a copy of its bytes, in order. The array stays raw through
 // the wire types (ContentBlock.Extra), so what a stream reads and what a
 // whole reply reads are the same bytes the API sent.
-func citations(v jsontext.Value) []jsontext.Value {
-	if v.Kind() != '[' {
-		return nil
-	}
-	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-	if t, err := d.ReadToken(); err != nil || t.Kind() != '[' {
-		return nil
-	}
-	var out []jsontext.Value
-	for d.PeekKind() != ']' {
-		c, err := jsonr.Raw(d)
-		if err != nil {
-			return out
-		}
-		out = append(out, c)
-	}
-	return out
-}
+func citations(v jsontext.Value) []jsontext.Value { return jsonr.RawArray(v) }
 
 // annotations converts citation objects to fantasy Annotations for
 // producer. Only the members shared by citation types are typed (see

@@ -319,14 +319,12 @@ func (d *ChunkDecoder) topExtraMember(c any, m *map[string]jsontext.Value, name 
 		}
 		(*m)[string(k)] = bytes.Clone(v)
 	}
-	if d.topExtra != nil && string(k) != "obfuscation" && len(v) > 0 && len(v) <= jsonr.MaxResponseExtra && !(len(v) == 4 && v[0] == 'n') {
-		p := d.topExtra
-		if *p == nil {
-			*p = make(map[string]jsontext.Value)
-		}
-		if prev, ok := (*p)[string(k)]; !ok || !bytes.Equal(prev, v) {
-			(*p)[string(k)] = bytes.Clone(v)
-		}
+	if d.topExtra != nil && string(k) != "obfuscation" {
+		// The per-chunk obfuscation padding is skipped: it is noise, not a
+		// response field. KeepInfoExtra keeps a bounded copy and leaves an
+		// unchanged repeated member alone, and its []byte key keeps the
+		// lookup from copying.
+		jsonr.KeepInfoExtra(d.topExtra, k, v)
 	}
 }
 

@@ -1,13 +1,12 @@
 package responses
 
 import (
-	"encoding/base64"
-	"encoding/json/jsontext"
 	"maps"
 	"strconv"
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // minOutputTokens is the smallest max_output_tokens the API accepts; it
@@ -75,20 +74,14 @@ type Options struct {
 
 func (*Options) API() string { return API }
 
-func invalid(param, msg string) *fantasy.Error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
-}
+// invalid reports a request the API cannot express; the server codecs
+// call it too.
+func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param, msg) }
 
 // options returns the request's own *Options, else defaults, else zero
 // Options.
 func options(r *fantasy.Request, defaults *Options) *Options {
-	if o, ok := fantasy.OptionFor[*Options](r); ok {
-		return o
-	}
-	if defaults != nil {
-		return defaults
-	}
-	return &Options{}
+	return wire.Options(r, defaults)
 }
 
 // NewRequest converts r to a wire request, with r's own *Options or, when
@@ -203,23 +196,8 @@ func hasString(s []string, v string) bool {
 	return false
 }
 
-func effort(e fantasy.Effort) string {
-	switch e {
-	case fantasy.EffortNone:
-		return "none"
-	case fantasy.EffortMinimal:
-		return "minimal"
-	case fantasy.EffortLow:
-		return "low"
-	case fantasy.EffortMedium:
-		return "medium"
-	case fantasy.EffortHigh:
-		return "high"
-	case fantasy.EffortXHigh, fantasy.EffortMax:
-		return "xhigh" // the top of OpenAI's scale
-	}
-	return ""
-}
+// effort maps a fantasy.Effort to reasoning.effort (wire.OpenAIEffort).
+func effort(e fantasy.Effort) string { return wire.OpenAIEffort(e) }
 
 func toolChoice(w *Request, c fantasy.ToolChoice) error {
 	switch c.Mode {
@@ -428,18 +406,8 @@ func (c *converter) reasoning(r *fantasy.Reasoning) {
 
 // arguments returns a call's arguments as the model sent them; a cut-off
 // call (Invalid) goes back as its partial text, "{}" when there is none.
-func arguments(tc *fantasy.ToolCall) string {
-	args := string(tc.Input)
-	if tc.Invalid {
-		if raw, err := jsontext.AppendUnquote(nil, tc.Input); err == nil {
-			args = string(raw)
-		}
-	}
-	if strings.TrimSpace(args) == "" {
-		return "{}"
-	}
-	return args
-}
+// The server codecs call it too.
+func arguments(tc *fantasy.ToolCall) string { return wire.ToolArguments(tc) }
 
 // toolResult sends the text as function_call_output; files, which the
 // output string cannot carry, follow in a user message.
@@ -508,10 +476,4 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 	return ContentPart{}, invalid("input", "unsupported file media type "+mt)
 }
 
-func dataURI(mt string, data []byte) string {
-	prefix := "data:" + mt + ";base64,"
-	b := make([]byte, len(prefix)+base64.StdEncoding.EncodedLen(len(data)))
-	copy(b, prefix)
-	base64.StdEncoding.Encode(b[len(prefix):], data)
-	return string(b)
-}
+func dataURI(mt string, data []byte) string { return wire.DataURI(mt, data) }

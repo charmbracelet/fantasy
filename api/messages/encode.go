@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/enccache"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -25,22 +26,15 @@ var encodePool jsonw.Pool
 // (schemas, tool input, Extra) are compacted and their strings
 // canonicalized, so the body equals json.Marshal(r) byte for byte.
 func encode(r *Request, ec *fantasy.EncodeCache) (body []byte, release func(), err error) {
-	eb := encodePool.Get()
-	e := enc{Enc: jsonw.Enc{B: eb.Reset()}}
-	st, unlock, cached := ec.Lock()
-	if cached {
-		e.c, _ = st.(cache)
+	eb, st, unlock := enccache.Get(&encodePool, ec)
+	if unlock != nil {
 		defer unlock()
 	}
+	e := enc{Enc: jsonw.Enc{B: eb.Reset()}}
+	e.c, _ = st.(cache)
 	e.request(r)
 	eb.B = e.B
-	eb.Done()
-	put := func() { encodePool.Put(eb) }
-	if e.Err != nil {
-		put()
-		return nil, nil, e.Err
-	}
-	return eb.B, put, nil
+	return enccache.Done(&encodePool, eb, e.Err)
 }
 
 // enc is the shared kit with this package's writers on top. c, when set,

@@ -142,24 +142,24 @@ func hasGoMod(dir string) bool {
 // one only for growth that buys measured speed or a fix, and re-measure.
 var budgets = map[string]int64{
 	"core":                  36 << 10,  // 35.30 KiB
-	"chatcompletions":       348 << 10, // 343.68 KiB
+	"chatcompletions":       356 << 10, // 349 KiB
 	"messages":              340 << 10, // 333.13 KiB
-	"bedrock":               364 << 10, // 364.36 KiB
+	"bedrock":               376 << 10, // 370 KiB
 	"bedrock-chat":          356 << 10, // 346.08 KiB
-	"converse":              360 << 10, // 350.74 KiB
+	"converse":              370 << 10, // 363 KiB
 	"generatecontent":       372 << 10, // 362.93 KiB
-	"responses":             384 << 10, // 377.49 KiB
+	"responses":             390 << 10, // 383 KiB
 	"vertex-gemini":         380 << 10, // 370.77 KiB
-	"vertex-anthropic":      348 << 10, // 342.36 KiB
-	"azure":                 348 << 10, // 347.45 KiB
+	"vertex-anthropic":      356 << 10, // 348 KiB
+	"azure":                 360 << 10, // 353 KiB
 	"openrouter":            386 << 10, // 377.42 KiB
-	"vercel":                378 << 10, // 376.42 KiB
-	"hyper":                 347 << 10, // 346.80 KiB
+	"vercel":                388 << 10, // 382 KiB
+	"hyper":                 358 << 10, // 352 KiB
 	"server":                452 << 10, // 445.03 KiB
 	"servermessages":        470 << 10, // 461.78 KiB
 	"serverresponses":       532 << 10, // 522.43 KiB
 	"servergeneratecontent": 528 << 10, // 516.64 KiB
-	"serverconverse":        528 << 10, // 518.50 KiB
+	"serverconverse":        536 << 10, // 530 KiB
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

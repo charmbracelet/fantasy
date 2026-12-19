@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"errors"
 	"io"
 	"iter"
 	"net/http"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -100,11 +99,7 @@ type Client struct {
 // DefaultPath) authorized with "Authorization: Bearer apiKey". An empty
 // apiKey sends no Authorization header, for local servers.
 func New(baseURL, apiKey string) *Client {
-	c := &Client{Transport: transport.Client{BaseURL: baseURL}}
-	if apiKey != "" {
-		c.Transport.Auth = transport.Bearer(apiKey)
-	}
-	return c
+	return &Client{Transport: transport.Client{BaseURL: baseURL, Auth: transport.Bearer(apiKey)}}
 }
 
 var (
@@ -126,29 +121,26 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		if c.Adapter.Hooks != nil {
 			h = c.Adapter.Hooks(req)
 		}
-		wire, err := newRequest(req, opts, h.Part)
+		w, err := newRequest(req, opts, h.Part)
 		if err != nil {
 			yield(fantasy.Event{}, err)
 			return
 		}
-		wire.Stream = true
-		wire.StreamOptions = &StreamOptions{IncludeUsage: true}
-		call := Call{Src: req, Request: wire, Header: c.header(req), Path: DefaultPath}
+		w.Stream = true
+		w.StreamOptions = &StreamOptions{IncludeUsage: true}
+		call := Call{Src: req, Request: w, Header: c.header(req), Path: DefaultPath}
 		if c.Adapter.Prepare != nil {
 			if err := c.Adapter.Prepare(ctx, &call); err != nil {
-				yield(fantasy.Event{}, prepareError(err))
+				yield(fantasy.Event{}, wire.PrepareError(API, err))
 				return
 			}
 		}
-		wire = call.Request
-		body, err := encode(wire, req.EncodeCache)
+		body, err := encode(call.Request, req.EncodeCache)
 		if err != nil {
 			yield(fantasy.Event{}, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err})
 			return
 		}
-		tc := c.Transport
-		tc.Header = nil // already in call.Header; Prepare may have removed some
-		resp, err := tc.Post(ctx, API, call.Path, body.Bytes(), call.Header, body.Release)
+		resp, err := c.Transport.PostPrepared(ctx, API, call.Path, body.Bytes(), call.Header, body.Release)
 		if err != nil {
 			yield(fantasy.Event{}, c.httpError(err))
 			return
@@ -162,44 +154,28 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		s.tags = newTagSplitter(opts.ReasoningTags)
 		// Some servers ignore stream:true and send one JSON reply. The
 		// content type decides when it is JSON or an event stream; any other
-		// is read by its first bytes (jsonw.Framing), so SSE served as
+		// is read by its first bytes (wire.Framing), so SSE served as
 		// text/plain is a stream, and an HTML page is quoted rather than
 		// misread as an empty stream.
-		var src sse.Source
-		var reply []byte
-		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
-		switch {
-		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:
-			// Bounded like an SSE event: a server that answers with an
-			// endless body is rejected, not buffered.
-			if reply, err = io.ReadAll(io.LimitReader(rbody, sse.DefaultMaxEvent+1)); err != nil {
-				s.fail(netError(err))
-				return
-			}
-			if len(reply) > sse.DefaultMaxEvent {
-				s.fail(&fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "reply exceeds the size limit", Cause: sse.ErrTooLarge})
-				return
-			}
+		var events func(io.Reader) sse.Source
+		if c.Adapter.Events != nil {
+			// The adapter reads resp.Body itself; Framing never peeks when
+			// an adapter supplies the event source.
+			events = func(io.Reader) sse.Source { return c.Adapter.Events(resp) }
+		}
+		src, reply, err := wire.Body(API, resp, events, c.Adapter.Events == nil)
+		if err != nil {
+			s.fail(err)
+			return
+		}
+		if reply != nil {
 			// run skips anything that is not an object, as it does for
 			// stream keepalives; for a whole reply that would swallow an
-			// HTML page, so name it here.
-			if t := bytes.TrimSpace(reply); len(t) == 0 {
-				s.fail(jsonw.Empty(API))
-				return
-			} else if t[0] != '{' {
-				s.fail(jsonw.NotJSON(API, jsonw.Snippet(reply)))
+			// HTML page, so name it here. An empty reply is already an error.
+			if t := bytes.TrimSpace(reply); t[0] != '{' {
+				s.fail(wire.NotJSON(API, wire.Snippet(reply)))
 				return
 			}
-		case c.Adapter.Events != nil:
-			src = c.Adapter.Events(resp)
-			if src == nil {
-				s.fail(noEventSource())
-				return
-			}
-		default:
-			r := sse.NewReader(rbody)
-			r.Comments = true // keepalives
-			src = r
 		}
 		s.run(src, reply, func() http.Header { return resp.Trailer })
 	}
@@ -214,42 +190,5 @@ func (c *Client) header(req *fantasy.Request) http.Header {
 
 // httpError classifies a failed Post, through Adapter.Error when set.
 func (c *Client) httpError(err error) error {
-	se, ok := errors.AsType[*transport.StatusError](err)
-	if !ok {
-		return netError(err)
-	}
-	if c.Adapter.Error != nil {
-		switch e := c.Adapter.Error(se).(type) {
-		case nil:
-		case *fantasy.Error:
-			if e != nil { // a typed nil means the default too
-				return e
-			}
-		default:
-			// A wrapped *fantasy.Error is honoured as it is; a typed nil
-			// counts as nil, even first in a joined chain, and falls
-			// through to the default.
-			if w := transport.ErrorWrapper(e); w != nil {
-				return w
-			}
-			fe := statusError(se)
-			fe.Cause = e
-			return fe
-		}
-	}
-	return statusError(se)
-}
-
-// noEventSource is the error for an Adapter.Events that returns nil for a
-// response it was given; reading the body as SSE would only misreport it.
-func noEventSource() error {
-	return &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "adapter returned no event source"}
-}
-
-// prepareError reports a failed Adapter.Prepare.
-func prepareError(err error) error {
-	if _, ok := errors.AsType[*fantasy.Error](err); ok {
-		return err
-	}
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "prepare request", Cause: err}
+	return wire.HTTPError(API, c.Adapter.Error, statusError, err)
 }

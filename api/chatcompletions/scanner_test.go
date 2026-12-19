@@ -9,6 +9,17 @@ import (
 	"testing"
 )
 
+// value consumes exactly one value and checks nothing follows it: the
+// scanner's whole-input entry point, used only by the tests.
+func (s *scanner) value(b []byte) error {
+	s.reset(b)
+	if s.peek() == 0 {
+		s.fail(errSyntax)
+	}
+	s.skip()
+	return s.end()
+}
+
 // TestScannerSyntax pins the cases from the security review: the scanner
 // must accept exactly what jsontext accepts.
 func TestScannerSyntax(t *testing.T) {

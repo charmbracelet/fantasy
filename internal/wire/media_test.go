@@ -1,4 +1,4 @@
-package jsonw
+package wire
 
 import (
 	"errors"

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // Options are chat-completions request settings. Put one in
@@ -60,23 +61,13 @@ type Options struct {
 func (*Options) API() string { return API }
 
 // invalid reports a fantasy.Request the API cannot express; param names
-// the wire member at fault.
-//
-//go:noinline // error construction is not hot; inlining it at every site costs KiB
-func invalid(param, msg string) *fantasy.Error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
-}
+// the wire member at fault. The server codecs call it too.
+func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param, msg) }
 
 // options returns the request's own *Options, else defaults, else zero
 // Options.
 func options(r *fantasy.Request, defaults *Options) *Options {
-	if o, ok := fantasy.OptionFor[*Options](r); ok {
-		return o
-	}
-	if defaults != nil {
-		return defaults
-	}
-	return &Options{}
+	return wire.Options(r, defaults)
 }
 
 // NewRequest converts req to a wire request, with req's own *Options or,
@@ -167,23 +158,7 @@ func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, e
 	return r, nil
 }
 
-func effort(e fantasy.Effort) string {
-	switch e {
-	case fantasy.EffortNone:
-		return "none"
-	case fantasy.EffortMinimal:
-		return "minimal"
-	case fantasy.EffortLow:
-		return "low"
-	case fantasy.EffortMedium:
-		return "medium"
-	case fantasy.EffortHigh:
-		return "high"
-	case fantasy.EffortXHigh, fantasy.EffortMax:
-		return "xhigh" // the top of OpenAI's scale
-	}
-	return ""
-}
+func effort(e fantasy.Effort) string { return wire.OpenAIEffort(e) }
 
 // textContent converts parts that may only hold text: a string for one
 // part, an array of text parts for several.
@@ -527,13 +502,7 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 	return ContentPart{}, invalid("messages", "unsupported file media type "+mt)
 }
 
-func dataURI(mt string, data []byte) string {
-	prefix := "data:" + mt + ";base64,"
-	b := make([]byte, len(prefix)+base64.StdEncoding.EncodedLen(len(data)))
-	copy(b, prefix)
-	base64.StdEncoding.Encode(b[len(prefix):], data)
-	return string(b)
-}
+func dataURI(mt string, data []byte) string { return wire.DataURI(mt, data) }
 
 // Server-direction content decoding. fantasy.File.Detail carries OpenAI
 // image_url.detail; filePart above maps it back out.

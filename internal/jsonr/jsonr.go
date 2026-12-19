@@ -178,6 +178,44 @@ func Raw(d *jsontext.Decoder) (jsontext.Value, error) {
 	return bytes.Clone(v), nil
 }
 
+// RawArray returns a copy of each element of the JSON array v, in order.
+// A value that is not an array yields nil; an array that stops parsing
+// yields the elements read so far.
+func RawArray(v jsontext.Value) []jsontext.Value {
+	if v.Kind() != '[' {
+		return nil
+	}
+	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
+	if t, err := d.ReadToken(); err != nil || t.Kind() != '[' {
+		return nil
+	}
+	var out []jsontext.Value
+	for d.PeekKind() != ']' {
+		e, err := Raw(d)
+		if err != nil {
+			return out
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// Bool reads a boolean, with null as false. Anything else is an error
+// naming api.
+func Bool(d *jsontext.Decoder, api string) (bool, error) {
+	t, err := d.ReadToken()
+	if err != nil {
+		return false, err
+	}
+	switch t.Kind() {
+	case 't', 'f':
+		return t.Bool(), nil
+	case 'n':
+		return false, nil
+	}
+	return false, fmt.Errorf("%s: expected boolean, got %s", api, t.Kind())
+}
+
 // AppendGrow appends s to b, growing b by doubling (as strings.Builder
 // does) so accumulated stream text does not recopy at every 1.25x step.
 // It is behaviourally the same as append(b, s...).
@@ -207,11 +245,28 @@ func Extra(d *jsontext.Decoder, m *map[string]jsontext.Value, name []byte) error
 
 // ExtraValue stores a copy of v under name in *m, however large.
 func ExtraValue(m *map[string]jsontext.Value, name []byte, v jsontext.Value) {
-	ExtraValueKey(m, string(name), v)
+	put(m, string(name), v, false, false)
 }
 
 // ExtraValueKey is ExtraValue for a key already copied.
 func ExtraValueKey(m *map[string]jsontext.Value, key string, v jsontext.Value) {
+	put(m, key, v, false, false)
+}
+
+// put is the one setter behind the Extra and InfoExtra families: bounded
+// skips null, empty and over-limit values (ResponseInfo.Extra and the
+// per-decoder capture that feeds it); keep leaves *m alone when it already
+// holds the same bytes, so a decoder reused across stream chunks costs no
+// allocation for an unchanged repeated member.
+func put(m *map[string]jsontext.Value, key string, v jsontext.Value, bounded, keep bool) {
+	if bounded && !infoOK(v) {
+		return
+	}
+	if keep && *m != nil {
+		if prev, ok := (*m)[key]; ok && bytes.Equal(prev, v) {
+			return
+		}
+	}
 	if *m == nil {
 		*m = make(map[string]jsontext.Value)
 	}
@@ -233,23 +288,18 @@ func infoOK(v jsontext.Value) bool {
 // empty and over-limit values. It is for ResponseInfo.Extra and the
 // per-decoder capture that feeds it.
 func InfoExtra(m *map[string]jsontext.Value, name []byte, v jsontext.Value) {
-	InfoExtraKey(m, string(name), v)
+	put(m, string(name), v, true, false)
 }
 
 // InfoExtraKey is InfoExtra for a key already copied.
 func InfoExtraKey(m *map[string]jsontext.Value, key string, v jsontext.Value) {
-	if !infoOK(v) {
-		return
-	}
-	if *m == nil {
-		*m = make(map[string]jsontext.Value)
-	}
-	(*m)[key] = bytes.Clone(v)
+	put(m, key, v, true, false)
 }
 
 // KeepInfoExtra is InfoExtra that leaves *m alone when it already holds the
 // same bytes under name, so a decoder reused across stream chunks costs no
-// allocation for an unchanged repeated member.
+// allocation for an unchanged repeated member. The map lookup converts name
+// without copying it; only a changed value pays for the key.
 func KeepInfoExtra(m *map[string]jsontext.Value, name []byte, v jsontext.Value) {
 	if !infoOK(v) {
 		return
@@ -259,20 +309,12 @@ func KeepInfoExtra(m *map[string]jsontext.Value, name []byte, v jsontext.Value) 
 			return
 		}
 	}
-	InfoExtra(m, name, v)
+	put(m, string(name), v, false, false)
 }
 
 // KeepInfoExtraKey is KeepInfoExtra for a key already copied.
 func KeepInfoExtraKey(m *map[string]jsontext.Value, key string, v jsontext.Value) {
-	if !infoOK(v) {
-		return
-	}
-	if *m != nil {
-		if prev, ok := (*m)[key]; ok && bytes.Equal(prev, v) {
-			return
-		}
-	}
-	InfoExtraKey(m, key, v)
+	put(m, key, v, true, true)
 }
 
 // MergeInfo merges the bounded entries of src into *dst. With overwrite

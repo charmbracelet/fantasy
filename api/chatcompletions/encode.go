@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/enccache"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -43,13 +44,12 @@ func (b *pooled) Release() {
 // may be nil) kept from the last request. json.Marshal gives the same
 // bytes through Request.MarshalJSONTo.
 func encode(r *Request, ec *fantasy.EncodeCache) (pooled, error) {
-	eb := encodePool.Get()
-	e := enc{Enc: jsonw.Enc{B: eb.Reset()}}
-	st, unlock, cached := ec.Lock()
-	if cached {
-		e.c, _ = st.(cache)
+	eb, st, unlock := enccache.Get(&encodePool, ec)
+	if unlock != nil {
 		defer unlock()
 	}
+	e := enc{Enc: jsonw.Enc{B: eb.Reset()}}
+	e.c, _ = st.(cache)
 	e.request(r)
 	eb.B = e.B
 	eb.Done()

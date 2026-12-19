@@ -7,6 +7,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -255,14 +256,8 @@ func (s *stream) blockStop(b *block, cut bool, yield func(fantasy.Event, error) 
 		}
 		p.Reasoning = r
 	case fantasy.PartToolCall:
-		tc := &fantasy.ToolCall{ID: b.id, Name: b.name, Input: b.text}
-		switch {
-		case cut || (len(b.text) > 0 && !jsontext.Value(b.text).IsValid()):
-			tc.Input, _ = jsontext.AppendQuote(nil, b.text)
-			tc.Invalid = true
-		case len(b.text) == 0:
-			tc.Input = jsontext.Value("{}")
-		}
+		tc := &fantasy.ToolCall{ID: b.id, Name: b.name}
+		wire.FinishToolCall(tc, b.text, cut)
 		p.ToolCall = tc
 	}
 	b.text, b.sig, b.red = nil, nil, nil // ownership moved to the part
@@ -310,9 +305,10 @@ func (s *stream) finish(yield func(fantasy.Event, error) bool) {
 // run decodes src to the end, then finishes or reports what stopped it.
 func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 	var (
-		dec = eventDecoder{capture: s.capture}
+		dec eventDecoder
 		ev  wireEvent
 	)
+	dec.Capture = s.capture
 	ka, _ := src.(sse.Commenter)
 	for src.Next() {
 		if ka != nil && ka.Comment() {
@@ -357,17 +353,7 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 
 // fail completes an error that ends the stream with the response's
 // headers and request id, as status errors carry them.
-func (s *stream) fail(err error) error {
-	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
-		if fe.Header == nil {
-			fe.Header = s.header
-		}
-		if fe.RequestID == "" {
-			fe.RequestID = transport.RequestID(s.header)
-		}
-	}
-	return err
-}
+func (s *stream) fail(err error) error { return wire.AnnotateError(err, s.header) }
 
 // replay feeds a non-streaming response through the stream machinery so
 // both paths emit identical events.
@@ -426,17 +412,5 @@ func clone(b []byte) []byte { return append([]byte(nil), b...) }
 // finishInfo returns the Info for EventFinish: the raw stop reason,
 // finish message, trailers and bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw, msg string) *fantasy.ResponseInfo {
-	var trailer http.Header
-	if s.resp != nil && len(s.resp.Trailer) > 0 {
-		trailer = s.resp.Trailer
-	}
-	if raw == "" && msg == "" && trailer == nil && len(s.extra) == 0 {
-		return nil
-	}
-	if s.capture {
-		s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
-	} else {
-		s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer}
-	}
-	return &s.fin
+	return wire.FinishInfo(&s.fin, raw, msg, wire.Trailer(s.resp), s.extra, s.capture)
 }

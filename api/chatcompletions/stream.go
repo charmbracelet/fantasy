@@ -4,27 +4,15 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
-	"iter"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
-	"charm.land/fantasy/v2/transport"
 )
-
-// events turns a chat-completions event stream into fantasy events
-// following the stream contract. model names the requested model for the
-// reasoning Producer; header is reported in EventStart. capture is
-// Options.CaptureExtra.
-func events(src sse.Source, model string, header http.Header, capture bool) iter.Seq2[fantasy.Event, error] {
-	return func(yield func(fantasy.Event, error) bool) {
-		s := newStream(model, header, yield, capture)
-		s.run(src, nil, nil)
-	}
-}
 
 type part struct {
 	kind fantasy.PartKind
@@ -96,15 +84,7 @@ func (s *stream) fail(err error) {
 	if s.stopped {
 		return
 	}
-	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
-		if fe.Header == nil {
-			fe.Header = s.header
-		}
-		if fe.RequestID == "" {
-			fe.RequestID = transport.RequestID(s.header)
-		}
-	}
-	s.yield(fantasy.Event{}, err)
+	s.yield(fantasy.Event{}, wire.AnnotateError(err, s.header))
 	s.stopped = true
 }
 
@@ -475,14 +455,7 @@ func (s *stream) finishStream() {
 			trailer = t
 		}
 	}
-	if s.finish != "" || trailer != nil || len(s.extra) > 0 {
-		if s.capture {
-			s.fin = fantasy.ResponseInfo{FinishRaw: s.finish, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
-		} else {
-			s.fin = fantasy.ResponseInfo{FinishRaw: s.finish, Trailer: trailer}
-		}
-		ev.Info = &s.fin
-	}
+	ev.Info = wire.FinishInfo(&s.fin, s.finish, "", trailer, s.extra, s.capture)
 	s.emit(ev)
 }
 

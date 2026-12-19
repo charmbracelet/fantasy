@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 
 	"charm.land/fantasy/v2/internal/jsonr"
 )
@@ -23,10 +22,7 @@ var names = [...]string{
 	"assistant", "completed", "incomplete", "in_progress", "failed", "response",
 }
 
-var (
-	errTrailing = errors.New("responses: trailing data after the JSON value")
-	errContent  = errors.New("responses: content must be a string or an array")
-)
+var errContent = errors.New("responses: content must be a string or an array")
 
 // UnmarshalJSONFrom decodes one stream payload in a single pass, keeping
 // only the members the client uses.
@@ -568,16 +564,13 @@ func parseError(b []byte) ErrorBody {
 
 // eventDecoder decodes stream payloads with no per-event setup cost.
 type eventDecoder struct {
-	fast    fast
-	bb      bytes.Buffer
-	dec     jsontext.Decoder
-	scratch []byte
-	capture bool // Options.CaptureExtra
+	fast fast
+	jsonr.StreamDecoder
 }
 
 // decode tries the scanner (see fast), then jsontext.
 func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
-	x.fast.capture = x.capture
+	x.fast.capture = x.Capture
 	if x.fast.event(data, e) {
 		return nil
 	}
@@ -585,20 +578,11 @@ func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
 }
 
 func (x *eventDecoder) slow(data []byte, e *StreamEvent) error {
-	// bb aliases data; every string decoded from it is copied before
-	// decode returns.
-	x.bb = *bytes.NewBuffer(data)
-	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
-	if err := e.decode(&x.dec, &x.scratch, x.capture); err != nil {
+	x.Reset(data)
+	if err := e.decode(&x.Decoder, &x.Scratch, x.Capture); err != nil {
 		return err
 	}
-	// PeekKind returns 0 both at EOF and before a byte that cannot start a
-	// token (x, }, ~, NUL), so it alone would let trailing garbage through.
-	// Read the next token: only io.EOF means the value was the whole body.
-	if _, err := x.dec.ReadToken(); err != io.EOF {
-		return errTrailing
-	}
-	return nil
+	return x.End()
 }
 
 // UnmarshalJSONFrom decodes an item with the opaque rule; unknown members

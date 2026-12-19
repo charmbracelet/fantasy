@@ -1,16 +1,17 @@
 package messages
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"errors"
 	"io"
 	"iter"
 	"net/http"
 	"strings"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -71,11 +72,7 @@ type Client struct {
 // New returns a client for api.anthropic.com authorized with apiKey. An
 // empty apiKey sends no x-api-key header.
 func New(apiKey string) *Client {
-	c := &Client{Transport: transport.Client{BaseURL: DefaultBaseURL}}
-	if apiKey != "" {
-		c.Transport.Auth = transport.Header("x-api-key", apiKey)
-	}
-	return c
+	return &Client{Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Header("x-api-key", apiKey)}}
 }
 
 var (
@@ -100,30 +97,30 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		opts := options(req, &c.Options)
 		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: opts.CaptureExtra}
 		defer resp.Body.Close()
-		// Only an event stream, or a body that opens like one (jsonw.Framing),
+		// Only an event stream, or a body that opens like one (wire.Framing),
 		// is read as SSE; any other is one JSON reply, so a text/plain or
 		// text/html answer is quoted, not misread as an empty stream.
-		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
-		switch {
-		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:
-			r, err := decodeReply(rbody, s.capture)
-			if err != nil {
-				yield(fantasy.Event{}, s.fail(err))
-				return
-			}
-			s.replay(r, yield)
-		case c.Adapter.Events != nil:
-			src := c.Adapter.Events(resp)
-			if src == nil {
-				yield(fantasy.Event{}, s.fail(noEventSource()))
-				return
-			}
-			s.run(src, yield)
-		default:
-			src := sse.NewReader(rbody)
-			src.Comments = true
-			s.run(src, yield)
+		var events func(io.Reader) sse.Source
+		if c.Adapter.Events != nil {
+			// The adapter reads resp.Body itself; wire.Framing never peeks
+			// when an adapter supplies the event source.
+			events = func(io.Reader) sse.Source { return c.Adapter.Events(resp) }
 		}
+		src, reply, err := wire.Body(API, resp, events, c.Adapter.Events == nil)
+		if err != nil {
+			yield(fantasy.Event{}, s.fail(err))
+			return
+		}
+		if src != nil {
+			s.run(src, yield)
+			return
+		}
+		r, err := decodeReply(bytes.NewReader(reply), s.capture)
+		if err != nil {
+			yield(fantasy.Event{}, s.fail(err))
+			return
+		}
+		s.replay(r, yield)
 	}
 }
 
@@ -148,15 +145,14 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	call := Call{Src: req, Request: w, Header: h, Path: DefaultPath}
 	if c.Adapter.Prepare != nil {
 		if err := c.Adapter.Prepare(ctx, &call); err != nil {
-			return nil, prepareError(err)
+			return nil, wire.PrepareError(API, err)
 		}
 	}
 	body, release, err := encode(call.Request, req.EncodeCache)
 	if err != nil {
 		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
 	}
-	tc.Header = nil // already in h; don't let the transport re-add what Prepare removed
-	resp, err := tc.Post(ctx, API, call.Path, body, call.Header, release)
+	resp, err := c.Transport.PostPrepared(ctx, API, call.Path, body, call.Header, release)
 	if err != nil {
 		return nil, c.httpError(err)
 	}
@@ -165,44 +161,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 
 // httpError classifies a failed Post, through Adapter.Error when set.
 func (c *Client) httpError(err error) error {
-	se, ok := errors.AsType[*transport.StatusError](err)
-	if !ok {
-		return transport.NetError(API, err)
-	}
-	if c.Adapter.Error != nil {
-		switch e := c.Adapter.Error(se).(type) {
-		case nil:
-		case *fantasy.Error:
-			if e != nil { // a typed nil means the default too
-				return e
-			}
-		default:
-			// A wrapped *fantasy.Error is honoured as it is; a typed nil
-			// counts as nil, even first in a joined chain, and falls
-			// through to the default.
-			if w := transport.ErrorWrapper(e); w != nil {
-				return w
-			}
-			fe := statusError(se)
-			fe.Cause = e
-			return fe
-		}
-	}
-	return statusError(se)
-}
-
-// noEventSource is the error for an Adapter.Events that returns nil for a
-// response it was given; reading the body as SSE would only misreport it.
-func noEventSource() error {
-	return &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "adapter returned no event source"}
-}
-
-// prepareError reports a failed Adapter.Prepare.
-func prepareError(err error) error {
-	if _, ok := errors.AsType[*fantasy.Error](err); ok {
-		return err
-	}
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "prepare request", Cause: err}
+	return wire.HTTPError(API, c.Adapter.Error, statusError, err)
 }
 
 // decodeReply reads a whole non-streamed reply. Anything after the one
@@ -210,7 +169,7 @@ func prepareError(err error) error {
 // network errors, as a truncated body usually is. capture is
 // Options.CaptureExtra: it adds ResponseInfo.Extra capture to the reply.
 func decodeReply(body io.Reader, capture bool) (*Response, error) {
-	h := &jsonw.Head{R: body}
+	h := &wire.Head{R: body}
 	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
 	var r Response
 	var s []byte
@@ -218,7 +177,7 @@ func decodeReply(body io.Reader, capture bool) (*Response, error) {
 		return nil, h.Error(API, err)
 	}
 	if _, err := d.ReadToken(); err != io.EOF {
-		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: errTrailing}
+		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: jsonr.ErrTrailing}
 	}
 	return &r, nil
 }

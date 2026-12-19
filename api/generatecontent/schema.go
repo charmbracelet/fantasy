@@ -24,12 +24,12 @@ func sanitize(s jsontext.Value) jsontext.Value {
 	}
 	d := jsontext.NewDecoder(bytes.NewReader(s))
 	n, err := parseNode(d)
-	if err == nil && d.PeekKind() != 0 {
-		err = io.ErrUnexpectedEOF
-	}
 	if err == nil {
-		_, err = d.ReadToken()
-		if err == io.EOF {
+		// Only whitespace may follow the schema: ReadToken returns io.EOF
+		// there, nil error for a second value and an error for garbage.
+		if _, err = d.ReadToken(); err == nil {
+			err = io.ErrUnexpectedEOF
+		} else if err == io.EOF {
 			err = nil
 		}
 	}

@@ -10,6 +10,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -260,16 +261,10 @@ func (s *stream) itemDone(i int, it *Item, complete bool, yield func(fantasy.Eve
 		}
 		p.Reasoning = r
 	case fantasy.PartToolCall:
-		tc := &fantasy.ToolCall{ID: b.callID, ItemID: cmp.Or(it.ID, b.id), Name: b.name, Input: b.text}
-		switch {
-		case !complete || it.Status == "incomplete" || len(b.text) > 0 && !jsontext.Value(b.text).IsValid():
-			// Cut off or malformed: the arguments as a JSON string, so a
-			// truncated call never looks like a valid call.
-			tc.Input, _ = jsontext.AppendQuote(nil, b.text)
-			tc.Invalid = true
-		case len(b.text) == 0:
-			tc.Input = jsontext.Value("{}")
-		}
+		tc := &fantasy.ToolCall{ID: b.callID, ItemID: cmp.Or(it.ID, b.id), Name: b.name}
+		// Cut off or malformed arguments become Invalid with their text as
+		// a JSON string, so a truncated call never looks like a valid call.
+		wire.FinishToolCall(tc, b.text, !complete || it.Status == "incomplete")
 		s.calls++
 		p.ToolCall = tc
 	case fantasy.PartProvider:
@@ -372,9 +367,10 @@ func (s *stream) finish(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 // run decodes src to the end, then reports any error that stopped it.
 func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 	var (
-		dec = eventDecoder{capture: s.capture}
+		dec eventDecoder
 		ev  StreamEvent
 	)
+	dec.Capture = s.capture
 	ka, _ := src.(sse.Commenter)
 	for src.Next() {
 		if ka != nil && ka.Comment() {
@@ -414,17 +410,7 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 
 // fail completes an error that ends the stream with the response's
 // headers and request id, as status errors carry them.
-func (s *stream) fail(err error) error {
-	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
-		if fe.Header == nil {
-			fe.Header = s.header
-		}
-		if fe.RequestID == "" {
-			fe.RequestID = transport.RequestID(s.header)
-		}
-	}
-	return err
-}
+func (s *stream) fail(err error) error { return wire.AnnotateError(err, s.header) }
 
 // replay feeds a whole response through the stream machinery.
 func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
@@ -467,17 +453,5 @@ func clone(b []byte) []byte { return append([]byte(nil), b...) }
 // finishInfo returns the Info for EventFinish: the raw stop reason, any
 // trailers and the response's bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
-	var trailer http.Header
-	if s.resp != nil && len(s.resp.Trailer) > 0 {
-		trailer = s.resp.Trailer
-	}
-	if raw == "" && trailer == nil && len(s.extra) == 0 {
-		return nil
-	}
-	if s.capture {
-		s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
-	} else {
-		s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
-	}
-	return &s.fin
+	return wire.FinishInfo(&s.fin, raw, "", wire.Trailer(s.resp), s.extra, s.capture)
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // normalizeToolInput turns streamed arguments into fantasy.ToolCall.Input.
@@ -23,16 +24,6 @@ func normalizeToolInput(args string) (in jsontext.Value, invalid bool) {
 }
 
 // wireArguments is the inverse: the arguments string to send back for tc.
-// An invalid call replays the model's raw text, as it was streamed.
-func wireArguments(tc *fantasy.ToolCall) string {
-	args := string(tc.Input)
-	if tc.Invalid {
-		if raw, err := jsontext.AppendUnquote(nil, tc.Input); err == nil {
-			args = string(raw)
-		}
-	}
-	if strings.TrimSpace(args) == "" {
-		return "{}"
-	}
-	return args
-}
+// An invalid call replays the model's raw text, as it was streamed. The
+// server codecs call it too.
+func wireArguments(tc *fantasy.ToolCall) string { return wire.ToolArguments(tc) }

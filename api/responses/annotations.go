@@ -11,24 +11,7 @@ import (
 // annotations returns the annotation objects of an output_text part's
 // annotations member, nil when it has none. Each is a copy of its bytes
 // as the API sent the object.
-func annotations(v jsontext.Value) []jsontext.Value {
-	if v.Kind() != '[' {
-		return nil
-	}
-	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-	if t, err := d.ReadToken(); err != nil || t.Kind() != '[' {
-		return nil
-	}
-	var out []jsontext.Value
-	for d.PeekKind() != ']' {
-		a, err := jsonr.Raw(d)
-		if err != nil {
-			return out
-		}
-		out = append(out, a)
-	}
-	return out
-}
+func annotations(v jsontext.Value) []jsontext.Value { return jsonr.RawArray(v) }
 
 // partAnnotations returns the annotations of a final item's content parts,
 // in order; carried is false when no part carries the member, as a

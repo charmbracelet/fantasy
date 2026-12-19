@@ -9,6 +9,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -299,10 +300,7 @@ func (s *stream) release(cut bool, yield func(fantasy.Event, error) bool) bool {
 	}
 	s.held = nil
 	if cut || tc.Input.Kind() != '{' || !tc.Input.IsValid() {
-		if tc.Input.Kind() != '"' || !tc.Input.IsValid() {
-			tc.Input, _ = jsontext.AppendQuote(nil, tc.Input)
-		}
-		tc.Invalid = true
+		wire.InvalidToolInput(tc)
 	}
 	return s.whole(&fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: tc}, yield)
 }
@@ -362,9 +360,10 @@ func (s *stream) end(yield func(fantasy.Event, error) bool) {
 // run decodes src to the end, then finishes or reports what stopped it.
 func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 	var (
-		dec = chunkDecoder{capture: s.capture}
+		dec chunkDecoder
 		r   Response
 	)
+	dec.Capture = s.capture
 	ka, _ := src.(sse.Commenter)
 	for src.Next() {
 		if ka != nil && ka.Comment() {
@@ -414,32 +413,10 @@ func clone(b []byte) []byte { return append([]byte(nil), b...) }
 
 // fail completes an error that ends the stream with the response's
 // headers and request id, as status errors carry them.
-func (s *stream) fail(err error) error {
-	if fe, ok := err.(*fantasy.Error); ok && s.header != nil {
-		if fe.Header == nil {
-			fe.Header = s.header
-		}
-		if fe.RequestID == "" {
-			fe.RequestID = transport.RequestID(s.header)
-		}
-	}
-	return err
-}
+func (s *stream) fail(err error) error { return wire.AnnotateError(err, s.header) }
 
 // finishInfo returns the Info for EventFinish: the raw stop reason,
 // finish message, trailers and bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw, msg string) *fantasy.ResponseInfo {
-	var trailer http.Header
-	if s.resp != nil && len(s.resp.Trailer) > 0 {
-		trailer = s.resp.Trailer
-	}
-	if raw == "" && msg == "" && trailer == nil && len(s.extra) == 0 {
-		return nil
-	}
-	if s.capture {
-		s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
-	} else {
-		s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer}
-	}
-	return &s.fin
+	return wire.FinishInfo(&s.fin, raw, msg, wire.Trailer(s.resp), s.extra, s.capture)
 }

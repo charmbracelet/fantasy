@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,17 @@ import (
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
+
+// events turns a chat-completions event stream into fantasy events
+// following the stream contract. model names the requested model for the
+// reasoning Producer; header is reported in EventStart. capture is
+// Options.CaptureExtra.
+func events(src sse.Source, model string, header http.Header, capture bool) iter.Seq2[fantasy.Event, error] {
+	return func(yield func(fantasy.Event, error) bool) {
+		s := newStream(model, header, yield, capture)
+		s.run(src, nil, nil)
+	}
+}
 
 func sseBody(chunks ...string) string {
 	var b strings.Builder

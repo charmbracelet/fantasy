@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 
 	"charm.land/fantasy/v2/internal/jsonr"
 )
@@ -161,28 +160,16 @@ func (u *Usage) decode(d *jsontext.Decoder, s *[]byte) error {
 // eventDecoder decodes payloads with no per-event setup cost: the
 // jsontext decoder reads straight from the eventstream reader's buffer.
 type eventDecoder struct {
-	bb      bytes.Buffer
-	dec     jsontext.Decoder
-	scratch []byte
-	capture bool // Options.CaptureExtra
+	jsonr.StreamDecoder
 }
 
 func (x *eventDecoder) decode(typ string, data []byte, e *wireEvent) error {
-	// bb aliases data; every string decoded from it is copied before
-	// decode returns.
-	x.bb = *bytes.NewBuffer(data)
-	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
+	x.Reset(data)
 	e.Type = typ
-	if err := e.decode(&x.dec, &x.scratch, x.capture); err != nil {
+	if err := e.decode(&x.Decoder, &x.Scratch, x.Capture); err != nil {
 		return err
 	}
-	// PeekKind returns 0 both at EOF and before a byte that cannot start a
-	// token (x, }, ~, NUL), so it alone would let trailing garbage
-	// through. Only io.EOF from the next token means the value was it all.
-	if _, err := x.dec.ReadToken(); err != io.EOF {
-		return errTrailing
-	}
-	return nil
+	return x.End()
 }
 
 // eventType maps an :event-type header to its constant without

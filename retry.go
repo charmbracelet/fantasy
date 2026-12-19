@@ -15,6 +15,10 @@ type RetryFn[T any] func() (T, error)
 // RetryFunction is a function that retries another function.
 type RetryFunction[T any] func(ctx context.Context, fn RetryFn[T]) (T, error)
 
+// stopRetryError carries an application error through provider retry bookkeeping.
+// The underlying type is only exposed after retry and auth handling is finished.
+type stopRetryError struct{ error }
+
 // getRetryDelayInMs calculates the retry delay based on error headers and exponential backoff.
 func getRetryDelayInMs(err error, exponentialBackoffDelay time.Duration) time.Duration {
 	providerErr, ok := errors.AsType[*ProviderError](err)
@@ -65,17 +69,15 @@ func getRetryDelayInMs(err error, exponentialBackoffDelay time.Duration) time.Du
 func RetryWithExponentialBackoffRespectingRetryHeaders[T any](options RetryOptions) RetryFunction[T] {
 	return func(ctx context.Context, fn RetryFn[T]) (T, error) {
 		result, err := retryWithExponentialBackoff(ctx, fn, options, nil)
-		if err == nil || options.OnAuthRefresh == nil {
-			return result, err
+		if err != nil && options.OnAuthRefresh != nil {
+			if authErr, ok := errors.AsType[*ProviderError](err); ok && isAuthError(authErr) && options.OnAuthRefresh(ctx, authErr) == nil {
+				result, err = retryWithExponentialBackoff(ctx, fn, options, nil)
+			}
 		}
-		authErr, ok := errors.AsType[*ProviderError](err)
-		if !ok || !isAuthError(authErr) {
-			return result, err
+		if stop, ok := err.(stopRetryError); ok {
+			err = stop.error
 		}
-		if refreshErr := options.OnAuthRefresh(ctx, authErr); refreshErr != nil {
-			return result, err // refresh failed: surface the original auth error
-		}
-		return retryWithExponentialBackoff(ctx, fn, options, nil)
+		return result, err
 	}
 }
 
@@ -124,6 +126,10 @@ func retryWithExponentialBackoff[T any](ctx context.Context, fn RetryFn[T], opti
 	result, err := fn()
 	if err == nil {
 		return result, nil
+	}
+
+	if _, ok := err.(stopRetryError); ok {
+		return zero, err
 	}
 
 	if isAbortError(err) {

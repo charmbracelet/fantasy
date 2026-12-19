@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"charm.land/fantasy/v2"
 )
@@ -40,7 +41,24 @@ func TestFraming(t *testing.T) {
 	}{
 		{"stream type", "text/event-stream", "{}", true, true},
 		{"json type", "application/json", "data: x", true, false},
-		{"text/plain is a reply", "text/plain", "data: x\n\n", true, false},
+		{"text/plain SSE is a stream", "text/plain", "data: x\n\n", true, true},
+		{"octet-stream SSE", "application/octet-stream", ": ping\n\ndata: x\n\n", true, true},
+		{"ndjson SSE", "application/x-ndjson", "event: e\ndata: x\n\n", true, true},
+		{"html type SSE", "text/html", "retry: 5\n\n", true, true},
+		{"text/plain HTML page is a reply", "text/plain", "<html>", true, false},
+		{"text/plain JSON is a reply", "text/plain", `{"error":1}`, true, false},
+		{"text/plain, no sniff", "text/plain", "data: x\n\n", false, false},
+		{"problem+json is sniffed", "application/problem+json", "id: 1\ndata: x\n\n", true, true},
+		{"leading LF", "", "\ndata: x\n\n", true, true},
+		{"leading CRLF", "", "\r\ndata: x\n\n", true, true},
+		{"leading CR", "text/plain", "\rdata: x\n\n", true, true},
+		{"BOM, blank lines, field", "", "\xef\xbb\xbf\n\r\nid: 1\n", true, true},
+		{"blank lines, then JSON", "", "\n\n{\"a\":1}", true, false},
+		{"blank lines, then a word", "text/plain", "\n\nretries exhausted", true, false},
+		{"only blank lines", "", "\n\n\n", true, false},
+		{"idle is not id", "", "idle", true, false},
+		{"field name without colon", "", "data\n", true, true},
+		{"space first is not a field", "", " data: x", true, false},
 		{"no type, data", "", "data: x\n\n", true, true},
 		{"no type, event", "", "event: e\ndata: x\n\n", true, true},
 		{"no type, comment", "", ": ping\n\n", true, true},
@@ -98,4 +116,59 @@ func TestHeadError(t *testing.T) {
 	if fe := h.Error("x", errors.New("decode failed")); fe.Kind != fantasy.ErrTransient {
 		t.Errorf("read error: %v", fe.Kind)
 	}
+}
+
+// TestFramingDoesNotWaitForTheBody: the sniff reads only what decides, so
+// the first event of a live stream is not held until 512 bytes arrive.
+func TestFramingDoesNotWaitForTheBody(t *testing.T) {
+	for _, first := range []string{"data:", "\n: ", "\xef\xbb\xbfid:", "{"} {
+		pr, pw := io.Pipe()
+		go pw.Write([]byte(first)) // then nothing more: the server is idle
+		done := make(chan bool)
+		go func() { _, s := Framing(http.Header{}, pr, true); done <- s }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Errorf("%q: Framing waits for more of the body", first)
+		}
+		pw.Close()
+	}
+}
+
+func TestHeadErrorEmpty(t *testing.T) {
+	for _, body := range []string{"", " \n"} {
+		h := &Head{R: strings.NewReader(body)}
+		io.ReadAll(h)
+		fe := h.Error("x", io.EOF)
+		if fe.Kind != fantasy.ErrTransient || !strings.Contains(fe.Error(), "empty") {
+			t.Errorf("%q: %v (kind %v)", body, fe, fe.Kind)
+		}
+	}
+}
+
+// FuzzFraming: whatever the body and however it arrives, the reader
+// Framing returns yields the body unchanged, and the verdict does not
+// depend on how the bytes were split.
+func FuzzFraming(f *testing.F) {
+	for _, s := range []string{"data: x\n\n", "\n\ndata:", "\xef\xbb\xbf: hi", "<html>", "", "da", "\r", "retry", "idle"} {
+		f.Add(s, "")
+		f.Add(s, "text/plain")
+	}
+	f.Fuzz(func(t *testing.T, body, ct string) {
+		h := http.Header{}
+		h.Set("Content-Type", ct)
+		var want bool
+		for i, wrap := range []func(io.Reader) io.Reader{func(r io.Reader) io.Reader { return r }, iotest.OneByteReader, iotest.DataErrReader} {
+			r, stream := Framing(h, wrap(strings.NewReader(body)), true)
+			b, err := io.ReadAll(r)
+			if err != nil || string(b) != body {
+				t.Fatalf("body changed: %q -> %q (%v)", body, b, err)
+			}
+			if i == 0 {
+				want = stream
+			} else if stream != want {
+				t.Fatalf("verdict depends on splitting: %v vs %v for %q", want, stream, body)
+			}
+		}
+	})
 }

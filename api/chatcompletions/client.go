@@ -161,9 +161,10 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		s.tags = newTagSplitter(opts.ReasoningTags)
 		// Some servers ignore stream:true and send one JSON reply. The
-		// content type decides: only an event stream is read as SSE, so a
-		// text/plain or text/html body is quoted rather than misread as an
-		// empty stream.
+		// content type decides when it is JSON or an event stream; any other
+		// is read by its first bytes (jsonw.Framing), so SSE served as
+		// text/plain is a stream, and an HTML page is quoted rather than
+		// misread as an empty stream.
 		var src sse.Source
 		var reply []byte
 		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
@@ -182,7 +183,10 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			// run skips anything that is not an object, as it does for
 			// stream keepalives; for a whole reply that would swallow an
 			// HTML page, so name it here.
-			if t := bytes.TrimSpace(reply); len(t) == 0 || t[0] != '{' {
+			if t := bytes.TrimSpace(reply); len(t) == 0 {
+				s.fail(jsonw.Empty(API))
+				return
+			} else if t[0] != '{' {
 				s.fail(jsonw.NotJSON(API, jsonw.Snippet(reply)))
 				return
 			}

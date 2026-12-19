@@ -483,6 +483,13 @@ func finishDecision(finish string, calls, invalid int) (fantasy.FinishReason, er
 	if r == fantasy.FinishStop && complete {
 		r = fantasy.FinishToolCalls // Gemini says "stop" after tool calls
 	}
+	if r == fantasy.FinishToolCalls && calls == 0 {
+		// The turn would end as if the model had asked for nothing. The
+		// request is not at fault, and the usual cause is a gateway or
+		// upstream dropping the tool-call deltas, so a retry may succeed:
+		// transient, not invalid-request.
+		return fantasy.FinishUnknown, &fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "finish_reason tool_calls, but the stream carried no tool calls"}
+	}
 	return r, nil
 }
 

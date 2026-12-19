@@ -86,8 +86,8 @@ func TestDropBeforeOutputIsRetried(t *testing.T) {
 	}
 }
 
-// TestContentTypeDecidesFraming: only an event stream is read as SSE; any
-// other 200 body is one JSON reply, so a quota error served as text/plain
+// TestContentTypeDecidesFraming: a body that does not open like SSE is one
+// JSON reply whatever its type, so a quota error served as text/plain
 // is that error, not an "empty stream", and a gateway's HTML page is
 // quoted in the error.
 func TestContentTypeDecidesFraming(t *testing.T) {

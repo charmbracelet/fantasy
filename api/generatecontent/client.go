@@ -103,9 +103,9 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		defer resp.Body.Close()
 		s := newStream(req.Model, resp)
-		// Only an event stream is read as SSE; any other body is one JSON
-		// reply, so a text/plain or text/html answer is quoted, not
-		// misread as an empty stream.
+		// Only an event stream, or a body that opens like one (jsonw.Framing),
+		// is read as SSE; any other is one JSON reply, so a text/plain or
+		// text/html answer is quoted, not misread as an empty stream.
 		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
 		switch {
 		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:

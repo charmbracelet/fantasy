@@ -170,6 +170,14 @@ func (d *ChunkDecoder) delta(dl *Delta, prevRole string) {
 }
 
 func (d *ChunkDecoder) toolCalls(calls []ToolCall) []ToolCall {
+	// Every other array here is skipped when it is not one, but a tool call
+	// the model made must not vanish: an object where the array belongs
+	// would end the turn as tool_calls with no calls.
+	if c := d.s.peek(); c != '[' && c != 'n' {
+		d.s.skip()
+		d.s.fail(errToolCalls)
+		return calls
+	}
 	for ok := d.s.firstElem(); ok; ok = d.s.nextElem() {
 		n := len(calls)
 		if n < cap(calls) {
@@ -360,8 +368,10 @@ func (s *scanner) text() string {
 	return string(out)
 }
 
-// errorBody reads an error object or a bare error string; ok is false
-// for anything else, which is consumed.
+// errorBody reads an error object or a bare error string. Any other value
+// that says anything, such as ["quota"] or 429, is an error too, with its
+// raw JSON as the message: dropping it would leave a stream that ends
+// "empty" and is retried. null and false mean no error, and ok is false.
 func (s *scanner) errorBody() (e ErrorBody, ok bool) {
 	switch s.peek() {
 	case '"':
@@ -369,8 +379,12 @@ func (s *scanner) errorBody() (e ErrorBody, ok bool) {
 		return e, s.err == nil
 	case '{':
 	default:
-		s.skip()
-		return e, false
+		raw := s.skip()
+		if s.err != nil || string(raw) == "null" || string(raw) == "false" {
+			return e, false
+		}
+		e.Message = string(raw)
+		return e, true
 	}
 	for k := s.first(); k != nil; k = s.next() {
 		switch string(k) {

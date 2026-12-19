@@ -34,9 +34,10 @@ type scanner struct {
 }
 
 var (
-	errSyntax  = errors.New("chatcompletions: malformed JSON")
-	errDepth   = errors.New("chatcompletions: JSON nested too deeply")
-	errInteger = errors.New("chatcompletions: expected an integer")
+	errSyntax    = errors.New("chatcompletions: malformed JSON")
+	errDepth     = errors.New("chatcompletions: JSON nested too deeply")
+	errInteger   = errors.New("chatcompletions: expected an integer")
+	errToolCalls = errors.New("chatcompletions: tool_calls is not an array")
 )
 
 // maxDepth bounds nesting so hostile input cannot grow the stack without

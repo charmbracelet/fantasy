@@ -287,7 +287,7 @@ func TestReasoningTagsWithToolCalls(t *testing.T) {
 		{
 			name: "separator, then reasoning_content",
 			chunks: []string{contentChunk("<think>a</think>\n\n"), `{"choices":[{"delta":{"reasoning_content":"more"}}]}`,
-				contentChunk("ans"), finish},
+				contentChunk("ans"), `{"choices":[{"delta":{},"finish_reason":"stop"}]}`}, // no call, so not a tool_calls finish
 			want: []seg{{true, "a"}, {false, "\n\n"}, {true, "more"}, {false, "ans"}},
 		},
 		{

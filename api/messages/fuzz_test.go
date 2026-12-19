@@ -2,6 +2,7 @@ package messages
 
 import (
 	"bytes"
+	"charm.land/fantasy/v2/internal/jsonref"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"path/filepath"
@@ -160,7 +161,28 @@ func FuzzStreamEvent(f *testing.F) {
 				t.Fatalf("reference ok with duplicate names allowed, hand decoder failed: %v\n%s", err, data)
 			}
 			if dupErr != nil && err == nil {
-				t.Fatalf("reference rejects (%v), hand decoder accepts\n%s", refErr, data)
+				// One documented leniency: an integer field also takes a
+				// whole number written as a float or with an exponent
+				// (0.0, 1e3), because proxies send them. Rewriting those
+				// spellings must make the reference accept, and must not
+				// change what the hand decoder reads.
+				norm, nerr := jsonref.WholeNumbers(data)
+				if nerr != nil {
+					t.Fatalf("reference rejects (%v), hand decoder accepts, and no whole-number reading explains it: %v\n%s", refErr, nerr, data)
+				}
+				var wref refEvent
+				if werr := json.Unmarshal(norm, &wref, json.RejectUnknownMembers(false)); werr != nil {
+					t.Fatalf("reference still rejects the whole-number form (%v): %v\n%s -> %s", werr, refErr, data, norm)
+				}
+				var wgot StreamEvent
+				var wdec eventDecoder
+				if werr := wdec.decode(norm, &wgot); werr != nil {
+					t.Fatalf("hand decoder accepted %s but not its whole-number form %s: %v", data, norm, werr)
+				}
+				if string(mustJSON(wgot)) != string(mustJSON(got)) {
+					t.Fatalf("rewriting number spellings changed the result:\n%s -> %s\n%s -> %s", data, mustJSON(got), norm, mustJSON(wgot))
+				}
+				return
 			}
 			return
 		}

@@ -2,6 +2,7 @@ package generatecontent
 
 import (
 	"bytes"
+	"charm.land/fantasy/v2/internal/jsonref"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"path/filepath"
@@ -176,11 +177,33 @@ func FuzzResponse(f *testing.F) {
 			base64 := strings.Contains(refErr.Error(), "base64")
 			var dup refResponse
 			dupOK := json.Unmarshal(data, &dup, jsontext.AllowDuplicateNames(true)) == nil
-			if gotErr == nil && !base64 {
-				t.Fatalf("reference rejects (%v), hand decoder accepts\n%s", refErr, data)
-			}
-			if streamErr == nil && !base64 && !dupOK {
-				t.Fatalf("reference rejects (%v), stream decoder accepts\n%s", refErr, data)
+			if (gotErr == nil && !base64) || (streamErr == nil && !base64 && !dupOK) {
+				// One documented leniency beyond the two above: an integer
+				// field also takes a whole number written as a float or
+				// with an exponent, because proxies send those. Rewriting
+				// must satisfy the reference and change nothing read.
+				norm, nerr := jsonref.WholeNumbers(data)
+				if nerr != nil {
+					t.Fatalf("reference rejects (%v), hand decoder accepts, and no whole-number reading explains it: %v\n%s", refErr, nerr, data)
+				}
+				var wref refResponse
+				if werr := json.Unmarshal(norm, &wref); werr != nil {
+					t.Fatalf("reference still rejects the whole-number form (%v): %v\n%s -> %s", werr, refErr, data, norm)
+				}
+				var w Response
+				var wd chunkDecoder
+				if derr := wd.decode(norm, &w); derr != nil {
+					t.Fatalf("hand decoder accepted %s but not its whole-number form %s: %v", data, norm, derr)
+				}
+				if gotErr == nil {
+					var before, after Response
+					if json.Unmarshal(data, &before) != nil || json.Unmarshal(norm, &after) != nil {
+						t.Fatalf("unmarshal disagreed between %s and %s", data, norm)
+					}
+					if canon(t, toRef(&before)) != canon(t, toRef(&after)) {
+						t.Fatalf("rewriting number spellings changed the result:\n%s\n%s", data, norm)
+					}
+				}
 			}
 			return
 		}

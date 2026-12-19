@@ -2,6 +2,7 @@ package converse
 
 import (
 	"bytes"
+	"charm.land/fantasy/v2/internal/jsonref"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"reflect"
@@ -44,7 +45,16 @@ func FuzzStreamEvent(f *testing.F) {
 				t.Fatalf("reference ok with duplicate names allowed, hand decoder failed: %v\n%s", err, data)
 			}
 			if dupErr != nil && err == nil {
-				t.Fatalf("reference rejects (%v), hand decoder accepts\n%s", refErr, data)
+				// One documented leniency: an integer field also takes a
+				// whole number written as a float or with an exponent,
+				// because proxies send those. Rewriting must satisfy the
+				// reference and change nothing the hand decoder reads.
+				wholeNumbers(t, data, refErr, func(b []byte) (any, error) {
+					var w StreamEvent
+					var wd eventDecoder
+					return w, wd.decode(EventContentBlockDelta, b, &w)
+				}, func(a, b any) bool { return reflect.DeepEqual(a, b) })
+				return
 			}
 			return
 		}
@@ -149,4 +159,27 @@ func unpackEvents(b []byte) []ev {
 		out = append(out, ev{string(parts[i]), string(parts[i+1])})
 	}
 	return out
+}
+
+// wholeNumbers proves that the only reason the reference rejected data was
+// a whole number spelled as a float or with an exponent, and that the hand
+// decoder reads the same value either way.
+func wholeNumbers(t *testing.T, data []byte, refErr error, decode func([]byte) (any, error), same func(any, any) bool) {
+	t.Helper()
+	norm, err := jsonref.WholeNumbers(data)
+	if err != nil {
+		t.Fatalf("reference rejects (%v), hand decoder accepts, and no whole-number reading explains it: %v\n%s", refErr, err, data)
+	}
+	var w StreamEvent
+	if werr := json.Unmarshal(norm, &w); werr != nil {
+		t.Fatalf("reference still rejects the whole-number form (%v): %v\n%s -> %s", werr, refErr, data, norm)
+	}
+	a, aerr := decode(data)
+	b, berr := decode(norm)
+	if aerr != nil || berr != nil {
+		t.Fatalf("hand decoder disagreed between %s (%v) and %s (%v)", data, aerr, norm, berr)
+	}
+	if !same(a, b) {
+		t.Fatalf("rewriting number spellings changed the result:\n%s -> %+v\n%s -> %+v", data, a, norm, b)
+	}
 }

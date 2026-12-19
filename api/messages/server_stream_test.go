@@ -576,9 +576,9 @@ func TestServerStreamForeignParts(t *testing.T) {
 			checkEvents(t, plainEvents, again, true)
 		})
 	}
-	// This API's own unsigned thinking that streamed nothing writes no
-	// block, since the API rejects it. (Text streamed before a signature
-	// arrives was already written as thinking deltas; the client converter
+	// This API's own unsigned thinking writes no block, since the API
+	// rejects it, whether or not its part streamed text: the deltas are
+	// held until the part's end and dropped there. (The client converter
 	// sends the data alone for redacted thinking that also carries text, and
 	// a whole reply does the same, in TestEncodeResponseSkipsParts.)
 	wire, again := serverStream(t, []fantasy.Event{

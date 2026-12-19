@@ -178,14 +178,14 @@ func hasGoMod(dir string) bool {
 var budgets = map[string]int64{
 	"core":             36 << 10,  // measured 35.17 KiB after ItemID/Extra
 	"chatcompletions":  344 << 10, // measured 343.21 KiB; 8 KiB headroom for the framing and chunk-validation changes
-	"messages":         332 << 10, // measured 331.72 KiB with citations and Extra
+	"messages":         340 << 10, // measured 333.03 KiB with the reasoning hold and the source union checks; raised from 332
 	"bedrock":          364 << 10, // messages + eventstream + adapter; measured 362.87 KiB with citations and Extra
 	"bedrock-chat":     344 << 10, // chatcompletions + NewChatCompletions; measured 345.57 KiB (within the 2 KiB slack)
 	"converse":         350 << 10, // converse + eventstream + bedrock.NewConverse; measured 349.96 KiB with Extra, raised from 344
 	"generatecontent":  361 << 10, // measured 360.81 KiB with Extra, raised from 356
 	"responses":        384 << 10, // measured 377 KiB with ItemID/Extra and the server codec helpers; headroom
 	"vertex-gemini":    369 << 10, // generatecontent + adapter; measured 368.65 KiB with Extra, raised from 364
-	"vertex-anthropic": 340 << 10, // messages + adapter; measured 340.68 KiB (within the 2 KiB slack)
+	"vertex-anthropic": 348 << 10, // messages + adapter; measured 342 KiB, with headroom
 	"azure":            348 << 10, // chatcompletions + URL parsing; measured 347.01 KiB with Extra, raised from 344
 	"openrouter":       377 << 10, // chatcompletions + gateway codec + options; measured 376.36 KiB with Extra, raised from 372
 	"vercel":           376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372

@@ -161,6 +161,7 @@ func (d *requestDecoder) member(name []byte) error {
 		if n == "system" {
 			d.system(c)
 		} else {
+			d.req.Messages = nil // a repeated member keeps its last value
 			d.messages(c)
 		}
 	case "tools":
@@ -171,6 +172,8 @@ func (d *requestDecoder) member(name []byte) error {
 			d.tools(v)
 		}
 	case "tool_choice":
+		// A repeated member keeps its last value; null is an absent one.
+		d.rawToolChoice = nil
 		if v := d.raw(); v.Kind() == '{' {
 			d.rawToolChoice = v
 		} else if v.Kind() != 0 && v.Kind() != 'n' {

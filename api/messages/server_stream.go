@@ -33,8 +33,9 @@ type StreamOptions struct {
 //
 // message_start is held until the first output, so the input usage that
 // follows EventStart is in it, where the API's clients read it. A block is
-// opened by its first delta or by its part's end; a part that ends with
-// nothing to say (an empty text part) writes no block. thinking_delta,
+// opened by its first delta or by its part's end; a reasoning part's block
+// opens only at its end, when its held deltas are written. A part that ends
+// with nothing to say (an empty text part) writes no block. thinking_delta,
 // signature_delta and input_json_delta carry a reasoning part, a tool
 // call's arguments and its signature; redacted thinking and a provider
 // block (server tool use and results) go whole in content_block_start.
@@ -48,19 +49,25 @@ type StreamOptions struct {
 // its whole content, that content completes the rune and the held bytes
 // are dropped.
 //
-// A reasoning part or a provider part is written only when it was made by
-// this API (Reasoning.From, Provider.From with the API): a Gemini thought
-// or an OpenAI encrypted item has no Messages shape, and its block would be
-// read back as this API's own. A reasoning part is decided at its start,
-// since its deltas are streamed as they arrive: one whose start carries a
-// reasoning of another producer writes nothing, deltas included. (This
-// API's own stream starts a reasoning part before its reasoning is known;
-// its end then has it.) Redacted thinking goes whole, the text it may also
-// carry dropped, as the client converter sends it; a reasoning part that
-// streamed nothing and ends with neither a signature nor encrypted data
-// writes no block, since the API rejects unsigned thinking.
+// A reasoning part's deltas are held until the part's end, since a client
+// starts a reasoning part before its Reasoning, and so its producer and
+// signature, is known. At the end the part is written only when it was made
+// by this API (Reasoning.From with the API) and carries a signature or
+// encrypted data: a Gemini thought or an OpenAI encrypted item has no
+// Messages shape, and its block would be read back as this API's own.
+// Redacted thinking goes whole in content_block_start, the text it may also
+// carry dropped, as the client converter sends it; signed thinking writes
+// the held thinking_delta(s), then signature_delta. A part that ends with
+// neither a signature nor encrypted data writes no block, since the API
+// rejects unsigned thinking: unsigned text is not written either. A
+// provider part is decided at its start, as a client's is, and written only
+// when Provider.From with the API.
 //
-// EventKeepalive is written as a ping event. Finish writes message_stop and
+// EventKeepalive is written as a ping event. A ping that arrives while a
+// reasoning part is held is written when that part's block opens, right
+// after its content_block_start, as a ping held for any other part is; if
+// the part writes no block it stays held for the next block or the finish.
+// Finish writes message_stop and
 // ends the stream: after it, as after Fail, Start, Event, Finish and Fail
 // return an error without writing. Flush still flushes.
 type StreamEncoder struct {
@@ -103,8 +110,8 @@ type StreamEncoder struct {
 // serverBlock is the encoder's state for one fantasy part.
 type serverBlock struct {
 	kind fantasy.PartKind
-	// skip marks a reasoning or provider part another producer made: no
-	// block is written for it, whatever its deltas or end carry.
+	// skip marks a provider part another producer made: no block is
+	// written for it, whatever its deltas or end carry.
 	skip  bool
 	index int // wire block index, set when the block opens
 	open  bool
@@ -114,6 +121,9 @@ type serverBlock struct {
 	name  string
 	data  string         // redacted thinking
 	raw   jsontext.Value // a provider block, as it was
+	// held is a reasoning part's text deltas, written only at its end,
+	// where the producer and the signature or encrypted data are known.
+	held []string
 }
 
 const (
@@ -177,7 +187,7 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	case fantasy.EventTextDelta:
 		return e.delta(ev.Index, pendingText, ev.Delta)
 	case fantasy.EventReasoningDelta:
-		return e.delta(ev.Index, pendingThinking, ev.Delta)
+		return e.holdReasoning(ev.Index, ev.Delta)
 	case fantasy.EventToolInputDelta:
 		return e.delta(ev.Index, pendingInput, ev.Delta)
 	case fantasy.EventPartStart:
@@ -246,12 +256,6 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 			return invalid("events", "tool call part has no tool call")
 		}
 		b.id, b.name = p.ToolCall.ID, p.ToolCall.Name
-	case fantasy.PartReasoning:
-		// The producer is known now, before the deltas: a reasoning another
-		// API made is not written (see StreamEncoder).
-		if r := p.Reasoning; r != nil && !r.From(API, "") {
-			b.skip = true
-		}
 	case fantasy.PartProvider:
 		if p.Provider != nil && !p.Provider.From(API, "") {
 			b.skip = true
@@ -309,23 +313,30 @@ func (e *StreamEncoder) endPart(ev fantasy.Event) error {
 		if r == nil {
 			return invalid("events", "reasoning part has no reasoning")
 		}
-		if !r.From(API, "") {
-			// Another API's reasoning: no block, unless its deltas were
-			// streamed before that could be known (the start carried none).
-			if !b.open {
-				return nil
-			}
-			return e.close(i)
+		// The producer and the signature or encrypted data are known only
+		// now: another API's reasoning, or unsigned thinking, writes no
+		// block, the held deltas included (see StreamEncoder).
+		if !r.From(API, "") || len(r.Signature) == 0 && len(r.Encrypted) == 0 {
+			b.held = nil
+			return nil
 		}
-		if len(r.Encrypted) > 0 && !b.open {
+		if len(r.Encrypted) > 0 {
 			// Redacted thinking has no delta type: it goes whole in the
 			// block's start, and replaces the text (the client converter
 			// sends the data alone).
+			b.held = nil
 			b.data = string(r.Encrypted)
 			if err := e.open(i); err != nil {
 				return err
 			}
 		} else {
+			held := b.held
+			b.held = nil
+			for _, s := range held {
+				if err := e.delta(i, pendingThinking, s); err != nil {
+					return err
+				}
+			}
 			if err := e.complete(i, pendingThinking, r.Text, b.sent); err != nil {
 				return err
 			}
@@ -395,6 +406,23 @@ func (e *StreamEncoder) complete(part int, kind byte, full string, sent int) err
 	if len(full) > sent {
 		return e.delta(part, kind, full[sent:])
 	}
+	return nil
+}
+
+// holdReasoning buffers a reasoning part's text delta. Nothing is written
+// until the part's end decides whether the reasoning is this API's to send.
+func (e *StreamEncoder) holdReasoning(part int, s string) error {
+	if s == "" {
+		return nil
+	}
+	b := e.blocks[part]
+	if b == nil {
+		return invalid("events", "delta before its part start")
+	}
+	if b.skip {
+		return nil
+	}
+	b.held = append(b.held, s)
 	return nil
 }
 

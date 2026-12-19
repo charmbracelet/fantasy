@@ -183,6 +183,37 @@ func strayMember(b *ContentBlock, typ string) string {
 	return memberNames[bits.TrailingZeros16(stray)]
 }
 
+// straySourceMember names the first union member s carries that its source
+// type does not take, or "" when every one belongs to it. A source is a
+// union as a block is: url carries only url, base64 and text media_type and
+// data. An unsupported type fails as a whole, not by its members.
+func straySourceMember(s *Source) string {
+	var own uint8
+	switch s.Type {
+	case "url":
+		own = 4
+	case "base64", "text":
+		own = 1 | 2
+	default:
+		return ""
+	}
+	var have uint8
+	if s.MediaType != "" {
+		have |= 1
+	}
+	if s.Data != "" {
+		have |= 2
+	}
+	if s.URL != "" {
+		have |= 4
+	}
+	stray := have &^ own
+	if stray == 0 {
+		return ""
+	}
+	return [...]string{"media_type", "data", "url"}[bits.TrailingZeros8(stray)]
+}
+
 // part maps one content block of a message of role. ok is false for a block
 // that carries nothing.
 func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) (fantasy.Part, bool) {
@@ -296,6 +327,11 @@ func (d *requestDecoder) file(where string, b *ContentBlock) *fantasy.File {
 	}
 	for name := range s.Extra {
 		d.fail(where+".source."+name, "source member "+name+" cannot be represented")
+		return nil
+	}
+	// A member of another source type would be dropped on the way back.
+	if name := straySourceMember(s); name != "" {
+		d.fail(where+".source."+name, s.Type+" source member "+name+" belongs to a source of another type and cannot be represented")
 		return nil
 	}
 	switch {

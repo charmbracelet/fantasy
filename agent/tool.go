@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/schema"
@@ -132,22 +131,28 @@ func (t Tool) With(mw ...Middleware) Tool {
 
 // NewTool builds a tool from a typed function. Its schema is generated
 // from In, the call input is decoded into In, and a string output becomes
-// a text result. Decoding is strict: the input must be a JSON object, null
-// and non-objects are rejected, unknown members are rejected naming the
-// member, and an empty input means the zero value only when In has no
-// required fields. Errors become the tool's error result so the model can
-// correct itself. It panics if In is not a struct or string-keyed map,
-// since tool inputs are JSON objects, or if In cannot be described (see
-// schema.For).
+// a text result. Decoding is strict against the generated schema at every
+// level: the input must be a JSON object, null and non-objects are
+// rejected, unknown members are rejected naming the member, every nested
+// object must carry its required members, and null is rejected wherever
+// the schema does not allow null (type "null", a type list including
+// "null", or an anyOf with a null branch). An empty input means the zero
+// value only when In has no required fields. Errors become the tool's
+// error result so the model can correct itself. It panics if In is not a
+// struct or string-keyed map, since tool inputs are JSON objects, or if
+// In cannot be described (see schema.For).
 func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context.Context, in In) (Out, error)) Tool {
 	if !objectType(reflect.TypeFor[In]()) {
 		panic(fmt.Sprintf("agent.NewTool %q: input type %v is not a JSON object", name, reflect.TypeFor[In]()))
 	}
 	sch := schema.For[In]()
-	required := requiredFields(sch)
+	validator, err := newInputSchema(sch)
+	if err != nil {
+		panic(fmt.Sprintf("agent.NewTool %q: invalid schema: %v", name, err))
+	}
 	return Tool{Name: name, Description: desc, Schema: sch, Run: func(ctx context.Context, c fantasy.ToolCall) (Result, error) {
 		var in In
-		if err := decodeToolInput(c.Input, required, &in); err != nil {
+		if err := decodeToolInput(c.Input, validator, &in); err != nil {
 			return Result{}, err
 		}
 		out, err := fn(ctx, in)
@@ -164,22 +169,12 @@ func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context
 	}}
 }
 
-// requiredFields returns the root required member names of schema.
-func requiredFields(sch jsontext.Value) []string {
-	var root struct {
-		Required []string `json:"required"`
-	}
-	if err := json.Unmarshal(sch, &root); err != nil {
-		return nil
-	}
-	return root.Required
-}
-
 // decodeToolInput strictly decodes one tool input object into out. Empty or
 // absent input is {} (the zero value) only when the schema requires nothing;
-// null, non-objects, unknown members and missing required members are errors
-// so a model typo never runs the tool on zero values.
-func decodeToolInput(raw jsontext.Value, required []string, out any) error {
+// null, non-objects, unknown members, missing required members at any level
+// and nulls the schema does not allow are errors so a model typo never runs
+// the tool on zero values.
+func decodeToolInput(raw jsontext.Value, validator *inputSchema, out any) error {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		raw = jsontext.Value("{}")
@@ -194,19 +189,9 @@ func decodeToolInput(raw jsontext.Value, required []string, out any) error {
 	default:
 		return fmt.Errorf("invalid input: expected a JSON object, got %s", raw.Kind())
 	}
-	if len(required) > 0 {
-		var members map[string]jsontext.Value
-		if err := json.Unmarshal(raw, &members); err != nil {
-			return fmt.Errorf("invalid input: %w", err)
-		}
-		var missing []string
-		for _, name := range required {
-			if _, ok := members[name]; !ok {
-				missing = append(missing, name)
-			}
-		}
-		if len(missing) > 0 {
-			return fmt.Errorf("invalid input: missing required member(s) %s", strings.Join(missing, ", "))
+	if validator != nil {
+		if err := validator.validate(raw); err != nil {
+			return err
 		}
 	}
 	if err := json.Unmarshal(raw, out, json.RejectUnknownMembers(true)); err != nil {
@@ -229,8 +214,10 @@ type Decision struct {
 	Verdict Verdict
 	Reason  string
 	// Input, when non-nil, replaces the call input before the tool runs.
-	// The rewrite is recorded in history, like a Repair, when the batch is
-	// applied to State.
+	// The rewrite applies after ToolStart was yielded with the call as the
+	// model sent it: ToolStart.Call.Input stays the original, while the
+	// tool, ToolDone.Call.Input and history (when the batch is applied to
+	// State) see the rewritten input, like a Repair.
 	Input jsontext.Value
 	// Halt ends the run after this step, whatever the verdict: an allowed
 	// call still runs, a deferred call stays pending, a denied call sees

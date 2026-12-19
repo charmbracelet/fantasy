@@ -13,6 +13,10 @@ import (
 
 // Batch is the outcome of RunTools.
 type Batch struct {
+	// Err is set when RunTools rejected the Agent before running anything,
+	// because a tool name is empty or ambiguous (see Agent.Run). Results,
+	// Pending and the other fields are empty then.
+	Err error
 	// Results answers every call that is not pending, in call order.
 	Results []fantasy.ToolResult
 	// Pending holds calls the Policy deferred or whose tool has no Run.
@@ -60,6 +64,9 @@ type batch struct {
 // progress. If yield returns false or ctx ends, nothing is left pending:
 // unanswered calls are answered as canceled.
 func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield func(Event) bool) Batch {
+	if err := a.validateTools(); err != nil {
+		return Batch{Err: err}
+	}
 	if yield == nil {
 		yield = func(Event) bool { return true }
 	}
@@ -267,11 +274,13 @@ func gate(ctx context.Context, wait chan struct{}) {
 	}
 }
 
-// settle records call i's answer and returns its ToolDone.
+// settle records call i's answer and returns its ToolDone. Errors wrapping
+// context.Canceled or context.DeadlineExceeded become typed ErrCanceled.
 func (b *batch) settle(i int, r Result, err error) ToolDone {
 	if err != nil && errors.Is(err, ErrHalt) {
 		b.halt.Store(true)
 	}
+	err = contextError(err)
 	c := b.calls[i]
 	b.results[i] = toolResult(c, r, err)
 	b.slots[i] = slotDone

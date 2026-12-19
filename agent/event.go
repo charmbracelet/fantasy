@@ -57,10 +57,13 @@ type ResponseDone struct {
 	Rejected []ToolDone
 }
 
-// ToolStart carries a complete call, sent before it is dispatched. Every
-// ToolStart is followed by exactly one ToolDone, unless the call ends up
-// in StepDone.Pending. Tools the API ran itself arrive as provider parts
-// in the response, not as ToolStart events.
+// ToolStart carries a complete call, sent before it is dispatched: the
+// call as the model sent it, or as Repair fixed it. A Policy Decision.Input
+// rewrite applies after ToolStart is yielded, so ToolStart.Call.Input stays
+// the original while the tool, ToolDone.Call.Input and history see the
+// rewritten input. Every ToolStart is followed by exactly one ToolDone,
+// unless the call ends up in StepDone.Pending. Tools the API ran itself
+// arrive as provider parts in the response, not as ToolStart events.
 type ToolStart struct {
 	Call fantasy.ToolCall
 }

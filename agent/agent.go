@@ -19,16 +19,21 @@ import (
 // steps (at StepDone), never during one.
 type Agent struct {
 	Model fantasy.Model
-	// Request is a template for every model call: treat it as read-only
+	// Request is a read-only template for every model call; do not edit it
 	// during runs. Messages come from State; the specs of Tools are
-	// appended to Request.Tools. Each call clones Header, Extra and Options,
-	// so a model or middleware editing its request does not touch the
-	// template or another run. A required or named ToolChoice applies until
-	// the model emits a tool call in the current turn (since the last user
-	// message); later steps use auto, unless KeepToolChoice is set.
-	// NextRequest returns the request a step sends. Unless Request.EncodeCache
-	// is set, each State keeps its own, so a step encodes only the history
-	// the last step did not send.
+	// appended to Request.Tools. Each request (Step's and NextRequest's) is
+	// a deep copy made with Request.Clone, so editing its Header, Extra,
+	// Stop, Options slice, Temperature/TopP/TopK, Reasoning, Output, System,
+	// ToolChoice or ToolSpecs (Schema, Extra, Cache) leaves the template
+	// and other runs alone. Messages in the copy points at State's history
+	// and must be treated as read-only: editing it edits State. Option
+	// VALUES in Options are shared by design, even pointers: treat them as
+	// read-only, or replace them through SetOption. A required or named ToolChoice
+	// applies until the model emits a tool call in the current turn (since
+	// the last user message); later steps use auto, unless KeepToolChoice
+	// is set. NextRequest returns the request a step sends. Unless
+	// Request.EncodeCache is set, each State keeps its own, so a step
+	// encodes only the history the last step did not send.
 	Request fantasy.Request
 	Tools   []Tool
 	// Repair, when set, may fix a call with Invalid input or an unknown
@@ -139,10 +144,17 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 }
 
 // validateTools rejects tools whose names would make dispatch ambiguous:
-// an empty name, a duplicate within Tools, or a name also in Request.Tools.
+// an empty name, a duplicate within Tools or Request.Tools, or a name also
+// in Request.Tools.
 func (a *Agent) validateTools() error {
 	inRequest := make(map[string]struct{}, len(a.Request.Tools))
-	for _, t := range a.Request.Tools {
+	for i, t := range a.Request.Tools {
+		if t.Name == "" {
+			return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Message: fmt.Sprintf("Request.Tools %d has an empty name", i)}
+		}
+		if _, dup := inRequest[t.Name]; dup {
+			return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Message: fmt.Sprintf("duplicate tool name %q in Request.Tools", t.Name)}
+		}
 		inRequest[t.Name] = struct{}{}
 	}
 	seen := make(map[string]struct{}, len(a.Tools))

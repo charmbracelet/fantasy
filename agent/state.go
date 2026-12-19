@@ -12,7 +12,9 @@ import (
 // State is a conversation in progress. It is plain data: persist it as
 // JSON, edit it at step boundaries, and resume it with another Run.
 // State is used by one Run at a time; a concurrent Run or Step returns
-// ErrBusy.
+// ErrBusy. Copies of a State share its busy guard: copying at StepDone is
+// safe, and after the original Run ends the copy can Run on its own (a
+// copy taken between runs is free at once).
 //
 // While calls are outstanding (Pending is not empty) the app may append
 // messages, but must not edit or remove the assistant message that made
@@ -33,16 +35,27 @@ type State struct {
 	// previous step sent (see fantasy.EncodeCache). It is not persisted;
 	// copies of a State share it, which is safe, merely slower.
 	encode *fantasy.EncodeCache
-	// busy guards against two Runs or Steps on one State at once. It is
-	// not persisted.
-	busy uint32
+	// running guards against two Runs or Steps on one State at once. It is
+	// a pointer, allocated on first use, so copies of a State share it:
+	// a copy taken during a Run is busy until the original ends (then
+	// free), and a copy taken between runs is free. It is not persisted.
+	running *atomic.Uint32
 }
 
 // acquire marks s busy for one Run or Step, reporting false when another
 // already holds it.
-func (s *State) acquire() bool { return atomic.CompareAndSwapUint32(&s.busy, 0, 1) }
+func (s *State) acquire() bool {
+	if s.running == nil {
+		s.running = new(atomic.Uint32)
+	}
+	return s.running.CompareAndSwap(0, 1)
+}
 
-func (s *State) release() { atomic.StoreUint32(&s.busy, 0) }
+func (s *State) release() {
+	if s.running != nil {
+		s.running.Store(0)
+	}
+}
 
 // encodeCache returns s's encode cache bound to m, or nil when m's
 // encoder cannot use one.
@@ -63,7 +76,7 @@ func (s *State) Resolve(id string, r Result, err error) error {
 	if i < 0 {
 		return fmt.Errorf("agent: no pending tool call %q", id)
 	}
-	return s.answer([]fantasy.ToolResult{toolResult(s.Pending[i], r, err)})
+	return s.answer([]fantasy.ToolResult{toolResult(s.Pending[i], r, contextError(err))})
 }
 
 // Apply records a RunTools batch run over all of s.Pending (as Run does):
@@ -71,6 +84,9 @@ func (s *State) Resolve(id string, r Result, err error) error {
 // carrying any input Policy rewrote, and repaired calls replace theirs in
 // the assistant message. Answering the last call writes the tool message.
 func (s *State) Apply(b Batch) error {
+	if b.Err != nil {
+		return b.Err
+	}
 	if err := s.checkPending(b.Results, b.Pending); err != nil {
 		return err
 	}

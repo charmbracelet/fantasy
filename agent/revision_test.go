@@ -189,7 +189,7 @@ func TestNextRequest(t *testing.T) {
 	if want[0].ToolChoice.Mode != fantasy.ToolRequired || want[1].ToolChoice.Mode != fantasy.ToolAuto {
 		t.Errorf("tool choice rule not applied: %v then %v", want[0].ToolChoice, want[1].ToolChoice)
 	}
-	if want[0].Tools[0].Cache != hint {
+	if c := want[0].Tools[0].Cache; c == nil || *c != *hint {
 		t.Errorf("Tool.Cache not in the spec: %+v", want[0].Tools[0])
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 
@@ -175,23 +174,18 @@ func (s *State) addUsage(acc *fantasy.Accumulator) *fantasy.Response {
 }
 
 // NextRequest returns the request the next Step on s would send: the
-// base Request with s's messages, the tools' specs appended and the
-// ToolChoice rule applied. Cache warmers and token counters use it to
-// send exactly the prefix the agent will. Header, Extra and Options are
-// fresh copies per call; Messages shares s and System/Tools may share
-// a.Request, so Clone the result before editing those. Only Step's own
-// request carries s's EncodeCache, so NextRequest leaves s untouched.
+// Request template deep-copied with Request.Clone, s's messages set, the
+// tools' specs appended and the ToolChoice rule applied. Cache warmers and
+// token counters use it to send exactly the prefix the agent will.
+// Editing everything except Messages and Option values leaves the template
+// and s alone: Messages shares s's history (treat it as read-only), and
+// Option values are shared by design (replace or treat as read-only; see
+// Request.Clone). Only Step's own request carries s's EncodeCache, so
+// NextRequest leaves s untouched.
 func (a *Agent) NextRequest(s *State) *fantasy.Request { return a.request(s.Messages) }
 
 func (a *Agent) request(msgs []fantasy.Message) *fantasy.Request {
 	req := a.Request
-	req.Header = req.Header.Clone()
-	req.Extra = maps.Clone(req.Extra)
-	req.Options = slices.Clone(req.Options)
-	req.Messages = slices.Clip(msgs)
-	if m := req.ToolChoice.Mode; (m == fantasy.ToolRequired || m == fantasy.ToolNamed) && !a.KeepToolChoice && calledThisTurn(msgs) {
-		req.ToolChoice = fantasy.ToolChoice{}
-	}
 	if len(a.Tools) > 0 {
 		tools := make([]fantasy.ToolSpec, 0, len(req.Tools)+len(a.Tools))
 		tools = append(tools, req.Tools...)
@@ -200,7 +194,14 @@ func (a *Agent) request(msgs []fantasy.Message) *fantasy.Request {
 		}
 		req.Tools = tools
 	}
-	return &req
+	out := req.Clone()
+	// Messages points at State's history rather than a deep copy; Step and
+	// middleware treat it as read-only.
+	out.Messages = slices.Clip(msgs)
+	if m := out.ToolChoice.Mode; (m == fantasy.ToolRequired || m == fantasy.ToolNamed) && !a.KeepToolChoice && calledThisTurn(msgs) {
+		out.ToolChoice = fantasy.ToolChoice{}
+	}
+	return out
 }
 
 // calledThisTurn reports whether the model already emitted a tool call

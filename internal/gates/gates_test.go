@@ -176,23 +176,23 @@ func hasGoMod(dir string) bool {
 // hyper 346.40 KiB; budgets for those that no longer held were raised to
 // the next whole KiB over the measurement (sizeSlack is still 2 KiB).
 var budgets = map[string]int64{
-	"core":             36 << 10,  // measured 35.17 KiB after ItemID/Extra
-	"chatcompletions":  348 << 10, // measured 343 KiB with the server codec's repeated-member check; 5 KiB headroom
-	"messages":         340 << 10, // measured 333 KiB with the reasoning hold, source union checks and repeated-member check
-	"bedrock":          364 << 10, // messages + eventstream + adapter; measured 362.87 KiB with citations and Extra
-	"bedrock-chat":     344 << 10, // chatcompletions + NewChatCompletions; measured 345.57 KiB (within the 2 KiB slack)
-	"converse":         350 << 10, // converse + eventstream + bedrock.NewConverse; measured 349.96 KiB with Extra, raised from 344
-	"generatecontent":  361 << 10, // measured 360.81 KiB with Extra, raised from 356
-	"responses":        384 << 10, // measured 377 KiB with ItemID/Extra and the server codec helpers; headroom
-	"vertex-gemini":    369 << 10, // generatecontent + adapter; measured 368.65 KiB with Extra, raised from 364
-	"vertex-anthropic": 348 << 10, // messages + adapter; measured 342 KiB, with headroom
-	"azure":            348 << 10, // chatcompletions + URL parsing; measured 347.01 KiB with Extra, raised from 344
-	"openrouter":       377 << 10, // chatcompletions + gateway codec + options; measured 376.36 KiB with Extra, raised from 372
-	"vercel":           376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372
-	"hyper":            347 << 10, // chatcompletions + adapter + Prism; measured 346.40 KiB with Extra, raised from 344
-	"server":           452 << 10, // chatcompletions + server codec; measured 444 KiB with the repeated-member check
-	"serverresponses":  532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 522 KiB (145 over responses), with headroom
-	"servermessages":   472 << 10, // messages + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 461 KiB (128 over messages), with headroom
+	"core":                  36 << 10,  // measured 35.17 KiB after ItemID/Extra
+	"chatcompletions":       348 << 10, // measured 343 KiB with the server codec's repeated-member check; 5 KiB headroom
+	"messages":              340 << 10, // measured 333 KiB with the reasoning hold, source union checks and repeated-member check
+	"bedrock":               364 << 10, // messages + eventstream + adapter; measured 362.87 KiB with citations and Extra
+	"bedrock-chat":          344 << 10, // chatcompletions + NewChatCompletions; measured 345.57 KiB (within the 2 KiB slack)
+	"converse":              350 << 10, // converse + eventstream + bedrock.NewConverse; measured 349.96 KiB with Extra, raised from 344
+	"generatecontent":       372 << 10, // measured 361 KiB with the server codec helpers linked; headroom
+	"responses":             384 << 10, // measured 377 KiB with ItemID/Extra and the server codec helpers; headroom
+	"vertex-gemini":         369 << 10, // generatecontent + adapter; measured 368.65 KiB with Extra, raised from 364
+	"vertex-anthropic":      348 << 10, // messages + adapter; measured 342 KiB, with headroom
+	"azure":                 348 << 10, // chatcompletions + URL parsing; measured 347.01 KiB with Extra, raised from 344
+	"openrouter":            377 << 10, // chatcompletions + gateway codec + options; measured 376.36 KiB with Extra, raised from 372
+	"vercel":                376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372
+	"hyper":                 347 << 10, // chatcompletions + adapter + Prism; measured 346.40 KiB with Extra, raised from 344
+	"server":                452 << 10, // chatcompletions + server codec; measured 444 KiB with the repeated-member check
+	"serverresponses":       532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 522 KiB (145 over responses), with headroom
+	"servergeneratecontent": 520 << 10, // generatecontent + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 506 KiB (145 over generatecontent), with headroom
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

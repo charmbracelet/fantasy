@@ -289,7 +289,9 @@ func (s *stream) call(f *FunctionCall, yield func(fantasy.Event, error) bool) bo
 
 // release emits the held call. cut (a MAX_TOKENS finish) or arguments
 // that are not an object make it Invalid, its input kept as a JSON
-// string, so it is never run.
+// string, so it is never run. A string is already the partial arguments
+// as a JSON string (the shape a server answering in this format writes
+// for a call that was cut off), so it is kept as it is.
 func (s *stream) release(cut bool, yield func(fantasy.Event, error) bool) bool {
 	tc := s.held
 	if tc == nil {
@@ -297,7 +299,9 @@ func (s *stream) release(cut bool, yield func(fantasy.Event, error) bool) bool {
 	}
 	s.held = nil
 	if cut || tc.Input.Kind() != '{' || !tc.Input.IsValid() {
-		tc.Input, _ = jsontext.AppendQuote(nil, tc.Input)
+		if tc.Input.Kind() != '"' || !tc.Input.IsValid() {
+			tc.Input, _ = jsontext.AppendQuote(nil, tc.Input)
+		}
 		tc.Invalid = true
 	}
 	return s.whole(&fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: tc}, yield)

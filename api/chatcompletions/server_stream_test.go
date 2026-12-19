@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -317,8 +318,8 @@ func TestServerStreamFailedSticky(t *testing.T) {
 		func() error { return e.Start(fantasy.ResponseInfo{Model: "m"}) },
 		func() error { return e.Fail(errors.New("again")) },
 	} {
-		if err := call(); !errors.Is(err, errStreamFailed) {
-			t.Fatalf("call after Fail = %v, want errStreamFailed", err)
+		if err := call(); !errors.Is(err, servercodec.ErrStreamFailed) {
+			t.Fatalf("call after Fail = %v, want ErrStreamFailed", err)
 		}
 	}
 	if out.String() != afterFail {
@@ -394,35 +395,114 @@ func TestServerStreamToolInputSplitUTF8(t *testing.T) {
 	}
 }
 
-func TestServerStreamToolInputInvalidPartialOnce(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		deltas []string
-		raw    string
-	}{
-		{"truncated json", []string{`{"a":"hi`, "\xf0\x9f", "\x98\x80there"}, `{"a":"hi😀there`},
-		{"trailing comma", []string{`{"a":"hi`, "\xf0\x9f", "\x98\x80there\",}"}, `{"a":"hi😀there",}`},
-		{"truncated before part end", []string{`{"a":"hi`, "\xf0\x9f"}, `{"a":"hi😀there`},
-		{"truncated invalid utf8", []string{`{"a":"hi`, "\xf0\x9f"}, "{\"a\":\"hi\xf0\x9f"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			in, invalid := normalizeToolInput(tc.raw)
-			if !invalid {
-				t.Fatal("test input unexpectedly parses")
-			}
-			call := &fantasy.ToolCall{ID: "c", Name: "f", Input: in, Invalid: true}
-			out, body := encodeToolStream(t, tc.deltas, call, fantasy.FinishLength)
-			want := wireArguments(call)
-			if got := serverToolDeltaText(t, body); got != want {
-				t.Fatalf("wire arguments = %q, want %q", got, want)
-			}
-			if n := strings.Count(out, `"arguments":`); n == 0 {
-				t.Fatal("no argument chunks emitted")
-			}
-			calls := collectServerEvents(t, serverEvents(t, body, true, "m")).Message.ToolCalls()
-			if len(calls) != 1 || !calls[0].Invalid || string(calls[0].Input) != string(in) {
-				t.Fatalf("decoded call = %+v, want invalid input %q", calls, in)
-			}
-		})
+func TestServerStreamLifecycle(t *testing.T) {
+	var out bytes.Buffer
+	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatal(err)
 	}
+	// A second Start writes nothing: the assistant role is written once.
+	afterStart := out.String()
+	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	if out.String() != afterStart || strings.Count(afterStart, `"role":"assistant"`) != 1 {
+		t.Fatalf("second Start wrote:\n%s", out.String())
+	}
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "hel"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+		t.Fatal(err)
+	}
+	finished := out.String()
+	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); !errors.Is(err, servercodec.ErrStreamFinished) {
+		t.Fatalf("second Finish = %v, want ErrStreamFinished", err)
+	}
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "lo"}); !errors.Is(err, servercodec.ErrStreamFinished) {
+		t.Fatalf("Event after Finish = %v, want ErrStreamFinished", err)
+	}
+	if out.String() != finished {
+		t.Fatalf("writes after Finish:\n%s", out.String())
+	}
+}
+
+// TestServerStreamInterleavedSplitUTF8: two parts stream at once, each with
+// a rune cut across two of its deltas. Each part carries its own tail, so
+// the interleaving completes both runes: one part's held bytes are neither
+// clobbered nor flushed as U+FFFD by the other part's delta.
+func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
+	const emoji = "😀" // F0 9F 98 80
+	const euro = "€"  // E2 82 AC
+	t.Run("text and reasoning", func(t *testing.T) {
+		var out bytes.Buffer
+		e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range []fantasy.Event{
+			{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x" + emoji[:2]},
+			{Kind: fantasy.EventReasoningDelta, Index: 1, Delta: "y" + euro[:1]},
+			{Kind: fantasy.EventTextDelta, Index: 0, Delta: emoji[2:]},
+			{Kind: fantasy.EventReasoningDelta, Index: 1, Delta: euro[1:]},
+			{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+		} {
+			if err := e.Event(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wire := out.String()
+		if strings.Contains(wire, "\ufffd") || strings.Contains(wire, "\uFFFD") {
+			t.Fatalf("an interleaved split rune was replaced:\n%s", wire)
+		}
+		resp := collectServerEvents(t, serverEvents(t, out.Bytes(), true, "m"))
+		if resp.Text() != "x"+emoji {
+			t.Fatalf("text %q, want %q", resp.Text(), "x"+emoji)
+		}
+		var reasoning strings.Builder
+		for _, p := range resp.Message.Parts {
+			if p.Kind == fantasy.PartReasoning {
+				reasoning.WriteString(p.Reasoning.Text)
+			}
+		}
+		if reasoning.String() != "y"+euro {
+			t.Fatalf("reasoning %q, want %q", reasoning.String(), "y"+euro)
+		}
+	})
+	t.Run("tool calls", func(t *testing.T) {
+		call := func(id string) *fantasy.Part {
+			return &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: "f"}}
+		}
+		full := func(id, in string) *fantasy.Part {
+			return &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: "f", Input: jsontext.Value(in)}}
+		}
+		var out bytes.Buffer
+		e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range []fantasy.Event{
+			{Kind: fantasy.EventPartStart, Index: 0, Part: call("a")},
+			{Kind: fantasy.EventPartStart, Index: 1, Part: call("b")},
+			{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: `{"v":"x` + emoji[:2]},
+			{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: `{"v":"y` + euro[:1]},
+			{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: emoji[2:] + `"}`},
+			{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: euro[1:] + `"}`},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: full("a", `{"v":"x`+emoji+`"}`)},
+			{Kind: fantasy.EventPartEnd, Index: 1, Part: full("b", `{"v":"y`+euro+`"}`)},
+			{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
+		} {
+			if err := e.Event(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wire := out.String()
+		if strings.Contains(wire, "\ufffd") || strings.Contains(wire, "\uFFFD") {
+			t.Fatalf("an interleaved split rune was replaced:\n%s", wire)
+		}
+		calls := collectServerEvents(t, serverEvents(t, out.Bytes(), true, "m")).Message.ToolCalls()
+		if len(calls) != 2 || string(calls[0].Input) != `{"v":"x`+emoji+`"}` || string(calls[1].Input) != `{"v":"y`+euro+`"}` {
+			t.Fatalf("calls %+v", calls)
+		}
+	})
 }

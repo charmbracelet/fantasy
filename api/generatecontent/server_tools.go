@@ -7,6 +7,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/reqdec"
 )
 
 // readTools maps tools: function declarations to Request.Tools and
@@ -20,33 +21,32 @@ func (d *requestDecoder) readTools(v jsontext.Value) {
 		return
 	}
 	if v.Kind() != '[' {
-		d.fail("tools", "tools must be an array or null")
+		d.Fail("tools", "tools must be an array or null")
 		return
 	}
 	n := 0
-	d.list("tools", v, func(where string, e jsontext.Value) {
+	d.List("tools", v, func(where string, e jsontext.Value) {
 		n++
 		var decls jsontext.Value
 		haveDecls := false
 		var extra map[string]jsontext.Value
-		d.with(where, e, func(name string) {
-			r := d.raw()
+		d.With(where, e, func(name string) {
+			r := d.Raw()
 			if name == "functionDeclarations" {
 				if r.Kind() != 'n' {
 					decls, haveDecls = r, true
 				}
 				return
 			}
-			if jsonr.HasDuplicateNames(r) {
-				d.err = repeatedNames(d.at)
+			if !d.RawOK(d.At, r) {
 				return
 			}
 			if extra == nil {
 				extra = map[string]jsontext.Value{}
 			}
 			extra[name] = r
-		})
-		if d.err != nil {
+		}, true)
+		if d.Err != nil {
 			return
 		}
 		if !haveDecls {
@@ -59,12 +59,12 @@ func (d *requestDecoder) readTools(v jsontext.Value) {
 			d.toolsRaw = true // not one tool of function declarations, then built-ins
 		}
 		if decls.Kind() != '[' {
-			d.fail(where+".functionDeclarations", "functionDeclarations must be an array")
+			d.Fail(where+".functionDeclarations", "functionDeclarations must be an array")
 			return
 		}
-		d.list(where+".functionDeclarations", decls, func(dw string, decl jsontext.Value) { d.declaration(dw, decl) })
+		d.List(where+".functionDeclarations", decls, func(dw string, decl jsontext.Value) { d.declaration(dw, decl) })
 	})
-	if d.err == nil && n == 0 {
+	if d.Err == nil && n == 0 {
 		d.toolsRaw = true // the client would omit an empty list
 	}
 }
@@ -74,25 +74,24 @@ func (d *requestDecoder) declaration(where string, v jsontext.Value) {
 	var spec fantasy.ToolSpec
 	var legacy, schema jsontext.Value
 	haveLegacy, haveSchema := false, false
-	d.with(where, v, func(name string) {
+	d.With(where, v, func(name string) {
 		switch name {
 		case "name":
-			spec.Name = d.str()
+			spec.Name = d.Str()
 		case "description":
-			spec.Description = d.str()
+			spec.Description = d.Str()
 		case "parameters":
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				legacy, haveLegacy = r, true
 			}
 		case "parametersJsonSchema":
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				schema, haveSchema = r, true
 			}
 		default:
-			r := d.raw()
+			r := d.Raw()
 			if r.Kind() != 'n' {
-				if jsonr.HasDuplicateNames(r) {
-					d.err = repeatedNames(d.at)
+				if !d.RawOK(d.At, r) {
 					return
 				}
 				if spec.Extra == nil {
@@ -101,29 +100,28 @@ func (d *requestDecoder) declaration(where string, v jsontext.Value) {
 				spec.Extra[name] = r
 			}
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return
 	}
 	if spec.Name == "" {
-		d.fail(where+".name", "a function declaration requires a name")
+		d.Fail(where+".name", "a function declaration requires a name")
 		return
 	}
 	switch {
 	case haveLegacy && haveSchema:
-		d.fail(where, "a function declaration holds parameters or parametersJsonSchema, not both")
+		d.Fail(where, "a function declaration holds parameters or parametersJsonSchema, not both")
 		return
 	case haveLegacy:
-		if spec.Schema = d.legacySchema(where+".parameters", legacy); d.err != nil {
+		if spec.Schema = d.legacySchema(where+".parameters", legacy); d.Err != nil {
 			return
 		}
 	case haveSchema:
 		if schema.Kind() != '{' {
-			d.fail(where+".parametersJsonSchema", "parametersJsonSchema must be an object")
+			d.Fail(where+".parametersJsonSchema", "parametersJsonSchema must be an object")
 			return
 		}
-		if jsonr.HasDuplicateNames(schema) {
-			d.err = repeatedNames(where + ".parametersJsonSchema")
+		if !d.RawOK(where+".parametersJsonSchema", schema) {
 			return
 		}
 		spec.Schema = schema
@@ -138,14 +136,13 @@ func (d *requestDecoder) declaration(where string, v jsontext.Value) {
 // JSON Schema does not name, exclusiveMinimum or exclusiveMaximum as a
 // boolean) is refused.
 func (d *requestDecoder) legacySchema(where string, v jsontext.Value) jsontext.Value {
-	if jsonr.HasDuplicateNames(v) {
-		// The keywords pass through as they are; a repeated one could not.
-		d.err = repeatedNames(where)
+	// The keywords pass through as they are; a repeated one could not.
+	if !d.RawOK(where, v) {
 		return nil
 	}
 	var e jsonw.Enc
 	d.legacyWrite(where, v, &e)
-	if d.err != nil {
+	if d.Err != nil {
 		return nil
 	}
 	return e.B
@@ -166,7 +163,7 @@ func (d *requestDecoder) legacyWrite(where string, v jsontext.Value, e *jsonw.En
 				nullable = true
 			case 'f', 'n':
 			default:
-				d.fail(where+".nullable", "nullable must be a boolean")
+				d.Fail(where+".nullable", "nullable must be a boolean")
 			}
 		}
 		o := e.Object(nil)
@@ -182,7 +179,7 @@ func (d *requestDecoder) legacyWrite(where string, v jsontext.Value, e *jsonw.En
 				continue
 			case "exclusiveMinimum", "exclusiveMaximum":
 				if k := kv.value.Kind(); k == 't' || k == 'f' {
-					d.fail(where+"."+kv.name, "a boolean "+kv.name+" is not JSON Schema; give the number")
+					d.Fail(where+"."+kv.name, "a boolean "+kv.name+" is not JSON Schema; give the number")
 					continue
 				}
 			}
@@ -190,12 +187,12 @@ func (d *requestDecoder) legacyWrite(where string, v jsontext.Value, e *jsonw.En
 			d.legacyWrite(where+"."+kv.name, kv.value, e)
 		}
 		if nullable && !typed {
-			d.fail(where+".nullable", "nullable without a type has no JSON Schema spelling")
+			d.Fail(where+".nullable", "nullable without a type has no JSON Schema spelling")
 		}
 		o.End()
 	case '[':
 		e.B = append(e.B, '[')
-		d.list(where, v, func(iw string, item jsontext.Value) {
+		d.List(where, v, func(iw string, item jsontext.Value) {
 			if e.B[len(e.B)-1] != '[' {
 				e.B = append(e.B, ',')
 			}
@@ -217,7 +214,7 @@ type member struct {
 // order, as copies.
 func (d *requestDecoder) members(where string, v jsontext.Value) []member {
 	var out []member
-	dec := subDecoder(v)
+	dec := reqdec.Sub(v)
 	var names []byte
 	if err := jsonr.Object(dec, &names, API, func(name []byte) error {
 		n := string(name) // name is invalid after the next read
@@ -225,7 +222,7 @@ func (d *requestDecoder) members(where string, v jsontext.Value) []member {
 		out = append(out, member{name: n, value: value})
 		return err
 	}); err != nil {
-		d.readErr(err)
+		d.ReadErr(err)
 	}
 	return out
 }
@@ -233,16 +230,16 @@ func (d *requestDecoder) members(where string, v jsontext.Value) []member {
 // legacyType writes a type name in JSON Schema's spelling, with null
 // added for a nullable value.
 func (d *requestDecoder) legacyType(where string, v jsontext.Value, nullable bool, e *jsonw.Enc) {
-	s := unquote(v)
+	s := reqdec.Unquote(v)
 	if s == "" {
-		d.fail(where, "type must be a string")
+		d.Fail(where, "type must be a string")
 		return
 	}
 	lower := strings.ToLower(s)
 	switch lower {
 	case "string", "number", "integer", "boolean", "array", "object", "null":
 	default:
-		d.fail(where, "type "+s+" is not one JSON Schema names")
+		d.Fail(where, "type "+s+" is not one JSON Schema names")
 		return
 	}
 	if !nullable {
@@ -268,55 +265,55 @@ func (d *requestDecoder) readToolConfig(v jsontext.Value) {
 		return
 	}
 	if v.Kind() != '{' {
-		d.fail("toolConfig", "toolConfig must be an object or null")
+		d.Fail("toolConfig", "toolConfig must be an object or null")
 		return
 	}
 	var fcc jsontext.Value
 	haveFCC := false
-	d.with("toolConfig", v, func(name string) {
+	d.With("toolConfig", v, func(name string) {
 		if name != "functionCallingConfig" {
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				d.toolConfigRaw = true
 			}
 			return
 		}
-		if r := d.raw(); r.Kind() != 'n' {
+		if r := d.Raw(); r.Kind() != 'n' {
 			fcc, haveFCC = r, true
 		}
-	})
-	if d.err != nil || !haveFCC || d.toolConfigRaw {
+	}, true)
+	if d.Err != nil || !haveFCC || d.toolConfigRaw {
 		return
 	}
 	if fcc.Kind() != '{' {
-		d.fail("toolConfig.functionCallingConfig", "functionCallingConfig must be an object")
+		d.Fail("toolConfig.functionCallingConfig", "functionCallingConfig must be an object")
 		return
 	}
 	var mode string
 	var names []string
 	seenMode := false
-	d.with("toolConfig.functionCallingConfig", fcc, func(name string) {
+	d.With("toolConfig.functionCallingConfig", fcc, func(name string) {
 		switch name {
 		case "mode":
-			mode, seenMode = d.str(), true
+			mode, seenMode = d.Str(), true
 		case "allowedFunctionNames":
-			r := d.raw()
+			r := d.Raw()
 			if r.Kind() == 'n' {
 				return
 			}
-			d.list(d.at, r, func(nw string, n jsontext.Value) {
+			d.List(d.At, r, func(nw string, n jsontext.Value) {
 				if n.Kind() != '"' {
-					d.fail(nw, "allowed function names must be strings")
+					d.Fail(nw, "allowed function names must be strings")
 					return
 				}
-				names = append(names, unquote(n))
+				names = append(names, reqdec.Unquote(n))
 			})
 		default:
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				d.toolConfigRaw = true
 			}
 		}
-	})
-	if d.err != nil || d.toolConfigRaw {
+	}, true)
+	if d.Err != nil || d.toolConfigRaw {
 		return
 	}
 	if !seenMode {

@@ -1,7 +1,6 @@
 package converse
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
@@ -10,6 +9,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/reqdec"
 )
 
 // The content block union, one bit per member, to refuse a block that
@@ -36,10 +36,10 @@ const (
 // null steps over a JSON null, an absent member; it reports whether it saw
 // one.
 func (d *requestDecoder) null() bool {
-	if d.d.PeekKind() != 'n' {
+	if d.D.PeekKind() != 'n' {
 		return false
 	}
-	d.skip()
+	d.Skip()
 	return true
 }
 
@@ -48,22 +48,22 @@ func (d *requestDecoder) messages() {
 	if !d.array("messages") {
 		return
 	}
-	for i := 0; d.err == nil && d.d.PeekKind() != ']'; i++ {
-		if d.d.PeekKind() == 0 {
+	for i := 0; d.Err == nil && d.D.PeekKind() != ']'; i++ {
+		if d.D.PeekKind() == 0 {
 			if d.lastBlock != "" {
-				d.at = d.lastBlock
-				d.fail(d.lastBlock, "invalid JSON: truncated messages array in "+d.snippet(d.lastStart))
+				d.At = d.lastBlock
+				d.Fail(d.lastBlock, "invalid JSON: truncated messages array in "+d.Snippet(d.lastStart))
 			} else {
-				d.at = index("messages", i)
-				d.fail(d.at, "invalid JSON: truncated messages array")
+				d.At = index("messages", i)
+				d.Fail(d.At, "invalid JSON: truncated messages array")
 			}
 			break
 		}
 		d.message(index("messages", i))
 	}
-	if d.err == nil {
-		if _, err := d.d.ReadToken(); err != nil {
-			d.readErr(err)
+	if d.Err == nil {
+		if _, err := d.D.ReadToken(); err != nil {
+			d.ReadErr(err)
 		}
 	}
 }
@@ -74,10 +74,10 @@ func (d *requestDecoder) messages() {
 // decoder's path. Role and content may come in either order; blocks read
 // before the role are mapped once the role is known.
 func (d *requestDecoder) message(where string) {
-	d.at = where
-	if d.d.PeekKind() != '{' {
-		d.fail(where, "message must be an object")
-		d.skip()
+	d.At = where
+	if d.D.PeekKind() != '{' {
+		d.Fail(where, "message must be an object")
+		d.Skip()
 		return
 	}
 	var (
@@ -87,17 +87,17 @@ func (d *requestDecoder) message(where string) {
 		parts      []fantasy.Part
 		marked     = -1
 		onFly      bool
-		names      nameSet
+		names      reqdec.Names
 	)
 	decode := func(at string, v jsontext.Value) {
 		p, kind := d.block(at, role, v)
-		if d.err != nil {
+		if d.Err != nil {
 			return
 		}
 		switch kind {
 		case bCache:
 			if marked < 0 {
-				d.fail(at, "a cachePoint must follow the block it marks")
+				d.Fail(at, "a cachePoint must follow the block it marks")
 				return
 			}
 			parts[marked].Cache = p.Cache
@@ -109,94 +109,94 @@ func (d *requestDecoder) message(where string) {
 			marked = -1 // nothing to mark: the block before a cachePoint
 		}
 	}
-	err := jsonr.Object(d.d, &d.s, API, func(name []byte) error {
+	err := jsonr.Object(d.D, &d.S, API, func(name []byte) error {
 		member := string(name)
-		d.at = where + "." + member
-		if names.seen(member) {
-			d.err = invalid(d.at, "member "+member+" appears twice")
-			return d.err
+		d.At = where + "." + member
+		if names.Seen(member) {
+			d.Err = d.RepeatedName(d.At, member)
+			return d.Err
 		}
 		switch member {
 		case "role":
-			switch r := d.str(); r {
+			switch r := d.StrRequired(); r {
 			case RoleUser:
 				role = fantasy.RoleUser
 			case RoleAssistant:
 				role = fantasy.RoleAssistant
 			default:
-				d.fail(d.at, "unknown message role "+r)
+				d.Fail(d.At, "unknown message role "+r)
 			}
 		case "content":
 			hasContent = true
 			if d.null() {
 				return nil
 			}
-			if d.d.PeekKind() != '[' {
-				d.fail(d.at, d.at+" must be an array")
-				d.skip()
+			if d.D.PeekKind() != '[' {
+				d.Fail(d.At, d.At+" must be an array")
+				d.Skip()
 				return nil
 			}
-			if _, err := d.d.ReadToken(); err != nil {
-				d.readErr(err)
-				return d.err
+			if _, err := d.D.ReadToken(); err != nil {
+				d.ReadErr(err)
+				return d.Err
 			}
 			base := where + ".content"
 			onFly = role != 0
-			for i := 0; d.err == nil && d.d.PeekKind() != ']'; i++ {
+			for i := 0; d.Err == nil && d.D.PeekKind() != ']'; i++ {
 				at := index(base, i)
 				v := d.rawAt(at)
-				if d.err != nil {
-					return d.err
+				if d.Err != nil {
+					return d.Err
 				}
 				if onFly {
 					decode(at, v)
-					if d.err != nil {
-						return d.err
+					if d.Err != nil {
+						return d.Err
 					}
 				} else {
 					content = append(content, v)
 				}
 			}
-			if d.err == nil {
-				if _, err := d.d.ReadToken(); err != nil {
-					d.readErr(err)
+			if d.Err == nil {
+				if _, err := d.D.ReadToken(); err != nil {
+					d.ReadErr(err)
 				}
 			}
 		default:
-			d.fail(d.at, "message member "+member+" cannot be represented")
+			d.Fail(d.At, "message member "+member+" cannot be represented")
 		}
-		if d.err != nil {
-			return d.err
+		if d.Err != nil {
+			return d.Err
 		}
 		return nil
 	})
-	if err != nil && d.err == nil {
+	if err != nil && d.Err == nil {
 		if (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && d.lastBlock != "" {
-			d.at = d.lastBlock
-			d.fail(d.lastBlock, "invalid JSON: truncated message in "+d.snippet(d.lastStart))
+			d.At = d.lastBlock
+			d.Fail(d.lastBlock, "invalid JSON: truncated message in "+d.Snippet(d.lastStart))
 		} else {
-			d.readErr(err)
+			d.ReadErr(err)
 		}
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	switch {
 	case role == 0:
-		d.fail(where+".role", "message requires a role of user or assistant")
+		d.Fail(where+".role", "message requires a role of user or assistant")
 		return
 	case !hasContent || !onFly && len(content) == 0:
-		d.fail(where+".content", "message requires a content array with a block")
+		d.Fail(where+".content", "message requires a content array with a block")
 		return
 	}
 	if !onFly {
 		parts = d.parts(where+".content", role, content, false)
-		if d.err != nil {
+		if d.Err != nil {
 			return
 		}
 	}
 	if len(parts) == 0 {
-		d.fail(where+".content", "message requires content that carries something")
+		d.Fail(where+".content", "message requires content that carries something")
 		return
 	}
 	d.req.Messages = append(d.req.Messages, fantasy.Message{Role: role, Parts: parts})
@@ -209,17 +209,17 @@ func (d *requestDecoder) system() {
 		return
 	}
 	var blocks []jsontext.Value
-	for d.err == nil && d.d.PeekKind() != ']' {
-		if v := d.rawAt(index("system", len(blocks))); d.err == nil {
+	for d.Err == nil && d.D.PeekKind() != ']' {
+		if v := d.rawAt(index("system", len(blocks))); d.Err == nil {
 			blocks = append(blocks, v)
 		}
 	}
-	if d.err == nil {
-		if _, err := d.d.ReadToken(); err != nil {
-			d.readErr(err)
+	if d.Err == nil {
+		if _, err := d.D.ReadToken(); err != nil {
+			d.ReadErr(err)
 		}
 	}
-	if d.err == nil {
+	if d.Err == nil {
 		d.req.System = d.parts("system", fantasy.RoleUser, blocks, true)
 	}
 }
@@ -234,20 +234,20 @@ func (d *requestDecoder) parts(where string, role fantasy.Role, content []jsonte
 	for i := range content {
 		at := index(where, i)
 		p, kind := d.block(at, role, content[i])
-		if d.err != nil {
+		if d.Err != nil {
 			return nil
 		}
 		switch kind {
 		case bCache:
 			if marked == nil {
-				d.fail(at, "a cachePoint must follow the block it marks")
+				d.Fail(at, "a cachePoint must follow the block it marks")
 				return nil
 			}
 			marked.Cache = p.Cache
 			marked = nil // a second cachePoint would have no block to mark
 		case bPart:
 			if system && p.Kind != fantasy.PartText {
-				d.fail(at, "system blocks must be text or a cachePoint")
+				d.Fail(at, "system blocks must be text or a cachePoint")
 				return nil
 			}
 			parts = append(parts, p)
@@ -261,9 +261,9 @@ func (d *requestDecoder) parts(where string, role fantasy.Role, content []jsonte
 
 // block maps one content block to a part, a cache hint or nothing.
 func (d *requestDecoder) block(where string, role fantasy.Role, v jsontext.Value) (fantasy.Part, blockKind) {
-	d.at = where
+	d.At = where
 	if v.Kind() != '{' {
-		d.fail(where, "content block must be an object")
+		d.Fail(where, "content block must be an object")
 		return fantasy.Part{}, bNothing
 	}
 	var (
@@ -275,45 +275,45 @@ func (d *requestDecoder) block(where string, role fantasy.Role, v jsontext.Value
 		reas  jsontext.Value
 		cach  jsontext.Value
 	)
-	d.with(where, v, func(name string) {
+	d.With(where, v, func(name string) {
 		switch name {
 		case "text":
 			if !d.null() {
-				set, text = set|mText, d.str()
+				set, text = set|mText, d.StrRequired()
 			}
 		case "image":
 			if !d.null() {
-				set, media = set|mImage, d.raw()
+				set, media = set|mImage, d.Raw()
 			}
 		case "document":
 			if !d.null() {
-				set, media = set|mDocument, d.raw()
+				set, media = set|mDocument, d.Raw()
 			}
 		case "toolUse":
 			if !d.null() {
-				set, call = set|mToolUse, d.raw()
+				set, call = set|mToolUse, d.Raw()
 			}
 		case "toolResult":
 			if !d.null() {
-				set, res = set|mToolResult, d.raw()
+				set, res = set|mToolResult, d.Raw()
 			}
 		case "reasoningContent":
 			if !d.null() {
-				set, reas = set|mReasoning, d.raw()
+				set, reas = set|mReasoning, d.Raw()
 			}
 		case "cachePoint":
 			if !d.null() {
-				set, cach = set|mCachePoint, d.raw()
+				set, cach = set|mCachePoint, d.Raw()
 			}
 		default:
-			d.fail(d.at, "content block member "+name+" cannot be represented")
+			d.Fail(d.At, "content block member "+name+" cannot be represented")
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return fantasy.Part{}, bNothing
 	}
 	if set == 0 || set&(set-1) != 0 {
-		d.fail(where, "a content block must hold exactly one of text, image, document, toolUse, toolResult, reasoningContent and cachePoint")
+		d.Fail(where, "a content block must hold exactly one of text, image, document, toolUse, toolResult, reasoningContent and cachePoint")
 		return fantasy.Part{}, bNothing
 	}
 	switch set {
@@ -328,29 +328,29 @@ func (d *requestDecoder) block(where string, role fantasy.Role, v jsontext.Value
 			name = "document"
 		}
 		if role == fantasy.RoleAssistant {
-			d.fail(where, "an "+name+" block is not valid in an assistant message")
+			d.Fail(where, "an "+name+" block is not valid in an assistant message")
 			return fantasy.Part{}, bNothing
 		}
 		f := d.file(where, media, set == mImage)
-		if d.err != nil {
+		if d.Err != nil {
 			return fantasy.Part{}, bNothing
 		}
 		return fantasy.Part{Kind: fantasy.PartFile, File: f}, bPart
 	case mToolUse:
 		if role != fantasy.RoleAssistant {
-			d.fail(where, "a toolUse block is not valid in a user message")
+			d.Fail(where, "a toolUse block is not valid in a user message")
 			return fantasy.Part{}, bNothing
 		}
 		return d.toolUse(where, call)
 	case mToolResult:
 		if role != fantasy.RoleUser {
-			d.fail(where, "a toolResult block is not valid in an assistant message")
+			d.Fail(where, "a toolResult block is not valid in an assistant message")
 			return fantasy.Part{}, bNothing
 		}
 		return d.toolResult(where, res)
 	case mReasoning:
 		if role != fantasy.RoleAssistant {
-			d.fail(where, "a reasoningContent block is not valid in a user message")
+			d.Fail(where, "a reasoningContent block is not valid in a user message")
 			return fantasy.Part{}, bNothing
 		}
 		return d.reasoning(where, reas)
@@ -362,29 +362,29 @@ func (d *requestDecoder) block(where string, role fantasy.Role, v jsontext.Value
 func (d *requestDecoder) toolUse(where string, v jsontext.Value) (fantasy.Part, blockKind) {
 	var id, name string
 	var input jsontext.Value
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		switch member {
 		case "toolUseId":
-			id = d.str()
+			id = d.StrRequired()
 		case "name":
-			name = d.str()
+			name = d.StrRequired()
 		case "input":
 			if !d.null() {
-				input = d.raw()
+				input = d.Raw()
 			}
 		case "type":
-			d.fail(d.at, "a toolUse of type "+d.str()+" cannot be represented")
+			d.Fail(d.At, "a toolUse of type "+d.StrRequired()+" cannot be represented")
 		default:
-			d.fail(d.at, "toolUse member "+member+" cannot be represented")
+			d.Fail(d.At, "toolUse member "+member+" cannot be represented")
 		}
-	})
+	}, true)
 	switch {
-	case d.err != nil:
+	case d.Err != nil:
 	case id == "" || name == "":
-		d.fail(where, "toolUse block requires a toolUseId and a name")
+		d.Fail(where, "toolUse block requires a toolUseId and a name")
 	case input.Kind() != '{':
-		d.fail(where+".input", "toolUse input must be an object")
-	case d.rawOK(where+".input", input):
+		d.Fail(where+".input", "toolUse input must be an object")
+	case d.RawOK(where+".input", input):
 		d.toolBlock(where + ".toolUse")
 		return fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: name, Input: input}}, bPart
 	}
@@ -398,25 +398,25 @@ func (d *requestDecoder) toolResult(where string, v jsontext.Value) (fantasy.Par
 	var id, status string
 	var content jsontext.Value
 	hasContent := false
-	d.with(at, v, func(member string) {
+	d.With(at, v, func(member string) {
 		switch member {
 		case "toolUseId":
-			id = d.str()
+			id = d.StrRequired()
 		case "status":
 			if !d.null() {
-				status = d.str()
+				status = d.StrRequired()
 			}
 		case "content":
 			if hasContent = !d.null(); hasContent {
-				content = d.raw()
+				content = d.Raw()
 			}
 		case "type":
-			d.fail(d.at, "a toolResult of type "+d.str()+" cannot be represented")
+			d.Fail(d.At, "a toolResult of type "+d.StrRequired()+" cannot be represented")
 		default:
-			d.fail(d.at, "toolResult member "+member+" cannot be represented")
+			d.Fail(d.At, "toolResult member "+member+" cannot be represented")
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return fantasy.Part{}, bNothing
 	}
 	switch status {
@@ -426,22 +426,22 @@ func (d *requestDecoder) toolResult(where string, v jsontext.Value) (fantasy.Par
 			d.statusAt = at + ".status"
 		}
 	default:
-		d.fail(at+".status", "unsupported toolResult.status "+status)
+		d.Fail(at+".status", "unsupported toolResult.status "+status)
 		return fantasy.Part{}, bNothing
 	}
 	res := &fantasy.ToolResult{CallID: id, IsError: status == ToolResultError}
 	switch {
 	case id == "":
-		d.fail(at+".toolUseId", "toolResult block requires a toolUseId")
+		d.Fail(at+".toolUseId", "toolResult block requires a toolUseId")
 	case !hasContent || content.Kind() != '[':
-		d.fail(at+".content", "toolResult requires a content array")
+		d.Fail(at+".content", "toolResult requires a content array")
 	default:
 		res.Parts = d.resultParts(at+".content", content)
 	}
-	if d.err == nil && len(res.Parts) == 0 {
-		d.fail(at+".content", "toolResult requires content that carries something")
+	if d.Err == nil && len(res.Parts) == 0 {
+		d.Fail(at+".content", "toolResult requires content that carries something")
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return fantasy.Part{}, bNothing
 	}
 	d.toolBlock(at)
@@ -457,30 +457,30 @@ func (d *requestDecoder) resultParts(where string, content jsontext.Value) []fan
 		var media jsontext.Value
 		image := false
 		members := 0
-		d.with(at, e, func(member string) {
+		d.With(at, e, func(member string) {
 			members++
 			switch member {
 			case "text":
 				if !d.null() {
-					text = d.str()
+					text = d.StrRequired()
 				}
 			case "image", "document":
 				image = member == "image"
 				if !d.null() {
-					media = d.raw()
+					media = d.Raw()
 				}
 			case "json":
-				d.fail(d.at, "a toolResult json member cannot be represented: send the value as text")
+				d.Fail(d.At, "a toolResult json member cannot be represented: send the value as text")
 			default:
-				d.fail(d.at, "toolResult content member "+member+" cannot be represented")
+				d.Fail(d.At, "toolResult content member "+member+" cannot be represented")
 			}
-		})
+		}, true)
 		switch {
-		case d.err != nil:
+		case d.Err != nil:
 		case members != 1:
-			d.fail(at, "a toolResult content block must hold exactly one of text, json, image and document")
+			d.Fail(at, "a toolResult content block must hold exactly one of text, json, image and document")
 		case media != nil:
-			if f := d.file(at, media, image); d.err == nil {
+			if f := d.file(at, media, image); d.Err == nil {
 				parts = append(parts, fantasy.Part{Kind: fantasy.PartFile, File: f})
 			}
 		case text != "":
@@ -492,19 +492,19 @@ func (d *requestDecoder) resultParts(where string, content jsontext.Value) []fan
 
 // each calls f with every element of the array v, in order.
 func (d *requestDecoder) each(where string, v jsontext.Value, f func(at string, e jsontext.Value)) {
-	dec := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
+	dec := reqdec.Sub(v)
 	if _, err := dec.ReadToken(); err != nil {
-		d.readErr(err)
+		d.ReadErr(err)
 		return
 	}
 	for i := 0; dec.PeekKind() != ']' && dec.PeekKind() != 0; i++ {
 		e, err := dec.ReadValue()
 		if err != nil {
-			d.readErr(err)
+			d.ReadErr(err)
 			return
 		}
 		f(index(where, i), e)
-		if d.err != nil {
+		if d.Err != nil {
 			return
 		}
 	}
@@ -524,64 +524,64 @@ func (d *requestDecoder) reasoning(where string, v jsontext.Value) (fantasy.Part
 	var text jsontext.Value
 	var red []byte
 	hasRed := false
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		switch member {
 		case "reasoningText":
 			if !d.null() {
-				text = d.raw()
+				text = d.Raw()
 			}
 		case "redactedContent":
 			if hasRed = !d.null(); hasRed {
 				var err error
-				red, err = readBytes(d.d, &d.s)
-				d.readErr(err)
-				if d.err == nil && err != nil {
-					d.fail(d.at, "redactedContent is not valid base64")
+				red, err = readBytes(d.D, &d.S)
+				d.ReadErr(err)
+				if d.Err == nil && err != nil {
+					d.Fail(d.At, "redactedContent is not valid base64")
 				}
 			}
 		default:
-			d.fail(d.at, "reasoningContent member "+member+" cannot be represented")
+			d.Fail(d.At, "reasoningContent member "+member+" cannot be represented")
 		}
-	})
+	}, true)
 	r := new(fantasy.Reasoning)
 	switch {
-	case d.err != nil:
+	case d.Err != nil:
 	case text != nil && hasRed:
-		d.fail(where, "reasoningContent holds reasoningText or redactedContent, not both")
+		d.Fail(where, "reasoningContent holds reasoningText or redactedContent, not both")
 	case hasRed:
 		if len(red) == 0 {
-			d.fail(where+".redactedContent", "redacted reasoning requires data")
+			d.Fail(where+".redactedContent", "redacted reasoning requires data")
 		}
 		r.Encrypted = red
 	default:
 		var sig string
-		d.with(where+".reasoningText", text, func(member string) {
+		d.With(where+".reasoningText", text, func(member string) {
 			switch member {
 			case "text":
 				if !d.null() {
-					r.Text = d.str()
+					r.Text = d.StrRequired()
 				}
 			case "signature":
-				sig = d.str()
+				sig = d.StrRequired()
 			default:
-				d.fail(d.at, "reasoningText member "+member+" cannot be represented")
+				d.Fail(d.At, "reasoningText member "+member+" cannot be represented")
 			}
-		})
+		}, true)
 		if text == nil {
-			d.fail(where, "reasoningContent requires reasoningText or redactedContent")
+			d.Fail(where, "reasoningContent requires reasoningText or redactedContent")
 		}
-		if d.err != nil {
+		if d.Err != nil {
 			break
 		}
 		if sig == "" {
 			// Unsigned reasoning would be dropped by the converter, which
 			// changes the history: reject it as the model does.
-			d.fail(where+".reasoningText.signature", "reasoning text needs its signature to be replayed")
+			d.Fail(where+".reasoningText.signature", "reasoning text needs its signature to be replayed")
 			break
 		}
 		r.Signature = []byte(sig)
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return fantasy.Part{}, bNothing
 	}
 	return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: r}, bPart
@@ -593,24 +593,24 @@ func (d *requestDecoder) file(where string, v jsontext.Value, image bool) *fanta
 	var format, name string
 	var source jsontext.Value
 	hasSource := false
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		switch member {
 		case "format":
-			format = d.str()
+			format = d.StrRequired()
 		case "name":
 			if image {
-				d.fail(d.at, "image block member name cannot be represented")
+				d.Fail(d.At, "image block member name cannot be represented")
 			}
-			name = d.str()
+			name = d.StrRequired()
 		case "source":
 			if hasSource = !d.null(); hasSource {
-				source = d.raw()
+				source = d.Raw()
 			}
 		default:
-			d.fail(d.at, "block member "+member+" cannot be represented")
+			d.Fail(d.At, "block member "+member+" cannot be represented")
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return nil
 	}
 	f := &fantasy.File{Name: name}
@@ -618,16 +618,16 @@ func (d *requestDecoder) file(where string, v jsontext.Value, image bool) *fanta
 		f.Name = ""
 		f.MediaType = "image/" + format
 		if format == "" || imageFormat(f.MediaType) != format {
-			d.fail(where+".format", "unsupported image format "+format)
+			d.Fail(where+".format", "unsupported image format "+format)
 			return nil
 		}
 	} else {
 		if f.MediaType = documentMedia(format); f.MediaType == "" {
-			d.fail(where+".format", "unsupported document format "+format)
+			d.Fail(where+".format", "unsupported document format "+format)
 			return nil
 		}
 		if name == "" || documentName(name, 1) != name {
-			d.fail(where+".name", "document names take letters, digits, single spaces, hyphens, parentheses and square brackets; the client would rewrite this one")
+			d.Fail(where+".name", "document names take letters, digits, single spaces, hyphens, parentheses and square brackets; the client would rewrite this one")
 			return nil
 		}
 	}
@@ -639,43 +639,43 @@ func (d *requestDecoder) file(where string, v jsontext.Value, image bool) *fanta
 
 // fileSource decodes the source of a file: bytes inline or an S3 location.
 func (d *requestDecoder) fileSource(where string, v jsontext.Value, f *fantasy.File) {
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		switch member {
 		case "bytes":
 			if d.null() {
 				return
 			}
-			b, err := readBytes(d.d, &d.s)
-			if d.readErr(err); d.err == nil && err != nil {
-				d.fail(d.at, "bytes is not valid base64")
+			b, err := readBytes(d.D, &d.S)
+			if d.ReadErr(err); d.Err == nil && err != nil {
+				d.Fail(d.At, "bytes is not valid base64")
 			}
 			f.Data = b
 		case "s3Location":
 			if !d.null() {
-				d.s3Location(d.at, d.raw(), f)
+				d.s3Location(d.At, d.Raw(), f)
 			}
 		case "text":
-			d.fail(d.at, "a document text source cannot be represented: the client sends the text as bytes")
+			d.Fail(d.At, "a document text source cannot be represented: the client sends the text as bytes")
 		default:
-			d.fail(d.at, "source member "+member+" cannot be represented")
+			d.Fail(d.At, "source member "+member+" cannot be represented")
 		}
-	})
+	}, true)
 }
 
 // s3Location decodes an S3 location into the file's URL.
 func (d *requestDecoder) s3Location(where string, v jsontext.Value, f *fantasy.File) {
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		switch member {
 		case "uri":
-			f.URL = d.str()
+			f.URL = d.StrRequired()
 		case "bucketOwner":
-			d.fail(d.at, "s3Location bucketOwner cannot be represented")
+			d.Fail(d.At, "s3Location bucketOwner cannot be represented")
 		default:
-			d.fail(d.at, "s3Location member "+member+" cannot be represented")
+			d.Fail(d.At, "s3Location member "+member+" cannot be represented")
 		}
-	})
-	if d.err == nil && !strings.HasPrefix(f.URL, "s3://") {
-		d.fail(where+".uri", "Converse reads files from s3:// URIs")
+	}, true)
+	if d.Err == nil && !strings.HasPrefix(f.URL, "s3://") {
+		d.Fail(where+".uri", "Converse reads files from s3:// URIs")
 	}
 }
 
@@ -683,20 +683,20 @@ func (d *requestDecoder) s3Location(where string, v jsontext.Value, f *fantasy.F
 // ttl 5m or 1h.
 func (d *requestDecoder) cachePoint(where string, v jsontext.Value) *fantasy.CacheHint {
 	var typ, ttl string
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		switch member {
 		case "type":
-			typ = d.str()
+			typ = d.StrRequired()
 		case "ttl":
-			ttl = d.str()
+			ttl = d.StrRequired()
 		default:
-			d.fail(d.at, "cachePoint member "+member+" cannot be represented")
+			d.Fail(d.At, "cachePoint member "+member+" cannot be represented")
 		}
-	})
+	}, true)
 	switch {
-	case d.err != nil:
+	case d.Err != nil:
 	case typ != CachePointDefault:
-		d.fail(where+".type", "unsupported cachePoint type "+typ)
+		d.Fail(where+".type", "unsupported cachePoint type "+typ)
 	case ttl == "":
 		return new(fantasy.CacheHint)
 	case ttl == "5m":
@@ -704,7 +704,7 @@ func (d *requestDecoder) cachePoint(where string, v jsontext.Value) *fantasy.Cac
 	case ttl == "1h":
 		return &fantasy.CacheHint{TTL: time.Hour}
 	default:
-		d.fail(where+".ttl", "unsupported cachePoint ttl "+ttl)
+		d.Fail(where+".ttl", "unsupported cachePoint ttl "+ttl)
 	}
 	return nil
 }

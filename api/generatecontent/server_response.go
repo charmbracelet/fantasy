@@ -2,16 +2,13 @@ package generatecontent
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json/jsontext"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // EncodeResponse encodes a collected fantasy response as one
@@ -32,7 +29,7 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 	if !resp.Usage.IsZero() {
 		usage = serverUsage(resp.Usage)
 	}
-	e.reply(func() { e.replyParts(resp.Message.Parts) }, replyFinish(resp.Finish, resp.Info.FinishRaw, cutOff(resp.Message.Parts)), resp.Info.FinishMessage, usage, resp.Info.ID, resp.Info.Model)
+	e.reply(func() { e.replyParts(resp.Message.Parts) }, replyFinish(resp.Finish, resp.Info.FinishRaw, cutOff(resp.Message.Parts)), resp.Info.FinishMessage, usage, servercodec.NewID("", resp.Info.ID, true), resp.Info.Model)
 	return e.B, e.Err
 }
 
@@ -196,7 +193,7 @@ func (e *enc) replyPart(p *fantasy.Part) bool {
 		o.End()
 	case fantasy.PartProvider:
 		v := p.Provider
-		if v == nil || !v.From(API, "") || v.Data.Kind() != '{' || !v.Data.IsValid() {
+		if v == nil || !v.From(API, "") || !servercodec.IsObject(v.Data) {
 			return false
 		}
 		e.Raw(v.Data)
@@ -223,7 +220,7 @@ func dataMember(f *fantasy.File) string {
 func (e *enc) callArgs(c *fantasy.ToolCall) {
 	args := c.Input
 	if !c.Invalid {
-		if args.Kind() != '{' || !args.IsValid() {
+		if !servercodec.IsObject(args) {
 			args = jsontext.Value("{}") // the call never ran
 		}
 		e.Raw(args)
@@ -486,74 +483,4 @@ func statusMessage(kind fantasy.ErrorKind, status int) string {
 		return "upstream request failed"
 	}
 	return "internal error"
-}
-
-// newResponseID is a generated responseId, 22 characters of URL-safe
-// base64 as the API issues.
-func newResponseID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err == nil {
-		return base64.RawURLEncoding.EncodeToString(b[:])
-	}
-	// Entropy failure is exceptionally rare; a timestamp still makes a
-	// valid id shape and keeps encoding infallible.
-	return strconv.FormatInt(time.Now().UnixNano(), 36)
-}
-
-// validUTF8 replaces each invalid byte with U+FFFD the way jsonw quotes a
-// string, so a count of what was sent counts the bytes a client decodes.
-func validUTF8(s string) string {
-	if utf8.ValidString(s) {
-		return s
-	}
-	var b []byte
-	for len(s) > 0 {
-		r, n := utf8.DecodeRuneInString(s)
-		if r == utf8.RuneError && n == 1 {
-			b = append(b, "\uFFFD"...)
-		} else {
-			b = append(b, s[:n]...)
-		}
-		s = s[n:]
-	}
-	return string(b)
-}
-
-// splitUTF8Tail splits s before an incomplete trailing UTF-8 sequence, if
-// any, so the caller can prepend the next delta's bytes.
-func splitUTF8Tail(s string) (head, tail string) {
-	n := len(s)
-	if n == 0 || s[n-1] < 0x80 {
-		return s, ""
-	}
-	for i := n - 1; i >= 0 && i >= n-4; i-- {
-		b := s[i]
-		if b < 0x80 {
-			return s, ""
-		}
-		if b&0xC0 == 0x80 {
-			continue
-		}
-		var need int
-		switch {
-		case b >= 0xF0 && b <= 0xF4:
-			need = 4
-		case b >= 0xE0:
-			need = 3
-		case b >= 0xC2:
-			need = 2
-		default:
-			return s, ""
-		}
-		if n-i < need {
-			for j := i + 1; j < n; j++ {
-				if s[j]&0xC0 != 0x80 {
-					return s, ""
-				}
-			}
-			return s[:i], s[i:]
-		}
-		return s, ""
-	}
-	return s, ""
 }

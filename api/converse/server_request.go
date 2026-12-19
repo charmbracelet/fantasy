@@ -1,15 +1,13 @@
 package converse
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
-	"errors"
-	"io"
 	"strconv"
 	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/reqdec"
 )
 
 // DecodeRequest decodes a Converse request whose body carries its modelId.
@@ -70,22 +68,17 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 // is rejected with its own error, such as a forced tool choice with Claude
 // thinking on.
 func DecodeRequestFor(model string, body []byte) (*fantasy.Request, error) {
-	d := requestDecoder{src: body, req: &fantasy.Request{}, opts: &Options{}, pathModel: model}
-	d.d = jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowDuplicateNames(true))
-	if d.d.PeekKind() != '{' {
+	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}, pathModel: model}
+	if !d.Open(body, API) {
 		return nil, invalid("", "request body must be a JSON object")
 	}
-	if err := jsonr.Object(d.d, &d.s, API, d.member); err != nil && d.err == nil {
-		d.readErr(err)
+	if err := jsonr.Object(d.D, &d.S, API, d.member); err != nil {
+		d.ReadErr(err)
 	}
-	if d.err == nil {
-		if _, err := d.d.ReadToken(); !errors.Is(err, io.EOF) {
-			d.fail("", "invalid JSON: trailing data after the request object")
-		}
-	}
+	d.End()
 	d.finish()
-	if d.err != nil {
-		return nil, d.err
+	if d.Err != nil {
+		return nil, d.Err
 	}
 	if _, err := NewRequest(d.req, nil); err != nil {
 		return nil, err
@@ -93,14 +86,9 @@ func DecodeRequestFor(model string, body []byte) (*fantasy.Request, error) {
 	return d.req, nil
 }
 
-// requestDecoder reads the body with one jsontext decoder; at names the
-// member being read, for errors. The first failure is kept in err.
+// requestDecoder reads the body with the shared request-decoder kit.
 type requestDecoder struct {
-	// src is the client's body, for error snippets.
-	src  []byte
-	d    *jsontext.Decoder
-	s    []byte
-	at   string
+	reqdec.Decoder
 	req  *fantasy.Request
 	opts *Options
 	// model is the request's model: a body modelId, else pathModel, the
@@ -108,7 +96,6 @@ type requestDecoder struct {
 	model     string
 	pathModel string
 	fam       family
-	err       *fantasy.Error
 	// members that depend on ones that may follow them are kept raw and
 	// decoded in finish: toolChoice needs the tools, additionalModel
 	// request fields need the model's family.
@@ -131,174 +118,80 @@ type requestDecoder struct {
 	// offset in src, for reporting a message truncated after it.
 	lastBlock string
 	lastStart int64
-	// names holds the top-level member names read so far: a repeated name
-	// is rejected rather than merged.
-	names nameSet
-}
-
-// nameSet remembers the names seen so far. A request has fewer than eight
-// members on the usual path, so a fixed array avoids a map allocation and
-// only overflow falls back to one.
-type nameSet struct {
-	small [8]string
-	n     int
-	big   map[string]struct{}
-}
-
-// seen records name and reports whether it was already there.
-func (s *nameSet) seen(name string) bool {
-	if s.big != nil {
-		if _, ok := s.big[name]; ok {
-			return true
-		}
-		s.big[name] = struct{}{}
-		return false
-	}
-	for _, v := range s.small[:s.n] {
-		if v == name {
-			return true
-		}
-	}
-	if s.n < len(s.small) {
-		s.small[s.n] = name
-		s.n++
-		return false
-	}
-	s.big = make(map[string]struct{}, 2*len(s.small))
-	for _, v := range s.small {
-		s.big[v] = struct{}{}
-	}
-	s.big[name] = struct{}{}
-	return false
-}
-
-func (d *requestDecoder) fail(param, msg string) {
-	if d.err == nil {
-		d.err = invalid(param, msg)
-	}
-}
-
-// readErr maps a failed read of the member at to the request error.
-func (d *requestDecoder) readErr(err error) {
-	if err == nil || d.err != nil {
-		return
-	}
-	msg := wireMessage(err)
-	if d.at == "" {
-		msg = "invalid JSON: " + msg
-	}
-	d.fail(d.at, msg)
-}
-
-// wireMessage is err without the package prefixes the wire decoder adds.
-func wireMessage(err error) string {
-	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), API+": "), "jsontext: ")
 }
 
 func (d *requestDecoder) member(name []byte) error {
 	// The name is converted before the value is read: name aliases the
 	// decoder's buffer.
 	n := string(name)
-	d.at = n
-	if d.names.seen(n) {
+	d.At = n
+	if d.Names.Seen(n) {
 		// Merging would keep two messages arrays or join two system prompts.
-		d.err = invalid(n, "member "+n+" appears twice")
-		return d.err
+		d.Err = d.RepeatedName(n, n)
+		return d.Err
 	}
 	switch n {
 	case "modelId":
 		if d.model == "" {
-			d.model = d.str()
+			d.model = d.StrRequired()
 		} else {
-			d.skip()
+			d.Skip()
 		}
 	case "messages":
-		if d.d.PeekKind() != '[' {
-			d.fail("messages", "messages must be an array")
-			d.skip()
+		if d.D.PeekKind() != '[' {
+			d.Fail("messages", "messages must be an array")
+			d.Skip()
 			break
 		}
 		d.messages()
 	case "system":
-		if d.d.PeekKind() == 'n' {
-			d.skip() // null is an absent member
+		if d.D.PeekKind() == 'n' {
+			d.Skip() // null is an absent member
 			break
 		}
 		d.system()
 	case "inferenceConfig":
-		if d.d.PeekKind() == 'n' {
-			d.skip()
+		if d.D.PeekKind() == 'n' {
+			d.Skip()
 			break
 		}
 		d.inferenceConfig()
 	case "toolConfig":
-		if d.d.PeekKind() == 'n' {
-			d.skip()
+		if d.D.PeekKind() == 'n' {
+			d.Skip()
 			break
 		}
 		d.toolConfig()
 	case "additionalModelRequestFields":
-		if v := d.raw(); v.Kind() != 'n' {
+		if v := d.Raw(); v.Kind() != 'n' {
 			d.rawFields = v
 		}
 	case "outputConfig":
-		if v := d.raw(); v.Kind() != 'n' {
+		if v := d.Raw(); v.Kind() != 'n' {
 			d.outputConfig(v)
 		}
 	default:
 		// guardrailConfig, requestMetadata, stream, serviceTier, ...: kept
 		// whole, since a gateway that speaks Converse forwards them as they
 		// are.
-		v := d.raw()
-		if d.err == nil {
-			d.topExtra(n, v)
-		}
+		d.ExtraMember([]byte(n), &d.req.Extra)
 	}
-	if d.err != nil {
-		return d.err // never a typed nil *fantasy.Error: that is a non-nil error
+	if d.Err != nil {
+		return d.Err // never a typed nil *fantasy.Error: that is a non-nil error
 	}
 	return nil
-}
-
-// topExtra keeps a top-level member whole in Request.Extra, unless it holds
-// an object that repeats a member name, which the encoder refuses to write.
-func (d *requestDecoder) topExtra(name string, v jsontext.Value) {
-	if jsonr.HasDuplicateNames(v) {
-		d.fail(name, "a value of "+name+" repeats an object member name, which cannot be passed through")
-		return
-	}
-	jsonr.ExtraValueKey(&d.req.Extra, name, v)
-}
-
-// str reads a string member; null and any other type fail.
-func (d *requestDecoder) str() string {
-	if d.d.PeekKind() != '"' {
-		d.fail(d.at, d.at+" must be a string")
-		d.skip()
-		return ""
-	}
-	s, err := jsonr.String(d.d, &d.s, API)
-	d.readErr(err)
-	return s
-}
-
-// raw reads any member as a copy that outlives the next read.
-func (d *requestDecoder) raw() jsontext.Value {
-	v, err := jsonr.Raw(d.d)
-	d.readErr(err)
-	return v
 }
 
 // rawAt reads the next value of the main decoder, reporting a malformed one
 // at where with a snippet of the client's own bytes: the decoder's error
 // names neither the block nor what the client sent.
 func (d *requestDecoder) rawAt(where string) jsontext.Value {
-	start := d.d.InputOffset()
-	v, err := jsonr.Raw(d.d)
+	start := d.D.InputOffset()
+	v, err := jsonr.Raw(d.D)
 	if err != nil {
-		d.at = where
-		param := where + nestedPath(d.src[start:])
-		d.fail(param, "invalid content block: "+wireMessage(err)+" in "+d.snippet(start))
+		d.At = where
+		param := where + nestedPath(d.Src[start:])
+		d.Fail(param, "invalid content block: "+reqdec.WireMessage(err, API)+" in "+d.Snippet(start))
 		return nil
 	}
 	d.lastBlock, d.lastStart = where, start
@@ -446,128 +339,17 @@ func nestedPath(b []byte) string {
 	return string(out)
 }
 
-// snippet is the beginning of what d read from offset start, cut short.
-func (d *requestDecoder) snippet(start int64) string {
-	end := min(d.d.InputOffset(), int64(len(d.src)))
-	if start < 0 || start >= end {
-		return "…"
-	}
-	s := bytes.TrimLeft(d.src[start:min(end, start+snippetLen)], ", \t\r\n")
-	if end-start > snippetLen {
-		return string(s) + "…"
-	}
-	return string(s)
-}
-
-// snippetLen is the most bytes of a refused block an error quotes.
-const snippetLen = 60
-
-// number reads a number or null.
-func (d *requestDecoder) number() *float64 {
-	t, err := d.d.ReadToken()
-	if err != nil {
-		d.readErr(err)
-		return nil
-	}
-	if t.Kind() == 'n' {
-		return nil
-	}
-	if t.Kind() != '0' {
-		d.fail(d.at, d.at+" must be a number or null")
-		return nil
-	}
-	f, err := t.Float()
-	if err != nil {
-		d.fail(d.at, d.at+" must be a number or null")
-		return nil
-	}
-	return &f
-}
-
-// integer reads an integer member (null is 0); ok is false for any other
-// value.
-func (d *requestDecoder) integer() (int64, bool) {
-	v, err := jsonr.Int(d.d, API)
-	if err != nil {
-		d.readErr(err)
-		return 0, false
-	}
-	return v, true
-}
-
-// skip steps over the value of a failed member.
-func (d *requestDecoder) skip() {
-	if d.d.PeekKind() != 0 {
-		d.readErr(d.d.SkipValue())
-	}
-}
-
-// text is the string value v; any other value fails at where.
-func (d *requestDecoder) text(where string, v jsontext.Value) string {
-	d.at = where
-	if v.Kind() != '"' {
-		d.fail(where, where+" must be a string")
-		return ""
-	}
-	b, err := jsontext.AppendUnquote(nil, v)
-	d.readErr(err)
-	return string(b)
-}
-
-// array opens the array member at where; reports whether it is one.
 func (d *requestDecoder) array(where string) bool {
-	d.at = where
-	if d.d.PeekKind() != '[' {
-		d.fail(where, where+" must be an array")
-		d.skip()
+	d.At = where
+	if d.D.PeekKind() != '[' {
+		d.Fail(where, where+" must be an array")
+		d.Skip()
 		return false
 	}
-	if _, err := d.d.ReadToken(); err != nil {
-		d.readErr(err)
+	if _, err := d.D.ReadToken(); err != nil {
+		d.ReadErr(err)
 	}
-	return d.err == nil
-}
-
-// with hands each member of the object v to f, which reads the value from
-// d.d. The walk stops at the first failure.
-func (d *requestDecoder) with(where string, v jsontext.Value, f func(name string)) {
-	d.at = where
-	if v.Kind() != '{' {
-		d.fail(where, where+" must be an object")
-		return
-	}
-	outer := d.d
-	d.d = jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-	var names nameSet
-	err := jsonr.Object(d.d, &d.s, API, func(name []byte) error {
-		d.at = where + "." + string(name)
-		if names.seen(string(name)) {
-			// The last of two members would silently win on the way back.
-			d.err = invalid(d.at, "member "+string(name)+" appears twice")
-			return d.err
-		}
-		f(string(name))
-		if d.err != nil {
-			return errStop
-		}
-		return nil
-	})
-	d.d, d.at = outer, where
-	if !errors.Is(err, errStop) {
-		d.readErr(err)
-	}
-}
-
-var errStop = errors.New("stop reading this object")
-
-// rawOK reports whether a raw value the decoder keeps can be written back:
-// one that repeats an object member name cannot, since the encoder refuses.
-func (d *requestDecoder) rawOK(where string, v jsontext.Value) bool {
-	if jsonr.HasDuplicateNames(v) {
-		d.fail(where, "a value repeats an object member name, which cannot be passed through")
-		return false
-	}
-	return true
+	return d.Err == nil
 }
 
 // finish decodes the members that depended on later ones, marks reasoning as
@@ -578,19 +360,19 @@ func (d *requestDecoder) finish() {
 	}
 	switch {
 	case d.model == "":
-		d.fail("modelId", "modelId is required: Converse carries it in the URL path, so a gateway calls DecodeRequestFor with the path's model")
+		d.Fail("modelId", "modelId is required: Converse carries it in the URL path, so a gateway calls DecodeRequestFor with the path's model")
 	case strings.Contains(d.model, "#"):
 		// fantasy marks reasoning blocks "api:model" and reads "#" there as
 		// the start of an app's own tag.
-		d.fail("modelId", `modelId must not contain "#": it would make replayed reasoning look tagged`)
+		d.Fail("modelId", `modelId must not contain "#": it would make replayed reasoning look tagged`)
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	d.req.Model = d.model
 	d.fam = familyOf(d.model)
 	if len(d.req.Messages) == 0 {
-		d.fail("messages", "messages must hold at least one message")
+		d.Fail("messages", "messages must hold at least one message")
 	}
 	if d.rawFields != nil {
 		d.fields(d.rawFields)
@@ -598,15 +380,15 @@ func (d *requestDecoder) finish() {
 	if d.rawToolChoice != nil {
 		d.toolChoice(d.rawToolChoice)
 	}
-	if d.err == nil && d.toolBlockAt != "" && d.tools == 0 {
+	if d.Err == nil && d.toolBlockAt != "" && d.tools == 0 {
 		// The client would declare a stub tool for the history's calls.
-		d.fail(d.toolBlockAt, "a toolUse or toolResult block requires toolConfig.tools")
+		d.Fail(d.toolBlockAt, "a toolUse or toolResult block requires toolConfig.tools")
 	}
-	if d.err == nil && d.statusAt != "" && !d.fam.takesToolStatus() {
-		d.fail(d.statusAt, "toolResult.status is documented for Claude and Nova models only; "+d.model+" would not be sent it")
+	if d.Err == nil && d.statusAt != "" && !d.fam.takesToolStatus() {
+		d.Fail(d.statusAt, "toolResult.status is documented for Claude and Nova models only; "+d.model+" would not be sent it")
 	}
 	d.samplers()
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	producer := fantasy.ProducerOf(API, d.model)

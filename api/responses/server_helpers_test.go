@@ -12,6 +12,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/cassette"
+	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -157,7 +158,7 @@ func encodeEvents(t *testing.T, events []fantasy.Event, opts StreamOptions) (wir
 		}
 	}
 	wire = []byte(out.String())
-	if e.failed {
+	if e.state == servercodec.Failed {
 		return wire, serverEvents(t, wire, true, opts.Model)
 	}
 	model := opts.Model

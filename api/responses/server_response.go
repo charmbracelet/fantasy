@@ -2,15 +2,13 @@ package responses
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // EncodeResponse encodes a collected fantasy response as one Response
@@ -34,7 +32,7 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
-	r := serverReply{id: newServerID("resp_", resp.Info.ID), model: resp.Info.Model, created: time.Now().Unix(), status: "completed"}
+	r := serverReply{id: servercodec.NewID("resp_", resp.Info.ID, false), model: resp.Info.Model, created: time.Now().Unix(), status: "completed"}
 	if !resp.Usage.IsZero() {
 		u := serverUsage(resp.Usage)
 		r.usage = &u
@@ -64,7 +62,7 @@ func replyItem(p *fantasy.Part) (it *serverItem, ok bool) {
 	it = &serverItem{kind: p.Kind, open: true}
 	switch p.Kind {
 	case fantasy.PartText:
-		it.id, it.text = newServerID("msg_", ""), p.Text
+		it.id, it.text = servercodec.NewID("msg_", "", false), p.Text
 		it.annots = wireAnnotations(p.Annotations)
 	case fantasy.PartReasoning:
 		r := p.Reasoning
@@ -75,16 +73,16 @@ func replyItem(p *fantasy.Part) (it *serverItem, ok bool) {
 		// Another API's reasoning is text-only: its encrypted content and
 		// id are that API's to replay.
 		if r.From(API, "") {
-			it.id, it.enc = newServerID("rs_", r.ID), string(r.Encrypted)
+			it.id, it.enc = servercodec.NewID("rs_", r.ID, false), string(r.Encrypted)
 		}
 	case fantasy.PartToolCall:
 		if p.ToolCall == nil {
 			return nil, false
 		}
-		it.id, it.callID, it.name = newServerID("fc_", p.ToolCall.ItemID), p.ToolCall.ID, p.ToolCall.Name
-		it.text, it.invalid = validUTF8(arguments(p.ToolCall)), p.ToolCall.Invalid
+		it.id, it.callID, it.name = servercodec.NewID("fc_", p.ToolCall.ItemID, false), p.ToolCall.ID, p.ToolCall.Name
+		it.text, it.invalid = servercodec.ValidUTF8(arguments(p.ToolCall)), p.ToolCall.Invalid
 	case fantasy.PartProvider:
-		if p.Provider == nil || !p.Provider.From(API, "") || p.Provider.Data.Kind() != '{' || !p.Provider.Data.IsValid() {
+		if p.Provider == nil || !p.Provider.From(API, "") || !servercodec.IsObject(p.Provider.Data) {
 			return nil, false
 		}
 		it.raw = p.Provider.Data
@@ -280,18 +278,4 @@ func serverError(err error) (ErrorBody, int) {
 		}
 	}
 	return body, status
-}
-
-// newServerID is id, or a generated one with the API's prefix.
-func newServerID(prefix, id string) string {
-	if id != "" {
-		return id
-	}
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err == nil {
-		return prefix + hex.EncodeToString(b[:])
-	}
-	// Entropy failure is exceptionally rare; a timestamp still makes a
-	// valid id shape and keeps encoding infallible.
-	return prefix + strconv.FormatInt(time.Now().UnixNano(), 36)
 }

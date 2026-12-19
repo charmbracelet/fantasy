@@ -1,15 +1,11 @@
 package generatecontent
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
-	"errors"
-	"io"
-	"strconv"
-	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/reqdec"
 )
 
 // DecodeRequest decodes a generateContent request body. The model is not
@@ -94,21 +90,16 @@ import (
 // the encoder cannot write one back.
 func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}}
-	d.dec = jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowDuplicateNames(true))
-	if d.dec.PeekKind() != '{' {
+	if !d.Open(body, API) {
 		return nil, invalid("", "request body must be a JSON object")
 	}
-	err := jsonr.Object(d.dec, &d.s, API, d.member)
-	if d.err == nil {
-		if err != nil {
-			d.readErr(err)
-		} else if _, err := d.dec.ReadToken(); !errors.Is(err, io.EOF) {
-			d.fail("", "invalid JSON: trailing data after the request object")
-		}
+	if err := jsonr.Object(d.D, &d.S, API, d.member); err != nil {
+		d.ReadErr(err)
 	}
+	d.End()
 	d.finish()
-	if d.err != nil {
-		return nil, d.err
+	if d.Err != nil {
+		return nil, d.Err
 	}
 	if _, err := NewRequest(d.req, nil); err != nil {
 		return nil, err
@@ -116,16 +107,11 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	return d.req, nil
 }
 
-// requestDecoder reads the body with one jsontext decoder; at names the
-// member being read, for errors. The first failure is kept in err.
+// requestDecoder reads the body with the shared request-decoder kit.
 type requestDecoder struct {
-	dec   *jsontext.Decoder
-	s     []byte
-	at    string
-	names nameSet // top-level member names seen
-	req   *fantasy.Request
-	opts  *Options
-	err   *fantasy.Error
+	reqdec.Decoder
+	req  *fantasy.Request
+	opts *Options
 	// contents says a contents member was read.
 	contents bool
 	// raw members a gateway must get back whole: see DecodeRequest.
@@ -141,80 +127,62 @@ type requestDecoder struct {
 // from a request: this API, with no model, since the body names none.
 const decodedProducer = API + ":"
 
-func (d *requestDecoder) fail(param, msg string) {
-	if d.err == nil {
-		d.err = invalid(param, msg)
-	}
-}
-
-// readErr maps a failed read of the member at to the request error.
-func (d *requestDecoder) readErr(err error) {
-	if err == nil || d.err != nil {
-		return
-	}
-	msg := strings.TrimPrefix(strings.TrimPrefix(err.Error(), API+": "), "jsontext: ")
-	if d.at == "" {
-		msg = "invalid JSON: " + msg
-	}
-	d.fail(d.at, msg)
-}
-
 // finish applies the rules that depend on the whole body.
 func (d *requestDecoder) finish() {
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	if !d.contents {
-		d.fail("contents", "contents is required")
+		d.Fail("contents", "contents is required")
 		return
 	}
 	if d.toolsRaw {
-		d.topExtra("tools", d.rawTools)
+		d.Extra("tools", d.rawTools, &d.req.Extra)
 	}
 	if d.generationRaw {
-		d.topExtra("generationConfig", d.rawGeneration)
+		d.Extra("generationConfig", d.rawGeneration, &d.req.Extra)
 	}
 	if d.toolConfigRaw {
-		d.topExtra("toolConfig", d.rawToolConfig)
+		d.Extra("toolConfig", d.rawToolConfig, &d.req.Extra)
 	}
 	d.req.Options = []fantasy.Option{d.opts}
 }
 
 func (d *requestDecoder) member(name []byte) error {
-	d.at = string(name) // name is invalid after the next read
-	if d.names.seen(d.at) {
+	d.At = string(name) // name is invalid after the next read
+	if d.Names.Seen(d.At) {
 		// A repeated member would be silently answered by its last value.
-		d.err = repeatedName(d.at, d.at)
-		return d.err
+		d.Err = d.RepeatedName(d.At, d.At)
+		return d.Err
 	}
-	switch d.at {
+	switch d.At {
 	case "contents":
 		d.contents = true
-		d.readContents(d.raw())
+		d.readContents(d.Raw())
 	case "systemInstruction":
-		d.systemInstruction(d.raw())
+		d.systemInstruction(d.Raw())
 	case "tools":
-		d.rawTools = d.raw()
+		d.rawTools = d.Raw()
 		d.readTools(d.rawTools)
 	case "toolConfig":
-		d.rawToolConfig = d.raw()
+		d.rawToolConfig = d.Raw()
 		d.readToolConfig(d.rawToolConfig)
 	case "generationConfig":
-		d.rawGeneration = d.raw()
+		d.rawGeneration = d.Raw()
 		d.generationConfig(d.rawGeneration)
 	case "cachedContent":
-		d.opts.CachedContent = d.str()
+		d.opts.CachedContent = d.Str()
 	default:
 		// A member with an empty name has no meaning to pass through, and
 		// as an Extra key it would collide with itself on re-encode.
 		if len(name) == 0 {
-			d.fail("", "a member has an empty name")
-			return d.dec.SkipValue()
+			d.Fail("", "a member has an empty name")
+			return d.D.SkipValue()
 		}
-		d.unknown(d.at)
+		d.unknown(d.At)
 	}
-	if d.err != nil {
-		return d.err // never a typed nil *fantasy.Error: that is a non-nil error
+	if d.Err != nil {
+		return d.Err // never a typed nil *fantasy.Error: that is a non-nil error
 	}
 	return nil
 }
@@ -223,213 +191,7 @@ func (d *requestDecoder) member(name []byte) error {
 // repeated member name: the encoder cannot write one back out. A null
 // carries nothing and is left out.
 func (d *requestDecoder) unknown(key string) {
-	v, err := jsonr.Raw(d.dec)
-	if err != nil {
-		d.readErr(err)
-		return
+	if v := d.Raw(); v.Kind() != 'n' {
+		d.Extra(key, v, &d.req.Extra)
 	}
-	if v.Kind() == 'n' {
-		return
-	}
-	d.topExtra(key, v)
-}
-
-func (d *requestDecoder) topExtra(key string, v jsontext.Value) {
-	if d.err != nil {
-		return
-	}
-	if jsonr.HasDuplicateNames(v) {
-		d.err = repeatedNames(key)
-		return
-	}
-	if d.req.Extra == nil {
-		d.req.Extra = make(map[string]jsontext.Value)
-	}
-	d.req.Extra[key] = v
-}
-
-// str reads a string member; null reads as absent and any other type fails.
-func (d *requestDecoder) str() string {
-	s, err := jsonr.String(d.dec, &d.s, API)
-	d.readErr(err)
-	return s
-}
-
-// raw reads any member as a copy that outlives the next read.
-func (d *requestDecoder) raw() jsontext.Value {
-	v, err := jsonr.Raw(d.dec)
-	d.readErr(err)
-	return v
-}
-
-// boolean reads a boolean or null; ok is false for any other value.
-func (d *requestDecoder) boolean(where string) (b, ok bool) {
-	v := d.raw()
-	switch v.Kind() {
-	case 'n':
-		return false, true
-	case 't':
-		return true, true
-	case 'f':
-		return false, true
-	}
-	if d.err == nil {
-		d.fail(where, where+" must be a boolean or null")
-	}
-	return false, false
-}
-
-// integer reads an integer or null; a fraction is not one.
-func (d *requestDecoder) integer(where string) (n int64, ok bool) {
-	t, err := d.dec.ReadToken()
-	d.readErr(err)
-	if err != nil || t.Kind() == 'n' {
-		return 0, false
-	}
-	if t.Kind() != '0' {
-		d.fail(where, where+" must be an integer or null")
-		return 0, false
-	}
-	n, err = t.Int()
-	if err != nil {
-		d.fail(where, where+" must be an integer or null")
-		return 0, false
-	}
-	return n, true
-}
-
-// number reads a number or null.
-func (d *requestDecoder) number(where string) (f float64, ok bool) {
-	t, err := d.dec.ReadToken()
-	d.readErr(err)
-	if err != nil || t.Kind() == 'n' {
-		return 0, false
-	}
-	if t.Kind() != '0' {
-		d.fail(where, where+" must be a number or null")
-		return 0, false
-	}
-	f, err = t.Float()
-	if err != nil {
-		d.fail(where, where+" must be a number or null")
-		return 0, false
-	}
-	return f, true
-}
-
-// list calls f with each element of the array v, named by its index.
-func (d *requestDecoder) list(where string, v jsontext.Value, f func(where string, v jsontext.Value)) {
-	if v.Kind() != '[' {
-		d.fail(where, where+" must be an array")
-		return
-	}
-	outer, at := d.dec, d.at
-	d.dec, d.at = subDecoder(v), where
-	d.dec.ReadToken() // the array's bracket
-	for i := 0; d.dec.PeekKind() != ']'; i++ {
-		e, err := jsonr.Raw(d.dec)
-		if err != nil {
-			d.readErr(err)
-			break
-		}
-		f(where+"["+strconv.Itoa(i)+"]", e)
-		if d.err != nil {
-			break
-		}
-	}
-	d.dec, d.at = outer, at
-}
-
-// with hands each member of the object v to f, which reads the value from
-// d.dec. The walk stops at the first failure.
-func (d *requestDecoder) with(where string, v jsontext.Value, f func(name string)) {
-	outer, at := d.dec, d.at
-	d.at = where
-	if v.Kind() != '{' {
-		d.fail(where, where+" must be an object")
-		d.dec, d.at = outer, at
-		return
-	}
-	d.dec = subDecoder(v)
-	var names nameSet
-	err := jsonr.Object(d.dec, &d.s, API, func(name []byte) error {
-		key := string(name) // name is invalid after the next read
-		if names.seen(key) {
-			d.err = repeatedName(where, key)
-			return errStop
-		}
-		d.at = where + "." + key
-		f(key)
-		if d.err != nil {
-			return errStop
-		}
-		return nil
-	})
-	d.dec, d.at = outer, at
-	if !errors.Is(err, errStop) {
-		d.readErr(err)
-	}
-}
-
-var errStop = errors.New("generatecontent: stop reading this object")
-
-// nameSet remembers the member names seen so far in one object. The usual
-// object has fewer than eight members, so a fixed array avoids a map
-// allocation and only overflow falls back to one.
-type nameSet struct {
-	small [8]string
-	n     int
-	big   map[string]struct{}
-}
-
-// seen records name and reports whether it was already there.
-func (s *nameSet) seen(name string) bool {
-	if s.big != nil {
-		if _, ok := s.big[name]; ok {
-			return true
-		}
-		s.big[name] = struct{}{}
-		return false
-	}
-	for _, v := range s.small[:s.n] {
-		if v == name {
-			return true
-		}
-	}
-	if s.n < len(s.small) {
-		s.small[s.n] = name
-		s.n++
-		return false
-	}
-	s.big = make(map[string]struct{}, 2*len(s.small))
-	for _, v := range s.small {
-		s.big[v] = struct{}{}
-	}
-	s.big[name] = struct{}{}
-	return false
-}
-
-// repeatedName is the error for a member name that appears twice.
-func repeatedName(param, name string) *fantasy.Error {
-	return invalid(param, "member "+name+" appears twice")
-}
-
-// repeatedNames is the error for a kept value that repeats an object
-// member name: the encoder writes such a value verbatim, and the API's
-// JSON (like the default decoder) reads one name only.
-func repeatedNames(param string) *fantasy.Error {
-	return invalid(param, "a value repeats an object member name, which cannot be passed through")
-}
-
-func subDecoder(v jsontext.Value) *jsontext.Decoder {
-	return jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-}
-
-// unquote is the string value v, "" for any other value.
-func unquote(v jsontext.Value) string {
-	if v.Kind() != '"' {
-		return ""
-	}
-	b, _ := jsontext.AppendUnquote(nil, v)
-	return string(b)
 }

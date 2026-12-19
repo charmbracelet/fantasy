@@ -172,6 +172,39 @@ func TestServerStreamSplitUTF8(t *testing.T) {
 	checkEvents(t, events, again, false)
 }
 
+// TestServerStreamInterleavedSplitUTF8: two parts stream at once, each
+// with a rune cut across two of its deltas. Each part carries its own
+// tail, so the interleaving completes both runes: one part's held bytes are
+// neither clobbered nor flushed as U+FFFD by the other part's delta.
+func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
+	const emoji = "😀" // F0 9F 98 80
+	const euro = "€"  // E2 82 AC
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "resp_6", Model: "gpt-x"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", ItemID: "fc_t", Name: "f"}}},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x" + emoji[:2]},
+		{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: `{"v":"y` + euro[:1]},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: emoji[2:] + "z"},
+		{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: euro[1:] + `"}`},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "x" + emoji + "z"}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", ItemID: "fc_t", Name: "f", Input: jsontext.Value(`{"v":"y` + euro + `"}`)}}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
+	}
+	wire, again := encodeEvents(t, events, StreamOptions{})
+	if bytes.Contains(wire, []byte("\uFFFD")) || bytes.Contains(wire, []byte(`\ufffd`)) {
+		t.Errorf("an interleaved split rune was replaced:\n%s", wire)
+	}
+	checkEvents(t, events, again, false)
+	g := gather(t, again)
+	if g.Text() != "x"+emoji+"z" {
+		t.Errorf("text %q, want %q", g.Text(), "x"+emoji+"z")
+	}
+	if calls := g.Message.ToolCalls(); len(calls) != 1 || string(calls[0].Input) != `{"v":"y`+euro+`"}` {
+		t.Errorf("calls %+v", calls)
+	}
+}
+
 func TestServerStreamReasoningOnlyAndEmpty(t *testing.T) {
 	producer := fantasy.ProducerOf(API, "gpt-x")
 	for _, events := range [][]fantasy.Event{

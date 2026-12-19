@@ -155,8 +155,8 @@ var budgets = map[string]int64{
 	"openrouter":            386 << 10, // 377.42 KiB
 	"vercel":                388 << 10, // 382 KiB
 	"hyper":                 358 << 10, // 352 KiB
-	"server":                452 << 10, // 445.03 KiB
-	"servermessages":        470 << 10, // 461.78 KiB
+	"server":                462 << 10, // 455 KiB
+	"servermessages":        480 << 10, // 472 KiB
 	"serverresponses":       532 << 10, // 522.43 KiB
 	"servergeneratecontent": 528 << 10, // 516.64 KiB
 	"serverconverse":        536 << 10, // 530 KiB

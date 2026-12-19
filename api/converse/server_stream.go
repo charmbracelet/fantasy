@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // StreamOptions configures a server-side stream encoder.
@@ -78,11 +79,10 @@ type StreamEncoder struct {
 
 	usage   fantasy.Usage
 	started bool
-	// done marks a finished stream, after metadata; failed one that ended
-	// with an exception; invalid one broken by an invalid event, whose
+	// state marks a finished stream, after metadata, or a failed one that
+	// ended with an exception; invalid one broken by an invalid event, whose
 	// error Start, Event and Finish return until Fail writes the exception.
-	done     bool
-	failed   bool
+	state    servercodec.State
 	invalid  error
 	blocks   map[int]*streamBlock
 	parts    []*streamBlock // in part-start order
@@ -109,9 +109,10 @@ type streamBlock struct {
 	name  string
 	// held is a reasoning part's text deltas, written only at its end.
 	held []string
-	// pending holds the leading bytes of a rune cut at the end of this
-	// part's last delta; its next delta completes them.
-	pending []byte
+	// carry holds the leading bytes of a rune cut at the end of the part's
+	// last delta, for its next delta to complete. Each part carries its own,
+	// so interleaved parts never mix runes.
+	carry servercodec.Carry
 }
 
 const (
@@ -119,10 +120,6 @@ const (
 	pendingReasoning
 	pendingInput
 )
-
-var errStreamFailed = errors.New("converse: stream already failed")
-
-var errStreamFinished = errors.New("converse: stream already finished")
 
 // NewStreamEncoder returns a server-side ConverseStreamEvent encoder.
 func NewStreamEncoder(opts StreamOptions) *StreamEncoder {
@@ -252,10 +249,7 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) ([]StreamEvent, error) {
 		if p.ToolCall == nil {
 			return nil, invalid("events", "tool call part has no tool call")
 		}
-		b.id = p.ToolCall.ID
-		if b.id == "" {
-			b.id = newToolUseID()
-		}
+		b.id = servercodec.NewID("tooluse_", p.ToolCall.ID, false)
 		b.name = p.ToolCall.Name
 		b.open = true
 		b.index = len(e.wire)
@@ -419,15 +413,13 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) ([]StreamEvent, error) {
 // past the sent bytes. A delta that ended inside a rune left its first bytes
 // held: full has the whole rune, so the held bytes are dropped rather than
 // written again ahead of it (a client would read a U+FFFD and a double).
+// When full does not complete the rune, the held bytes go out as they are.
 func (e *StreamEncoder) complete(out []StreamEvent, part int, kind byte, full string, sent int) ([]StreamEvent, error) {
-	if b := e.blocks[part]; len(b.pending) > 0 {
-		if len(full) > sent {
-			b.pending = b.pending[:0]
-		} else {
-			var err error
-			if out, err = e.flush(out, part, kind); err != nil {
-				return nil, err
-			}
+	b := e.blocks[part]
+	if held := b.carry.Complete(full, sent); held != "" {
+		var err error
+		if out, err = e.emitDelta(out, part, kind, held); err != nil {
+			return nil, err
 		}
 	}
 	if len(full) > sent {
@@ -456,7 +448,8 @@ func (e *StreamEncoder) holdReasoning(part int, s string) ([]StreamEvent, error)
 }
 
 // delta streams s as a delta of part. The tail of an incomplete rune is
-// held on the part's own block for its next delta.
+// held on the part's own carry for its next delta to complete, so
+// interleaved parts never mix their runes.
 func (e *StreamEncoder) delta(out []StreamEvent, part int, kind byte, s string) ([]StreamEvent, error) {
 	if s == "" {
 		return out, nil
@@ -474,17 +467,18 @@ func (e *StreamEncoder) delta(out []StreamEvent, part int, kind byte, s string) 
 	if b.skip {
 		return nil, nil
 	}
-	if len(b.pending) > 0 {
-		s = string(b.pending) + s
-		b.pending = b.pending[:0]
-	}
-	head, tail := splitUTF8Tail(s)
-	if tail != "" {
-		b.pending = append(b.pending, tail...)
-	}
+	head := b.carry.Push(s)
 	if head == "" {
 		return out, nil
 	}
+	return e.emitDelta(out, part, kind, head)
+}
+
+// emitDelta writes head as a delta of part's block, opening it. head is not
+// pushed through the carry again: it is either whole runes or held bytes
+// going out as they are.
+func (e *StreamEncoder) emitDelta(out []StreamEvent, part int, kind byte, head string) ([]StreamEvent, error) {
+	b := e.blocks[part]
 	if err := e.open(part); err != nil {
 		return nil, err
 	}
@@ -496,16 +490,18 @@ func (e *StreamEncoder) delta(out []StreamEvent, part int, kind byte, s string) 
 	return e.append(out, EventContentBlockDelta, en)
 }
 
-// flush writes part's held rune tail as a delta, as it is: the stream ended
-// before the rest of the rune arrived.
-func (e *StreamEncoder) flush(out []StreamEvent, part int, kind byte) ([]StreamEvent, error) {
+// flushHeld writes part's held rune tail as a delta, as it is: the boundary
+// cannot complete it, and the delta it came from would have written it.
+func (e *StreamEncoder) flushHeld(out []StreamEvent, part int, kind byte) ([]StreamEvent, error) {
 	b := e.blocks[part]
-	if len(b.pending) == 0 {
+	if b == nil || b.skip {
 		return out, nil
 	}
-	s := string(b.pending)
-	b.pending = b.pending[:0]
-	return e.delta(out, part, kind, s)
+	held := b.carry.Held()
+	if held == "" {
+		return out, nil
+	}
+	return e.emitDelta(out, part, kind, held)
 }
 
 // partKindOf maps a pending kind to its fantasy part kind.
@@ -617,19 +613,11 @@ func (e *StreamEncoder) finish(ev fantasy.Event) ([]StreamEvent, error) {
 	if err := e.ended(); err != nil {
 		return nil, err
 	}
-	e.done = true // sticky from here: a write that fails is not retried
+	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
 	var (
 		out []StreamEvent
 		err error
 	)
-	// Each part's held rune tail goes out before the blocks close.
-	for _, b := range e.parts {
-		if len(b.pending) > 0 {
-			if out, err = e.flush(out, b.part, pendingKindOf(b.kind)); err != nil {
-				return nil, err
-			}
-		}
-	}
 	if !e.started {
 		e.started = true
 		en := e.encoder()
@@ -637,6 +625,12 @@ func (e *StreamEncoder) finish(ev fantasy.Event) ([]StreamEvent, error) {
 		o.StrAlways("role", RoleAssistant)
 		o.End()
 		if out, err = e.append(out, EventMessageStart, en); err != nil {
+			return nil, err
+		}
+	}
+	// Each part's held rune tail goes out before the blocks close.
+	for _, b := range e.parts {
+		if out, err = e.flushHeld(out, b.part, pendingKindOf(b.kind)); err != nil {
 			return nil, err
 		}
 	}
@@ -672,7 +666,7 @@ func (e *StreamEncoder) finish(ev fantasy.Event) ([]StreamEvent, error) {
 		en.serverUsage(e.usage)
 	}
 	if e.opts.Trace && ev.Info != nil {
-		if tr := ev.Info.Extra["trace"]; len(tr) > 0 && tr.Kind() == '{' && tr.IsValid() {
+		if tr := ev.Info.Extra["trace"]; len(tr) > 0 && servercodec.IsObject(tr) {
 			o.Raw("trace", tr)
 		}
 	}
@@ -683,15 +677,10 @@ func (e *StreamEncoder) finish(ev fantasy.Event) ([]StreamEvent, error) {
 // ended reports a stream that cannot take more events: failed by an
 // exception, broken by an invalid event, or finished after metadata.
 func (e *StreamEncoder) ended() error {
-	switch {
-	case e.failed:
-		return errStreamFailed
-	case e.invalid != nil:
+	if e.invalid != nil {
 		return e.invalid
-	case e.done:
-		return errStreamFinished
 	}
-	return nil
+	return e.state.Err(API)
 }
 
 // Fail returns an exception event and ends the stream. Its Type is the
@@ -701,13 +690,10 @@ func (e *StreamEncoder) ended() error {
 // invalid event, since it is how the broken stream ends on the wire. Later
 // calls return an error without writing.
 func (e *StreamEncoder) Fail(err error) (StreamEvent, error) {
-	if e.failed {
-		return StreamEvent{}, errStreamFailed
+	if ended := e.state.Err(API); ended != nil {
+		return StreamEvent{}, ended
 	}
-	if e.done {
-		return StreamEvent{}, errStreamFinished
-	}
-	e.failed = true
+	e.state = servercodec.Failed
 	d, _ := serverError(err)
 	en := e.encoder()
 	o := en.Object(nil)
@@ -728,43 +714,4 @@ func exceptionType(name string) string {
 		return name
 	}
 	return string(name[0]+'a'-'A') + name[1:]
-}
-
-// splitUTF8Tail splits s before an incomplete trailing UTF-8 sequence, if
-// any, so the caller can prepend the next delta's bytes.
-func splitUTF8Tail(s string) (head, tail string) {
-	n := len(s)
-	if n == 0 || s[n-1] < 0x80 {
-		return s, ""
-	}
-	for i := n - 1; i >= 0 && i >= n-4; i-- {
-		b := s[i]
-		if b < 0x80 {
-			return s, ""
-		}
-		if b&0xC0 == 0x80 {
-			continue
-		}
-		var need int
-		switch {
-		case b >= 0xF0 && b <= 0xF4:
-			need = 4
-		case b >= 0xE0:
-			need = 3
-		case b >= 0xC2:
-			need = 2
-		default:
-			return s, ""
-		}
-		if n-i < need {
-			for j := i + 1; j < n; j++ {
-				if s[j]&0xC0 != 0x80 {
-					return s, ""
-				}
-			}
-			return s[:i], s[i:]
-		}
-		return s, ""
-	}
-	return s, ""
 }

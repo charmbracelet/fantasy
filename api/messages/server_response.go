@@ -2,16 +2,13 @@ package messages
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
-	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // EncodeResponse encodes a collected fantasy response as one Messages reply:
@@ -42,7 +39,7 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 // serverReply is resp as the wire reply; the id is the response's, or a
 // generated one.
 func serverReply(resp *fantasy.Response) Response {
-	r := Response{ID: newServerID(resp.Info.ID), Type: "message", Role: "assistant", Model: resp.Info.Model, Usage: serverUsage(resp.Usage)}
+	r := Response{ID: servercodec.NewID("msg_", resp.Info.ID, false), Type: "message", Role: "assistant", Model: resp.Info.Model, Usage: serverUsage(resp.Usage)}
 	r.StopReason = serverStop(resp.Finish, resp.Info.FinishRaw)
 	for i := range resp.Message.Parts {
 		b, ok, cut := replyBlock(&resp.Message.Parts[i])
@@ -95,7 +92,7 @@ func replyBlock(p *fantasy.Part) (b ContentBlock, ok, cut bool) {
 			b = ContentBlock{Type: BlockToolUse, ID: c.ID, Name: c.Name, Input: c.Input}
 		}
 	case fantasy.PartProvider:
-		if v := p.Provider; v != nil && v.From(API, "") && isObject(v.Data) {
+		if v := p.Provider; v != nil && v.From(API, "") && servercodec.IsObject(v.Data) {
 			b = ContentBlock{Type: v.Type, Raw: v.Data}
 		}
 	}
@@ -111,7 +108,7 @@ func citationsOf(p *fantasy.Part) jsontext.Value {
 	var out []byte
 	for i := range p.Annotations {
 		a := &p.Annotations[i]
-		if !a.From(API, "") || !isObject(a.Raw) {
+		if !a.From(API, "") || !servercodec.IsObject(a.Raw) {
 			continue
 		}
 		if len(out) > 0 {
@@ -294,18 +291,4 @@ func requestIDOf(err error) string {
 		return fe.RequestID
 	}
 	return ""
-}
-
-// newServerID is id, or a generated message id.
-func newServerID(id string) string {
-	if id != "" {
-		return id
-	}
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err == nil {
-		return "msg_" + hex.EncodeToString(b[:])
-	}
-	// Entropy failure is exceptionally rare; a timestamp still makes a
-	// valid id shape and keeps encoding infallible.
-	return "msg_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 }

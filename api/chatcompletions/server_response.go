@@ -5,6 +5,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // EncodeResponse encodes a collected fantasy response as one OpenAI
@@ -44,7 +45,7 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 	message := Message{Role: RoleAssistant, Content: TextContent(text.String()), ReasoningContent: reasoning.String(), ToolCalls: calls}
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 256+text.Len()+reasoning.Len())}}
 	o := e.Object(nil)
-	o.StrAlways("id", newServerID(resp.Info.ID))
+	o.StrAlways("id", servercodec.NewID("chatcmpl-", resp.Info.ID, false))
 	o.Str("object", "chat.completion")
 	o.Str("model", resp.Info.Model)
 	if o.Name("choices") {
@@ -69,7 +70,7 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 // EncodeError returns an OpenAI error response and the HTTP status implied by
 // fantasy.KindOf. It preserves message, code and param from a fantasy.Error.
 func EncodeError(err error) (body []byte, status int, err2 error) {
-	wire, status, _ := serverError(err)
+	wire, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(wire.Message))}}
 	o := e.Object(nil)
 	if o.Name("error") {

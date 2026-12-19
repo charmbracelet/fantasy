@@ -1,10 +1,10 @@
 package generatecontent
 
 import (
-	"errors"
 	"io"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/sse"
 )
 
@@ -23,9 +23,6 @@ type StreamOptions struct {
 	// model of Start's info.
 	Model string
 }
-
-// errStreamFinished is returned by a finished or failed stream.
-var errStreamFinished = errors.New("generatecontent: stream already finished")
 
 // StreamEncoder turns fantasy events into GenerateContentResponse chunks,
 // the shape a gateway answers a streaming request with: one chunk per
@@ -66,26 +63,23 @@ type StreamEncoder struct {
 	model string
 	usage fantasy.Usage
 	parts map[int]*streamPart
+	// order lists the parts in part-start order, for flushing their held
+	// runes at Finish.
+	order []int
 	// truncated marks a tool call cut off by max tokens.
 	truncated bool
 	// started marks Start called: EventStart comes first and once.
-	started  bool
-	finished bool
-	failed   bool
-	// failed is also set by an invalid event (see invalid): the stream
-	// contract ends the stream on an error, so nothing more is written.
+	started bool
+	// state is the stream's terminal state, once Finish or Fail ended it.
+	// An invalid event also ends it (see invalid): the stream contract
+	// ends the stream on an error, so nothing more is written.
+	state servercodec.State
 	// array framing, when not AltSSE.
 	arrayOpen bool
-	// pending holds the bytes of an incomplete UTF-8 sequence between
-	// deltas of one part.
-	pendingKind byte
-	pendingPart int
-	pending     []byte
 	// chunkEnc builds every chunk's JSON: the encoder is kept, not made
 	// per chunk, so its buffer and scratch are reused without allocating.
 	chunkEnc enc
-	flusher  interface{ Flush() }
-	flushErr interface{ Flush() error }
+	flush    servercodec.Flusher
 }
 
 // streamPart is the encoder's state for one fantasy part.
@@ -94,23 +88,26 @@ type streamPart struct {
 	sent int // text bytes streamed
 	// ended marks the part's end: deltas after it are an invalid event.
 	ended bool
+	// carry holds the leading bytes of a rune cut at the end of the part's
+	// last delta, for its next delta to complete. Each part carries its own,
+	// so interleaved parts never mix runes.
+	carry servercodec.Carry
 }
 
 // NewStreamEncoder returns a server-side stream encoder over w. A nil ID
 // is taken from Start's info, or generated.
 func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
-	e := &StreamEncoder{opts: opts, w: w, sse: sse.NewWriter(w), id: opts.ID, model: opts.Model}
+	e := &StreamEncoder{opts: opts, w: w, sse: sse.NewWriter(w), id: opts.ID, model: opts.Model, flush: servercodec.NewFlusher(w)}
 	e.chunkEnc.B = make([]byte, 0, 256)
-	e.flusher, _ = w.(interface{ Flush() })
-	e.flushErr, _ = w.(interface{ Flush() error })
+	e.id = servercodec.NewID("", e.id, true)
 	return e
 }
 
 // Start records the response's id and model. Nothing is written: the
 // first chunk carries them, with a responseId generated when none was given.
 func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
-	if e.failed || e.finished {
-		return errStreamFinished
+	if err := e.ended(); err != nil {
+		return err
 	}
 	if e.started {
 		return e.invalid("start event sent twice")
@@ -128,14 +125,17 @@ func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
 // invalid fails the stream on an event that breaks the stream contract
 // and returns the error: the failure is sticky, as after Fail.
 func (e *StreamEncoder) invalid(msg string) error {
-	e.failed = true
+	e.state = servercodec.Failed
 	return invalid("events", msg)
 }
 
+// ended reports a stream that already ended, by a failure or its finish.
+func (e *StreamEncoder) ended() error { return e.state.Err(API) }
+
 // Event writes one fantasy event, or records usage for the next chunk.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
-	if e.failed || e.finished {
-		return errStreamFinished
+	if err := e.ended(); err != nil {
+		return err
 	}
 	switch ev.Kind {
 	case fantasy.EventStart:
@@ -194,6 +194,7 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 		e.parts = make(map[int]*streamPart)
 	}
 	e.parts[ev.Index] = &streamPart{kind: p.Kind}
+	e.order = append(e.order, ev.Index)
 	return nil
 }
 
@@ -267,48 +268,35 @@ func (e *StreamEncoder) openPart(index int, kind fantasy.PartKind) (*streamPart,
 
 // textDelta streams s as a text delta of part (a reasoning delta names
 // its part and carries nothing to the wire). The tail of an incomplete
-// rune is held for the next delta of the same part.
+// rune is held on the part's own carry for its next delta to complete, so
+// interleaved parts never mix their runes.
 func (e *StreamEncoder) textDelta(part int, s string, kind fantasy.PartKind) error {
-	if _, err := e.openPart(part, kind); err != nil {
+	it, err := e.openPart(part, kind)
+	if err != nil {
 		return err
 	}
 	if s == "" {
 		return nil
 	}
-	if e.pendingKind != 0 && (e.pendingKind != pendingText || e.pendingPart != part) {
-		if err := e.flushPending(); err != nil {
-			return err
-		}
-	}
-	if e.pendingKind == pendingText && e.pendingPart == part {
-		s = string(e.pending) + s
-		e.pendingKind, e.pending = 0, e.pending[:0]
-	}
-	head, tail := splitUTF8Tail(s)
-	if tail != "" {
-		e.pendingKind, e.pendingPart = pendingText, part
-		e.pending = append(e.pending, tail...)
-	}
+	head := it.carry.Push(s)
 	if err := e.textChunk(head); err != nil {
 		return err
 	}
-	e.parts[part].sent += len(head)
+	it.sent += len(head)
 	return nil
 }
 
-const pendingText byte = 1
-
 // flushFrom streams what of full has not been streamed yet. The complete
 // text supplies the rest of a carried rune, so the partial bytes are
-// dropped instead of being sent as a replacement and then again.
+// dropped instead of being sent as a replacement and then again; when it
+// does not, the held bytes go out as they are.
 func (e *StreamEncoder) flushFrom(part int, full string) error {
 	it := e.parts[part]
-	if e.pendingKind != 0 {
-		if e.pendingKind == pendingText && e.pendingPart == part && len(full) > it.sent {
-			e.pendingKind, e.pending = 0, e.pending[:0] // completed by full
-		} else if err := e.flushPending(); err != nil {
+	if held := it.carry.Complete(full, it.sent); held != "" {
+		if err := e.textChunk(held); err != nil {
 			return err
 		}
+		it.sent += len(held)
 	}
 	if it.sent >= len(full) {
 		return nil
@@ -318,20 +306,20 @@ func (e *StreamEncoder) flushFrom(part int, full string) error {
 	return err
 }
 
-// flushPending sends held bytes as they are; jsonw quotes an incomplete
-// rune as U+FFFD, as it would have in the delta it came from.
-func (e *StreamEncoder) flushPending() error {
-	if e.pendingKind == 0 {
+// flushHeld sends a part's held rune tail as it is; jsonw quotes an
+// incomplete rune as U+FFFD, as it would have in the delta it came from.
+func (e *StreamEncoder) flushHeld(it *streamPart) error {
+	if it == nil {
 		return nil
 	}
-	part, s := e.pendingPart, string(e.pending)
-	e.pendingKind, e.pending = 0, e.pending[:0]
-	if err := e.textChunk(s); err != nil {
+	held := it.carry.Held()
+	if held == "" {
+		return nil
+	}
+	if err := e.textChunk(held); err != nil {
 		return err
 	}
-	if it := e.parts[part]; it != nil {
-		it.sent += len(s)
-	}
+	it.sent += len(held)
 	return nil
 }
 
@@ -348,11 +336,14 @@ func (e *StreamEncoder) textChunk(s string) error {
 // Finish writes the last chunk and closes the framing. A tool call cut
 // off forces MAX_TOKENS, whatever the finish says.
 func (e *StreamEncoder) Finish(ev fantasy.Event) error {
-	if e.failed || e.finished {
-		return errStreamFinished
-	}
-	if err := e.flushPending(); err != nil {
+	if err := e.ended(); err != nil {
 		return err
+	}
+	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
+	for _, i := range e.order {
+		if err := e.flushHeld(e.parts[i]); err != nil {
+			return err
+		}
 	}
 	if ev.Usage != nil {
 		e.usage = e.usage.Merge(*ev.Usage)
@@ -364,7 +355,6 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	if err := e.chunk("", nil, replyFinish(ev.Finish, raw, e.truncated), message); err != nil {
 		return err
 	}
-	e.finished = true
 	if e.opts.AltSSE {
 		return nil
 	}
@@ -376,11 +366,11 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 // the error that ended the stream. It ends the stream: later calls return
 // an error without writing.
 func (e *StreamEncoder) Fail(err error) error {
-	if e.failed || e.finished {
-		return errStreamFinished
+	if ended := e.ended(); ended != nil {
+		return ended
 	}
+	e.state = servercodec.Failed
 	st := serverStatus(err)
-	e.pendingKind, e.pending = 0, e.pending[:0]
 	e.chunkEnc.B = e.chunkBuf()
 	writeStatus(&e.chunkEnc, st)
 	werr := e.wrote(e.writeChunk(e.chunkEnc.B))
@@ -388,7 +378,6 @@ func (e *StreamEncoder) Fail(err error) error {
 	if werr == nil && !e.opts.AltSSE {
 		werr = e.closeArray()
 	}
-	e.failed = true
 	return werr
 }
 
@@ -404,15 +393,7 @@ func (e *StreamEncoder) closeArray() error {
 
 // Flush flushes the underlying writer when it supports either Flush() or
 // Flush() error.
-func (e *StreamEncoder) Flush() error {
-	if e.flushErr != nil {
-		return e.flushErr.Flush()
-	}
-	if e.flusher != nil {
-		e.flusher.Flush()
-	}
-	return nil
-}
+func (e *StreamEncoder) Flush() error { return e.flush.Flush() }
 
 // chunk writes one GenerateContentResponse: a text part holding text
 // when given, else the parts part encoded (a part's end), else none (the
@@ -426,9 +407,6 @@ func (e *StreamEncoder) Flush() error {
 func (e *StreamEncoder) chunk(text string, part []byte, finish, finishMessage string) error {
 	if part != nil && e.truncated {
 		return e.invalid("a tool call cut off by max tokens must be the last part")
-	}
-	if e.id == "" {
-		e.id = newResponseID()
 	}
 	en := &e.chunkEnc
 	en.B = append(e.chunkBuf(), replyHead...)
@@ -482,7 +460,7 @@ func (e *StreamEncoder) writeChunk(b []byte) error {
 // wrote records a failed write as a failed stream.
 func (e *StreamEncoder) wrote(err error) error {
 	if err != nil {
-		e.failed = true
+		e.state = servercodec.Failed
 	}
 	return err
 }

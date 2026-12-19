@@ -70,6 +70,9 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	if d.hasToolChoice && len(d.req.Tools) == 0 {
 		d.topExtraValue("tool_choice", d.rawToolChoice)
 	}
+	if d.err != nil {
+		return nil, d.err
+	}
 	producer := fantasy.ProducerOf(API, d.req.Model)
 	for _, m := range d.req.Messages {
 		for _, p := range m.Parts {
@@ -207,19 +210,44 @@ func (d *requestDecoder) request() {
 	}
 }
 
+// topExtra keeps an unknown member whole in Request.Extra.
 func (d *requestDecoder) topExtra(name string) {
-	v := d.s.skip()
+	v := bytes.Clone(d.s.skip())
 	if d.s.err != nil {
 		return
 	}
-	if jsonr.HasDuplicateNames(v) {
-		d.fail(name, "a value repeats an object member name, which cannot be passed through")
+	if d.dupNames(name, v) {
 		return
 	}
+	d.storeExtra(name, v)
+}
+
+// topExtraValue keeps an already-read member whole in Request.Extra: a tools
+// list with a foreign tool, an unmodelled response_format or tool_choice.
+func (d *requestDecoder) topExtraValue(name string, raw []byte) {
+	if d.dupNames(name, raw) {
+		return
+	}
+	d.storeExtra(name, raw)
+}
+
+func (d *requestDecoder) storeExtra(name string, raw []byte) {
 	if d.req.Extra == nil {
 		d.req.Extra = make(map[string]jsontext.Value)
 	}
-	d.req.Extra[name] = bytes.Clone(v)
+	d.req.Extra[name] = raw
+}
+
+// dupNames refuses a raw value that repeats an object member name, at any
+// depth. It would travel as it is, and the encoder refuses to write it; kept
+// in a schema instead, it would reach the model with two values for one
+// name. It reports whether it refused.
+func (d *requestDecoder) dupNames(param string, raw []byte) bool {
+	if jsonr.HasDuplicateNames(raw) {
+		d.fail(param, "a value repeats an object member name, which cannot be passed through")
+		return true
+	}
+	return false
 }
 
 // parseOptionalBool reads a boolean or null, reporting whether a value was
@@ -286,301 +314,6 @@ func (d *requestDecoder) optInt(name string) (int64, bool) {
 		return 0, false
 	}
 	return n, true
-}
-
-func (d *requestDecoder) messages() {
-	s := &d.s
-	if s.peek() != '[' {
-		s.skip()
-		d.fail("messages", "messages must be an array")
-		return
-	}
-	i := 0
-	for ok := s.firstElem(); ok; ok = s.nextElem() {
-		d.message(i)
-		i++
-	}
-}
-
-func (d *requestDecoder) message(index int) {
-	s := &d.s
-	where := "messages[" + strconv.Itoa(index) + "]"
-	if s.peek() != '{' {
-		s.skip()
-		d.fail(where, "message must be an object")
-		return
-	}
-	var role string
-	var content serverContent
-	var hasContent bool
-	var reasoning string
-	var details []fantasy.Part
-	var calls []fantasy.Part
-	var callID string
-	var hasReasoning, hasToolCalls, hasToolCallID bool
-	var badMember string
-	for k := s.first(); k != nil; k = s.next() {
-		name := string(k)
-		switch name {
-		case "role":
-			role = s.str("")
-		case "content":
-			hasContent = true
-			d.content(&content, where+".content")
-		case "reasoning_content":
-			hasReasoning = true
-			reasoning = s.str("")
-		case "reasoning_details":
-			details = d.reasoningDetails(where + ".reasoning_details")
-		case "tool_calls":
-			hasToolCalls = true
-			calls = d.assistantCalls(where+".tool_calls", d.req.Model)
-		case "tool_call_id":
-			hasToolCallID = true
-			callID = s.str("")
-		case "name", "refusal", "annotations", "function_call":
-			s.skip()
-			if badMember == "" {
-				badMember = name
-			}
-		default:
-			s.skip() // fantasy.Message has no Extra; see DecodeRequest.
-		}
-	}
-	if badMember != "" {
-		d.fail(where+"."+badMember, role+" message member "+badMember+" cannot be represented")
-		return
-	}
-	if serverContentHasType(content, PartRefusal) {
-		d.fail(where+".content", role+" message refusal content cannot be represented")
-		return
-	}
-	switch role {
-	case RoleAssistant:
-		if hasToolCallID {
-			d.fail(where+".tool_call_id", "assistant message member tool_call_id cannot be represented")
-			return
-		}
-	case RoleSystem, RoleDeveloper, RoleUser, RoleTool:
-		if hasReasoning {
-			d.fail(where+".reasoning_content", role+" message member reasoning_content is only valid on assistant messages")
-			return
-		}
-		if hasToolCalls {
-			d.fail(where+".tool_calls", role+" message member tool_calls is only valid on assistant messages")
-			return
-		}
-	}
-	producer := fantasy.ProducerOf(API, d.req.Model)
-	switch role {
-	case RoleSystem, RoleDeveloper:
-		if !hasContent || serverContentEmpty(content) {
-			d.fail(where+".content", role+" message content must not be empty")
-			return
-		}
-		parts := contentParts(content)
-		for _, p := range parts {
-			if p.Kind != fantasy.PartText {
-				d.fail(where+".content", role+" message content can only hold text")
-				return
-			}
-		}
-		d.req.System = append(d.req.System, parts...)
-	case RoleUser:
-		if !hasContent || serverContentEmpty(content) {
-			d.fail(where+".content", role+" message content must not be empty")
-			return
-		}
-		d.req.Messages = append(d.req.Messages, fantasy.Message{Role: fantasy.RoleUser, Parts: contentParts(content)})
-	case RoleAssistant:
-		hasOther := reasoning != "" || len(details) > 0 || len(calls) > 0
-		if hasContent {
-			for _, p := range contentParts(content) {
-				if p.Kind != fantasy.PartText {
-					d.fail(where+".content", "assistant message content can only hold text")
-					return
-				}
-			}
-		}
-		if serverContentEmpty(content) && !hasOther {
-			d.fail(where+".content", "assistant message requires content, reasoning, or tool calls")
-			return
-		}
-		var parts []fantasy.Part
-		if hasContent && !serverContentEmpty(content) {
-			parts = append(parts, contentParts(content)...)
-		}
-		if reasoning != "" {
-			parts = append(parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: reasoning, Producer: producer}})
-		}
-		parts = append(parts, details...)
-		parts = append(parts, calls...)
-		d.req.Messages = append(d.req.Messages, fantasy.Message{Role: fantasy.RoleAssistant, Parts: parts})
-	case RoleTool:
-		if callID == "" {
-			d.fail(where+".tool_call_id", "tool message requires tool_call_id")
-			return
-		}
-		if !hasContent || serverContentEmpty(content) {
-			// Some clients send content:null on a tool message; fantasy has
-			// no empty tool result, so reject it and let the gateway answer 400.
-			d.fail(where+".content", "tool message content must not be empty")
-			return
-		}
-		parts := contentParts(content)
-		for i := range parts {
-			if parts[i].Kind != fantasy.PartText {
-				d.fail(where+".content", "tool results can only contain text")
-				return
-			}
-		}
-		d.req.Messages = append(d.req.Messages, fantasy.Message{Role: fantasy.RoleTool, Parts: []fantasy.Part{fantasy.ToolResultPart(fantasy.ToolResult{CallID: callID, Parts: parts})}})
-	default:
-		s.fail(errSyntax)
-		d.fail(where+".role", "unknown message role "+role)
-	}
-}
-
-func (d *requestDecoder) assistantCalls(where, model string) []fantasy.Part {
-	s := &d.s
-	if s.peek() != '[' {
-		s.skip()
-		d.fail(where, "tool_calls must be an array")
-		return nil
-	}
-	var out []fantasy.Part
-	i := 0
-	for ok := s.firstElem(); ok; ok = s.nextElem() {
-		at := where + "[" + strconv.Itoa(i) + "]"
-		raw := bytes.Clone(s.skip())
-		p := decodeAssistantCall(raw, at, model, d.fail)
-		if p != nil {
-			out = append(out, *p)
-		}
-		i++
-	}
-	return out
-}
-
-func decodeAssistantCall(raw []byte, where, model string, fail func(string, string)) *fantasy.Part {
-	var s scanner
-	s.reset(raw)
-	if s.peek() != '{' {
-		fail(where, "tool call must be an object")
-		return nil
-	}
-	var id, typ, name, args string
-	var function bool
-	for k := s.first(); k != nil; k = s.next() {
-		switch string(k) {
-		case "id":
-			id = s.str("")
-		case "type":
-			typ = s.str("")
-		case "function":
-			function = true
-			if s.peek() != '{' {
-				s.skip()
-				fail(where+".function", "function must be an object")
-				return nil
-			}
-			for k := s.first(); k != nil; k = s.next() {
-				switch string(k) {
-				case "name":
-					name = s.str("")
-				case "arguments":
-					if s.peek() != '"' {
-						s.skip()
-						fail(where, "function arguments must be a string")
-						return nil
-					}
-					args = s.str("")
-				default:
-					s.skip()
-				}
-			}
-		default:
-			s.skip()
-		}
-	}
-	if typ != "" && typ != "function" {
-		return &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: fantasy.ProducerOf(API, model), Type: typ, Data: raw}}
-	}
-	if !function || id == "" || name == "" {
-		fail(where, "function tool call requires id, type function, function name, and arguments")
-		return nil
-	}
-	in, bad := normalizeToolInput(args)
-	return &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: name, Input: in, Invalid: bad}}
-}
-
-func (d *requestDecoder) reasoningDetails(where string) []fantasy.Part {
-	s := &d.s
-	if s.peek() != '[' {
-		s.skip()
-		d.fail(where, "reasoning_details must be an array")
-		return nil
-	}
-	var out []fantasy.Part
-	for ok := s.firstElem(); ok; ok = s.nextElem() {
-		var r fantasy.Reasoning
-		r.Producer = fantasy.ProducerOf(API, d.req.Model)
-		var typ, text, summary, data, signature string
-		for k := s.first(); k != nil; k = s.next() {
-			switch string(k) {
-			case "type":
-				typ = s.str("")
-			case "id":
-				r.ID = s.str("")
-			case "text":
-				text = s.str("")
-			case "summary":
-				summary = s.str("")
-			case "data":
-				data = s.str("")
-			case "signature":
-				signature = s.str("")
-			default:
-				s.skip()
-			}
-		}
-		switch typ {
-		case "reasoning.summary":
-			r.Text = summary
-		case "reasoning.encrypted":
-			r.Encrypted = []byte(data)
-		default:
-			r.Text = text
-			r.Signature = []byte(signature)
-		}
-		out = append(out, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &r})
-	}
-	return out
-}
-
-func (d *requestDecoder) stop() {
-	s := &d.s
-	switch s.peek() {
-	case 'n':
-		s.skip()
-		return
-	case '"':
-		d.req.Stop = []string{s.str("")}
-		return
-	case '[':
-	default:
-		s.skip()
-		d.fail("stop", "stop must be a string, an array of strings, or null")
-		return
-	}
-	for ok := s.firstElem(); ok; ok = s.nextElem() {
-		if s.peek() != '"' {
-			s.skip()
-			d.fail("stop", "stop elements must be strings")
-			return
-		}
-		d.req.Stop = append(d.req.Stop, s.str(""))
-	}
 }
 
 func (d *requestDecoder) toolChoice() {
@@ -687,13 +420,6 @@ func (d *requestDecoder) reasoningEffort() {
 	d.req.Reasoning = &fantasy.ReasoningConfig{Effort: e}
 }
 
-func (d *requestDecoder) topExtraValue(name string, raw []byte) {
-	if d.req.Extra == nil {
-		d.req.Extra = make(map[string]jsontext.Value)
-	}
-	d.req.Extra[name] = raw
-}
-
 func (d *requestDecoder) responseFormat() {
 	raw := bytes.Clone(d.s.skip())
 	var s scanner
@@ -712,7 +438,11 @@ func (d *requestDecoder) responseFormat() {
 				case "name":
 					out.Name = s.str("")
 				case "schema":
-					out.Schema = bytes.Clone(s.skip())
+					raw := s.skip()
+					out.Schema = bytes.Clone(raw)
+					if d.dupNames("response_format.json_schema.schema", raw) {
+						return
+					}
 				case "strict":
 					v, present, ok := parseOptionalBool(s.skip())
 					if !ok {
@@ -778,12 +508,17 @@ func (d *requestDecoder) tools(raw []byte) {
 				}
 				functionRaw = bytes.Clone(s.skip())
 			default:
-				// Unknown outer members travel per tool in ToolSpec.Extra.
+				// Unknown outer members travel per tool in ToolSpec.Extra,
+				// which refuses ambiguous keys as any passthrough does.
+				name := string(k)
 				v := bytes.Clone(s.skip())
+				if s.err != nil || d.dupNames(name, v) {
+					return
+				}
 				if spec.Extra == nil {
 					spec.Extra = make(map[string]jsontext.Value)
 				}
-				spec.Extra[string(k)] = v
+				spec.Extra[name] = v
 			}
 		}
 		if typ != "" && typ != "function" {
@@ -821,7 +556,11 @@ func (d *requestDecoder) function(raw []byte, spec *fantasy.ToolSpec, where stri
 			case 'n':
 				s.skip()
 			case '{':
-				spec.Schema = bytes.Clone(s.skip())
+				raw := s.skip()
+				spec.Schema = bytes.Clone(raw)
+				if d.dupNames(where+".function.parameters", raw) {
+					return
+				}
 			default:
 				s.skip()
 				d.fail("tools", where+".function.parameters must be an object")

@@ -2,16 +2,13 @@ package converse
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
-	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // EncodeResponse encodes a collected fantasy response as one Converse reply:
@@ -53,10 +50,7 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 			if c == nil {
 				continue
 			}
-			id := c.ID
-			if id == "" {
-				id = newToolUseID()
-			}
+			id := servercodec.NewID("tooluse_", c.ID, false)
 			input := c.Input
 			if c.Invalid {
 				cut = true
@@ -220,15 +214,4 @@ func serverStop(finish fantasy.FinishReason, raw string) string {
 		return StopEndTurn
 	}
 	return StopMalformedModelOutput
-}
-
-// newToolUseID returns a generated Converse toolUseId.
-func newToolUseID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err == nil {
-		return "tooluse_" + hex.EncodeToString(b[:])
-	}
-	// Entropy failure is exceptionally rare; a timestamp still makes a valid
-	// id shape and keeps encoding infallible.
-	return "tooluse_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 }

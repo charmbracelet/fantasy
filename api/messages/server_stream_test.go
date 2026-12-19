@@ -213,6 +213,63 @@ func TestServerStreamSplitUTF8(t *testing.T) {
 	checkEvents(t, events, again, false)
 }
 
+// TestServerStreamInterleavedSplitUTF8: two parts stream at once, each with
+// a rune cut across two of its deltas. Each part carries its own tail, so
+// the interleaving completes both runes: one part's held bytes are neither
+// clobbered nor flushed as U+FFFD by the other part's delta.
+func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
+	const emoji = "😀" // F0 9F 98 80
+	const euro = "€"  // E2 82 AC
+	t.Run("text", func(t *testing.T) {
+		events := []fantasy.Event{
+			{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_i", Model: "claude-x"}},
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+			{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText}},
+			{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x" + emoji[:2]},
+			{Kind: fantasy.EventTextDelta, Index: 1, Delta: "y" + euro[:1]},
+			{Kind: fantasy.EventTextDelta, Index: 0, Delta: emoji[2:]},
+			{Kind: fantasy.EventTextDelta, Index: 1, Delta: euro[1:]},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "x" + emoji}},
+			{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "y" + euro}},
+			{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+		}
+		wire, again := serverStream(t, events, StreamOptions{})
+		if bytes.Contains(wire, []byte("\uFFFD")) || bytes.Contains(wire, []byte(`\ufffd`)) {
+			t.Fatalf("an interleaved split rune was replaced:\n%s", wire)
+		}
+		parts := gather(t, again).Message.Parts
+		if len(parts) != 2 || parts[0].Text != "x"+emoji || parts[1].Text != "y"+euro {
+			t.Fatalf("interleaved runes corrupted: %+v", parts)
+		}
+		checkEvents(t, events, again, false)
+	})
+	t.Run("tool input", func(t *testing.T) {
+		call := func(id string) *fantasy.Part {
+			return &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: "f"}}
+		}
+		full := func(id, in string) *fantasy.Part {
+			return &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: "f", Input: jsontext.Value(in)}}
+		}
+		events := []fantasy.Event{
+			{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_i", Model: "claude-x"}},
+			{Kind: fantasy.EventPartStart, Index: 0, Part: call("a")},
+			{Kind: fantasy.EventPartStart, Index: 1, Part: call("b")},
+			{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: `{"v":"x` + emoji[:2]},
+			{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: `{"v":"y` + euro[:1]},
+			{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: emoji[2:] + "\"}"},
+			{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: euro[1:] + "\"}"},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: full("a", `{"v":"x`+emoji+`"}`)},
+			{Kind: fantasy.EventPartEnd, Index: 1, Part: full("b", `{"v":"y`+euro+`"}`)},
+			{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
+		}
+		wire, again := serverStream(t, events, StreamOptions{})
+		if bytes.Contains(wire, []byte("\uFFFD")) || bytes.Contains(wire, []byte(`\ufffd`)) {
+			t.Fatalf("an interleaved split rune was replaced:\n%s", wire)
+		}
+		checkEvents(t, events, again, false)
+	})
+}
+
 func TestServerStreamEmptyAndProviderParts(t *testing.T) {
 	producer := fantasy.ProducerOf(API, "claude-x")
 	events := []fantasy.Event{

@@ -19,24 +19,24 @@ import (
 // input reads the input member: a string (one user message) or an array
 // of items.
 func (d *requestDecoder) input() {
-	switch d.d.PeekKind() {
+	switch d.D.PeekKind() {
 	case '"':
-		if s := d.str(); d.err == nil && s != "" {
+		if s := d.Str(); d.Err == nil && s != "" {
 			d.items++
 			d.req.Messages = append(d.req.Messages, fantasy.Message{Role: fantasy.RoleUser, Parts: []fantasy.Part{fantasy.TextPart(s)}})
 		}
 	case '[':
-		_, err := d.d.ReadToken()
-		d.readErr(err)
-		for i := 0; d.err == nil && d.d.PeekKind() != ']'; i++ {
+		_, err := d.D.ReadToken()
+		d.ReadErr(err)
+		for i := 0; d.Err == nil && d.D.PeekKind() != ']'; i++ {
 			d.item(i)
 		}
-		if d.err == nil {
-			_, err := d.d.ReadToken()
-			d.readErr(err)
+		if d.Err == nil {
+			_, err := d.D.ReadToken()
+			d.ReadErr(err)
 		}
 	default:
-		d.fail("input", "input must be a string or an array")
+		d.Fail("input", "input must be a string or an array")
 	}
 }
 
@@ -44,21 +44,21 @@ func (d *requestDecoder) input() {
 func (d *requestDecoder) item(i int) {
 	where := "input[" + strconv.Itoa(i) + "]"
 	var it Item
-	d.at = where
-	if err := it.UnmarshalJSONFrom(d.d); err != nil {
-		d.fail(where, "invalid item: "+strings.TrimPrefix(err.Error(), API+": "))
+	d.At = where
+	if err := it.UnmarshalJSONFrom(d.D); err != nil {
+		d.Fail(where, "invalid item: "+strings.TrimPrefix(err.Error(), API+": "))
 		return
 	}
 	if len(it.Raw) > 0 {
-		d.fail(where+".type", "input item type "+it.Type+" cannot be represented")
+		d.Fail(where+".type", "input item type "+it.Type+" cannot be represented")
 		return
 	}
 	if it.Name != "" && it.Type != ItemFunctionCall {
-		d.fail(where+".name", "input item member name cannot be represented")
+		d.Fail(where+".name", "input item member name cannot be represented")
 		return
 	}
 	for k := range it.Extra {
-		d.fail(where+"."+k, "input item member "+k+" cannot be represented")
+		d.Fail(where+"."+k, "input item member "+k+" cannot be represented")
 		return
 	}
 	d.items++
@@ -72,7 +72,7 @@ func (d *requestDecoder) item(i int) {
 	case it.Type == ItemReasoning:
 		d.reasoningItem(where, &it)
 	default:
-		d.fail(where+".type", "input item requires a type or a role; "+it.Type+" is not an input item type")
+		d.Fail(where+".type", "input item requires a type or a role; "+it.Type+" is not an input item type")
 	}
 }
 
@@ -81,11 +81,11 @@ func (d *requestDecoder) item(i int) {
 // Invalid call.
 func (d *requestDecoder) call(where string, it *Item) {
 	if it.CallID == "" {
-		d.fail(where+".call_id", "function_call item requires call_id")
+		d.Fail(where+".call_id", "function_call item requires call_id")
 		return
 	}
 	if it.Name == "" {
-		d.fail(where+".name", "function_call item requires name")
+		d.Fail(where+".name", "function_call item requires name")
 		return
 	}
 	cut := it.Status == "incomplete"
@@ -111,7 +111,7 @@ func toolInput(args string) (jsontext.Value, bool) {
 // the function_call_output.
 func (d *requestDecoder) callOutput(where string, it *Item) {
 	if it.CallID == "" {
-		d.fail(where+".call_id", "function_call_output item requires call_id")
+		d.Fail(where+".call_id", "function_call_output item requires call_id")
 		return
 	}
 	res := &fantasy.ToolResult{CallID: it.CallID}
@@ -120,7 +120,7 @@ func (d *requestDecoder) callOutput(where string, it *Item) {
 	} else {
 		res.Parts = d.contentParts(where+".output", it.Output.Parts, true)
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	// An output of "" (or none, which the API refuses) is an empty result.
@@ -136,17 +136,17 @@ func (d *requestDecoder) reasoningItem(where string, it *Item) {
 	// From) cannot round-trip, so such reasoning would be silently dropped
 	// on re-encode; reject it rather than lose it.
 	if !r.From(API, d.req.Model) {
-		d.fail(where, "reasoning cannot replay to model "+d.req.Model+": the model name collides with the reasoning producer tag")
+		d.Fail(where, "reasoning cannot replay to model "+d.req.Model+": the model name collides with the reasoning producer tag")
 		return
 	}
 	for i, p := range it.Summary {
 		at := where + ".summary[" + strconv.Itoa(i) + "]"
 		if p.Type != PartSummaryText {
-			d.fail(at+".type", "a summary part must be summary_text, got "+p.Type)
+			d.Fail(at+".type", "a summary part must be summary_text, got "+p.Type)
 			return
 		}
 		d.noExtra(at, p.Extra)
-		if d.err != nil {
+		if d.Err != nil {
 			return
 		}
 		if p.Text != "" {
@@ -162,24 +162,24 @@ func (d *requestDecoder) reasoningItem(where string, it *Item) {
 	for i, p := range it.Content.Parts {
 		at := where + ".content[" + strconv.Itoa(i) + "]"
 		if p.Type != PartReasoningText || p.Refusal != "" {
-			d.fail(at+".type", "reasoning content must be reasoning_text, got "+p.Type)
+			d.Fail(at+".type", "reasoning content must be reasoning_text, got "+p.Type)
 			return
 		}
 		d.noExtra(at, p.Extra)
-		if d.err != nil {
+		if d.Err != nil {
 			return
 		}
 	}
 	contentText := it.Content.String()
 	if r.Text != "" && contentText != "" {
-		d.fail(where+".content", "a reasoning item cannot carry both summary and content text")
+		d.Fail(where+".content", "a reasoning item cannot carry both summary and content text")
 		return
 	}
 	if r.Text == "" {
 		r.Text = contentText
 	}
 	if len(r.Encrypted) == 0 && !(d.opts.Store != nil && *d.opts.Store && r.ID != "") {
-		d.fail(where+".encrypted_content", "a reasoning item without encrypted_content cannot be replayed: store the response or request reasoning.encrypted_content")
+		d.Fail(where+".encrypted_content", "a reasoning item without encrypted_content cannot be replayed: store the response or request reasoning.encrypted_content")
 		return
 	}
 	d.assistant(fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: r})
@@ -190,12 +190,12 @@ func (d *requestDecoder) systemMessage(where string, it *Item) {
 	parts := d.contentParts(where+".content", content(it), true)
 	for _, p := range parts {
 		if p.Kind != fantasy.PartText {
-			d.fail(where+".content", it.Role+" message content can only hold text")
+			d.Fail(where+".content", it.Role+" message content can only hold text")
 			return
 		}
 	}
 	if len(parts) == 0 {
-		d.fail(where+".content", "message requires content")
+		d.Fail(where+".content", "message requires content")
 		return
 	}
 	d.req.System = append(d.req.System, parts...)
@@ -224,15 +224,15 @@ func (d *requestDecoder) message(where string, it *Item) {
 		d.systemMessage(where, it)
 		return
 	default:
-		d.fail(where+".role", "unknown message role "+it.Role)
+		d.Fail(where+".role", "unknown message role "+it.Role)
 		return
 	}
 	parts := d.contentParts(where+".content", content(it), role == fantasy.RoleUser)
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	if len(parts) == 0 {
-		d.fail(where+".content", "message requires content")
+		d.Fail(where+".content", "message requires content")
 		return
 	}
 	d.add(fantasy.Message{Role: role, Parts: parts})
@@ -254,21 +254,21 @@ func (d *requestDecoder) contentParts(where string, ps []ContentPart, files bool
 			d.noExtra(at, p.Extra)
 		case PartInputImage, PartInputFile:
 			if !files {
-				d.fail(at+".type", "a "+p.Type+" part is not valid here")
+				d.Fail(at+".type", "a "+p.Type+" part is not valid here")
 				return nil
 			}
 			d.noExtra(at, p.Extra)
 			if f := d.file(at, p); f != nil {
 				parts = append(parts, fantasy.Part{Kind: fantasy.PartFile, File: f})
 			}
-			if d.err != nil {
+			if d.Err != nil {
 				return nil
 			}
 		case PartRefusal:
-			d.fail(at+".type", "a refusal part cannot be represented")
+			d.Fail(at+".type", "a refusal part cannot be represented")
 			return nil
 		default:
-			d.fail(at+".type", "content part type "+p.Type+" cannot be represented")
+			d.Fail(at+".type", "content part type "+p.Type+" cannot be represented")
 			return nil
 		}
 	}
@@ -278,7 +278,7 @@ func (d *requestDecoder) contentParts(where string, ps []ContentPart, files bool
 // noExtra rejects the members of a content part fantasy cannot carry.
 func (d *requestDecoder) noExtra(where string, extra map[string]jsontext.Value) {
 	for k := range extra {
-		d.fail(where+"."+k, "content part member "+k+" cannot be represented")
+		d.Fail(where+"."+k, "content part member "+k+" cannot be represented")
 		return
 	}
 }
@@ -291,13 +291,13 @@ func (d *requestDecoder) noExtra(where string, extra map[string]jsontext.Value) 
 // without a filename is refused, since the client would invent one
 // (document.pdf) on the way back out.
 func (d *requestDecoder) file(where string, p *ContentPart) *fantasy.File {
-	d.at = where
+	d.At = where
 	switch {
 	case p.Type == PartInputImage && p.FileID == "" && p.ImageURL != "":
 		if strings.HasPrefix(p.ImageURL, "data:") {
 			mt, data, err := decodeDataURL(p.ImageURL)
 			if err != nil || !strings.HasPrefix(mt, "image/") {
-				d.fail(where+".image_url", "image_url must be an http(s) URL or a base64 data URL of an image")
+				d.Fail(where+".image_url", "image_url must be an http(s) URL or a base64 data URL of an image")
 				return nil
 			}
 			return &fantasy.File{MediaType: mt, Data: data, Detail: p.Detail}
@@ -310,19 +310,19 @@ func (d *requestDecoder) file(where string, p *ContentPart) *fantasy.File {
 		if err != nil || mt != "application/pdf" {
 			// Any other type is refused here: the client sends a text file
 			// as input_text, and no other at all.
-			d.fail(where+".file_data", "file_data must be a base64 data URL of a PDF")
+			d.Fail(where+".file_data", "file_data must be a base64 data URL of a PDF")
 			return nil
 		}
 		if p.Filename == "" {
-			d.fail(where+".filename", "input_file with file_data requires filename")
+			d.Fail(where+".filename", "input_file with file_data requires filename")
 			return nil
 		}
 		return &fantasy.File{MediaType: mt, Data: data, Name: p.Filename}
 	}
 	if p.Type == PartInputImage {
-		d.fail(where+".image_url", "an input_image part requires image_url (file_id cannot be represented)")
+		d.Fail(where+".image_url", "an input_image part requires image_url (file_id cannot be represented)")
 	} else {
-		d.fail(where, "an input_file part requires file_url or file_data (file_id cannot be represented)")
+		d.Fail(where, "an input_file part requires file_url or file_data (file_id cannot be represented)")
 	}
 	return nil
 }

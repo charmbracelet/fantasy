@@ -4,33 +4,33 @@ import (
 	"encoding/json/jsontext"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/reqdec"
 )
 
 // readContents maps contents: one message per Content.
 func (d *requestDecoder) readContents(v jsontext.Value) {
 	d.req.Messages = d.req.Messages[:0] // a repeated member: the last wins
 	if v.Kind() != '[' {
-		d.fail("contents", "contents must be an array")
+		d.Fail("contents", "contents must be an array")
 		return
 	}
 	n := 0
-	d.list("contents", v, func(where string, e jsontext.Value) {
+	d.List("contents", v, func(where string, e jsontext.Value) {
 		var role string
 		var parts jsontext.Value
 		haveParts := false
-		d.with(where, e, func(name string) {
+		d.With(where, e, func(name string) {
 			switch name {
 			case "role":
-				role = d.str()
+				role = d.Str()
 			case "parts":
-				parts, haveParts = d.raw(), true
+				parts, haveParts = d.Raw(), true
 			default:
-				d.raw()
-				d.fail(d.at, "content member "+name+" cannot be represented")
+				d.Raw()
+				d.Fail(d.At, "content member "+name+" cannot be represented")
 			}
-		})
-		if d.err != nil {
+		}, true)
+		if d.Err != nil {
 			return
 		}
 		m := fantasy.Message{Role: fantasy.RoleUser}
@@ -39,27 +39,27 @@ func (d *requestDecoder) readContents(v jsontext.Value) {
 		case RoleModel:
 			m.Role = fantasy.RoleAssistant
 		default:
-			d.fail(where+".role", "role must be user or model")
+			d.Fail(where+".role", "role must be user or model")
 			return
 		}
 		if !haveParts || parts.Kind() != '[' || len(parts) <= 2 {
-			d.fail(where+".parts", "parts must be an array with at least one part")
+			d.Fail(where+".parts", "parts must be an array with at least one part")
 			return
 		}
-		d.list(where+".parts", parts, func(pw string, p jsontext.Value) { d.part(pw, p, &m) })
-		if d.err != nil {
+		d.List(where+".parts", parts, func(pw string, p jsontext.Value) { d.part(pw, p, &m) })
+		if d.Err != nil {
 			return
 		}
 		// A content that maps to no part would vanish on replay.
 		if len(m.Parts) == 0 {
-			d.fail(where, "the content holds no part that can be replayed")
+			d.Fail(where, "the content holds no part that can be replayed")
 			return
 		}
 		d.req.Messages = append(d.req.Messages, m)
 		n++
 	})
-	if d.err == nil && n == 0 {
-		d.fail("contents", "contents must not be empty")
+	if d.Err == nil && n == 0 {
+		d.Fail("contents", "contents must not be empty")
 	}
 }
 
@@ -74,35 +74,37 @@ func (d *requestDecoder) part(where string, v jsontext.Value, m *fantasy.Message
 		data    = map[string]jsontext.Value{} // the data members, those set and not null
 		other   map[string]jsontext.Value     // members this package does not model
 	)
-	d.with(where, v, func(name string) {
+	d.With(where, v, func(name string) {
 		n++
 		switch name {
 		case "text":
-			text = d.str()
+			text = d.Str()
 		case "thought":
-			thought, _ = d.boolean(d.at)
+			if b := d.Boolean(d.At); b != nil {
+				thought = *b
+			}
 		case "thoughtSignature":
 			var err error
-			if sig, err = readBytes(d.dec, &d.s); err != nil {
-				d.fail(d.at, "thoughtSignature must be base64")
+			if sig, err = readBytes(d.D, &d.S); err != nil {
+				d.Fail(d.At, "thoughtSignature must be base64")
 			}
 		case "inlineData", "fileData", "functionCall", "functionResponse":
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				data[name] = r
 			}
 		default:
-			r := d.raw()
+			r := d.Raw()
 			if other == nil {
 				other = map[string]jsontext.Value{}
 			}
 			other[name] = r
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return
 	}
 	if n == 0 {
-		d.fail(where, "a part has no member")
+		d.Fail(where, "a part has no member")
 		return
 	}
 	assistant := m.Role == fantasy.RoleAssistant
@@ -113,7 +115,7 @@ func (d *requestDecoder) part(where string, v jsontext.Value, m *fantasy.Message
 		return
 	}
 	if len(data) > 1 {
-		d.fail(where, "a part holds more than one data member")
+		d.Fail(where, "a part holds more than one data member")
 		return
 	}
 	whole := assistant && data["functionResponse"] != nil
@@ -125,18 +127,18 @@ func (d *requestDecoder) part(where string, v jsontext.Value, m *fantasy.Message
 	// would an unmodeled member beside it.
 	if len(data) > 0 && !whole {
 		if text != "" {
-			d.fail(where+".text", "a part holds text or a data member, not both")
+			d.Fail(where+".text", "a part holds text or a data member, not both")
 			return
 		}
 		for name, v := range other {
 			if v.Kind() != 'n' {
-				d.fail(where+"."+name, "member "+name+" beside a data member cannot be represented")
+				d.Fail(where+"."+name, "member "+name+" beside a data member cannot be represented")
 				return
 			}
 		}
 	}
 	if thought {
-		d.fail(where+".thought", "thought is only meaningful on a text part")
+		d.Fail(where+".thought", "thought is only meaningful on a text part")
 		return
 	}
 	switch {
@@ -157,15 +159,15 @@ func (d *requestDecoder) part(where string, v jsontext.Value, m *fantasy.Message
 func (d *requestDecoder) textPart(where, text string, thought bool, sig []byte, other map[string]jsontext.Value, assistant bool, m *fantasy.Message) {
 	for name, v := range other {
 		if v.Kind() != 'n' {
-			d.fail(where+"."+name, "member "+name+" on a text part cannot be represented")
+			d.Fail(where+"."+name, "member "+name+" on a text part cannot be represented")
 		}
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	if thought {
 		if !assistant {
-			d.fail(where+".thought", "a thought belongs in a model turn")
+			d.Fail(where+".thought", "a thought belongs in a model turn")
 			return
 		}
 		// An empty thought carries nothing.
@@ -176,7 +178,7 @@ func (d *requestDecoder) textPart(where, text string, thought bool, sig []byte, 
 	}
 	if len(sig) > 0 {
 		if !assistant {
-			d.fail(where+".thoughtSignature", "a thought signature on a user part cannot be replayed")
+			d.Fail(where+".thoughtSignature", "a thought signature on a user part cannot be replayed")
 			return
 		}
 		m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sig, Producer: decodedProducer}})
@@ -190,7 +192,7 @@ func (d *requestDecoder) textPart(where, text string, thought bool, sig []byte, 
 // it. The arguments are kept raw, so they must not repeat a member name.
 func (d *requestDecoder) functionCall(where string, v jsontext.Value, sig []byte, assistant bool, m *fantasy.Message) {
 	if !assistant {
-		d.fail(where+".functionCall", "a function call belongs in a model turn")
+		d.Fail(where+".functionCall", "a function call belongs in a model turn")
 		return
 	}
 	if len(sig) > 0 {
@@ -198,36 +200,35 @@ func (d *requestDecoder) functionCall(where string, v jsontext.Value, sig []byte
 	}
 	var call fantasy.ToolCall
 	call.Input = jsontext.Value("{}")
-	d.with(where+".functionCall", v, func(name string) {
+	d.With(where+".functionCall", v, func(name string) {
 		switch name {
 		case "name":
-			call.Name = d.str()
+			call.Name = d.Str()
 		case "id":
-			call.ID = d.str()
+			call.ID = d.Str()
 			call.ItemID = call.ID
 		case "args":
-			if r := d.raw(); r.Kind() != 'n' {
-				if jsonr.HasDuplicateNames(r) {
-					d.err = repeatedNames(d.at)
+			if r := d.Raw(); r.Kind() != 'n' {
+				if !d.RawOK(d.At, r) {
 					return
 				}
 				call.Input = r
 			}
 		default:
-			if r := d.raw(); r.Kind() != 'n' {
-				d.fail(d.at, "functionCall member "+name+" cannot be represented")
+			if r := d.Raw(); r.Kind() != 'n' {
+				d.Fail(d.At, "functionCall member "+name+" cannot be represented")
 			}
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return
 	}
 	if call.Name == "" {
-		d.fail(where+".functionCall.name", "a function call requires a name")
+		d.Fail(where+".functionCall.name", "a function call requires a name")
 		return
 	}
 	if call.Input.Kind() != '{' {
-		d.fail(where+".functionCall.args", "function call arguments must be an object")
+		d.Fail(where+".functionCall.args", "function call arguments must be an object")
 		return
 	}
 	m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &call})
@@ -238,63 +239,63 @@ func (d *requestDecoder) functionCall(where string, v jsontext.Value, sig []byte
 // fantasy and is refused.
 func (d *requestDecoder) functionResponse(where string, v jsontext.Value, sig []byte, m *fantasy.Message) {
 	if len(sig) > 0 {
-		d.fail(where+".thoughtSignature", "a thought signature on a function response cannot be replayed")
+		d.Fail(where+".thoughtSignature", "a thought signature on a function response cannot be replayed")
 		return
 	}
 	var res fantasy.ToolResult
 	var response jsontext.Value
 	haveResponse := false
-	d.with(where+".functionResponse", v, func(name string) {
+	d.With(where+".functionResponse", v, func(name string) {
 		switch name {
 		case "name":
-			res.Name = d.str()
+			res.Name = d.Str()
 		case "id":
-			res.CallID = d.str()
+			res.CallID = d.Str()
 		case "response":
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				response, haveResponse = r, true
 			}
 		default:
-			if r := d.raw(); r.Kind() != 'n' {
-				d.fail(d.at, "functionResponse member "+name+" cannot be represented")
+			if r := d.Raw(); r.Kind() != 'n' {
+				d.Fail(d.At, "functionResponse member "+name+" cannot be represented")
 			}
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return
 	}
 	if res.Name == "" {
-		d.fail(where+".functionResponse.name", "a function response requires a name")
+		d.Fail(where+".functionResponse.name", "a function response requires a name")
 		return
 	}
 	if haveResponse {
 		if response.Kind() != '{' {
-			d.fail(where+".functionResponse.response", "function response must be an object")
+			d.Fail(where+".functionResponse.response", "function response must be an object")
 			return
 		}
 		var text string
 		isErr, have := false, false
-		d.with(where+".functionResponse.response", response, func(name string) {
-			r := d.raw()
+		d.With(where+".functionResponse.response", response, func(name string) {
+			r := d.Raw()
 			switch name {
 			case "output", "error":
 				if have {
-					d.fail(d.at, "a function response holds output or error, not both")
+					d.Fail(d.At, "a function response holds output or error, not both")
 					return
 				}
 				have, isErr = true, name == "error"
 				if r.Kind() == '"' {
-					text = unquote(r)
+					text = reqdec.Unquote(r)
 				} else {
-					d.fail(d.at, "function response "+name+" must be a string: a structured result has no carrier")
+					d.Fail(d.At, "function response "+name+" must be a string: a structured result has no carrier")
 				}
 			default:
 				if r.Kind() != 'n' {
-					d.fail(d.at, "function response member "+name+" cannot be represented")
+					d.Fail(d.At, "function response member "+name+" cannot be represented")
 				}
 			}
-		})
-		if d.err != nil {
+		}, true)
+		if d.Err != nil {
 			return
 		}
 		if have {
@@ -310,7 +311,7 @@ func (d *requestDecoder) functionResponse(where string, v jsontext.Value, sig []
 func (d *requestDecoder) filePart(where string, data map[string]jsontext.Value, sig []byte, assistant bool, m *fantasy.Message) {
 	if len(sig) > 0 {
 		if !assistant {
-			d.fail(where+".thoughtSignature", "a thought signature on a user part cannot be replayed")
+			d.Fail(where+".thoughtSignature", "a thought signature on a user part cannot be replayed")
 			return
 		}
 		m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sig, Producer: decodedProducer}})
@@ -320,47 +321,47 @@ func (d *requestDecoder) filePart(where string, data map[string]jsontext.Value, 
 	if blob, ok := data["inlineData"]; ok {
 		member = "inlineData"
 		haveData := false
-		d.with(where+".inlineData", blob, func(name string) {
+		d.With(where+".inlineData", blob, func(name string) {
 			switch name {
 			case "mimeType":
-				f.MediaType = d.str()
+				f.MediaType = d.Str()
 			case "data":
 				haveData = true
 				var err error
-				if f.Data, err = readBytes(d.dec, &d.s); err != nil {
-					d.fail(d.at, "inline data must be base64")
+				if f.Data, err = readBytes(d.D, &d.S); err != nil {
+					d.Fail(d.At, "inline data must be base64")
 				}
 			default:
-				if r := d.raw(); r.Kind() != 'n' {
-					d.fail(d.at, "inlineData member "+name+" cannot be represented")
+				if r := d.Raw(); r.Kind() != 'n' {
+					d.Fail(d.At, "inlineData member "+name+" cannot be represented")
 				}
 			}
-		})
-		if d.err == nil && !haveData {
-			d.fail(where+".inlineData.data", "inline data requires data")
+		}, true)
+		if d.Err == nil && !haveData {
+			d.Fail(where+".inlineData.data", "inline data requires data")
 		}
 	} else {
-		d.with(where+".fileData", data["fileData"], func(name string) {
+		d.With(where+".fileData", data["fileData"], func(name string) {
 			switch name {
 			case "mimeType":
-				f.MediaType = d.str()
+				f.MediaType = d.Str()
 			case "fileUri":
-				f.URL = d.str()
+				f.URL = d.Str()
 			default:
-				if r := d.raw(); r.Kind() != 'n' {
-					d.fail(d.at, "fileData member "+name+" cannot be represented")
+				if r := d.Raw(); r.Kind() != 'n' {
+					d.Fail(d.At, "fileData member "+name+" cannot be represented")
 				}
 			}
-		})
-		if d.err == nil && f.URL == "" {
-			d.fail(where+".fileData.fileUri", "file data requires fileUri")
+		}, true)
+		if d.Err == nil && f.URL == "" {
+			d.Fail(where+".fileData.fileUri", "file data requires fileUri")
 		}
 	}
-	if d.err == nil && f.MediaType == "" {
+	if d.Err == nil && f.MediaType == "" {
 		// fantasy.File has no media type to replay this without.
-		d.fail(where+"."+member+".mimeType", "a file part requires a mimeType, which fantasy replays it by")
+		d.Fail(where+"."+member+".mimeType", "a file part requires a mimeType, which fantasy replays it by")
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartFile, File: &f})
@@ -373,11 +374,10 @@ func (d *requestDecoder) filePart(where string, data map[string]jsontext.Value, 
 // functionResponse for a response in a model turn.
 func (d *requestDecoder) providerPart(where string, v jsontext.Value, other map[string]jsontext.Value, isResponse, assistant bool, m *fantasy.Message) {
 	if !assistant {
-		d.fail(where, "a user turn cannot replay this part")
+		d.Fail(where, "a user turn cannot replay this part")
 		return
 	}
-	if jsonr.HasDuplicateNames(v) {
-		d.err = repeatedNames(where)
+	if !d.RawOK(where, v) {
 		return
 	}
 	typ := "part"
@@ -400,40 +400,40 @@ func (d *requestDecoder) systemInstruction(v jsontext.Value) {
 	}
 	var parts jsontext.Value
 	haveParts := false
-	d.with("systemInstruction", v, func(name string) {
+	d.With("systemInstruction", v, func(name string) {
 		switch name {
 		case "role":
-			if role := d.str(); role != "" && role != RoleUser {
-				d.fail("systemInstruction.role", "system instruction role must be user or empty")
+			if role := d.Str(); role != "" && role != RoleUser {
+				d.Fail("systemInstruction.role", "system instruction role must be user or empty")
 			}
 		case "parts":
-			parts, haveParts = d.raw(), true
+			parts, haveParts = d.Raw(), true
 		default:
-			d.raw()
-			d.fail(d.at, "systemInstruction member "+name+" cannot be represented")
+			d.Raw()
+			d.Fail(d.At, "systemInstruction member "+name+" cannot be represented")
 		}
-	})
-	if d.err != nil || !haveParts || parts.Kind() == 'n' {
+	}, true)
+	if d.Err != nil || !haveParts || parts.Kind() == 'n' {
 		return
 	}
-	d.list("systemInstruction.parts", parts, func(where string, p jsontext.Value) {
+	d.List("systemInstruction.parts", parts, func(where string, p jsontext.Value) {
 		if p.Kind() != '{' {
-			d.fail(where, "a system instruction part must be an object")
+			d.Fail(where, "a system instruction part must be an object")
 			return
 		}
 		var text string
 		haveText := false
-		d.with(where, p, func(name string) {
+		d.With(where, p, func(name string) {
 			switch name {
 			case "text":
-				text, haveText = d.str(), true
+				text, haveText = d.Str(), true
 			default:
-				if r := d.raw(); r.Kind() != 'n' {
-					d.fail(d.at, "system instruction parts must be text")
+				if r := d.Raw(); r.Kind() != 'n' {
+					d.Fail(d.At, "system instruction parts must be text")
 				}
 			}
-		})
-		if d.err == nil && haveText && text != "" {
+		}, true)
+		if d.Err == nil && haveText && text != "" {
 			d.req.System = append(d.req.System, fantasy.TextPart(text))
 		}
 	})

@@ -334,6 +334,41 @@ func TestServerStreamUnicode(t *testing.T) {
 	}
 }
 
+// TestServerStreamInterleavedUnicode: two parts stream at once, each with
+// a rune cut across two of its deltas. Each part carries its own tail, so
+// the interleaving completes both runes: one part's held bytes are neither
+// clobbered nor flushed as U+FFFD by the other part's delta.
+func TestServerStreamInterleavedUnicode(t *testing.T) {
+	const emoji = "😀" // F0 9F 98 80
+	const euro = "€"  // E2 82 AC
+	events := []fantasy.Event{
+		startEvent("m"),
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x" + emoji[:2]},
+		{Kind: fantasy.EventTextDelta, Index: 1, Delta: "y" + euro[:1]},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: emoji[2:]},
+		{Kind: fantasy.EventTextDelta, Index: 1, Delta: euro[1:]},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "x" + emoji}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "y" + euro}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	}
+	for _, alt := range []bool{true, false} {
+		wire, got := encodeEvents(t, events, StreamOptions{AltSSE: alt})
+		if strings.Contains(wire, "\uFFFD") || strings.Contains(wire, `\ufffd`) {
+			t.Fatalf("alt=%v: an interleaved split rune was replaced:\n%s", alt, wire)
+		}
+		for _, part := range []string{"x", "y", emoji, euro} {
+			if !strings.Contains(wire, `"text":"`+part+`"`) {
+				t.Fatalf("alt=%v: wire lacks completed rune %q:\n%s", alt, part, wire)
+			}
+		}
+		if text := gather(t, got).Text(); text != "xy"+emoji+euro {
+			t.Fatalf("alt=%v: text %q, want %q", alt, text, "xy"+emoji+euro)
+		}
+	}
+}
+
 // TestServerStreamRuneSplitAcrossParts checks a rune split across a text
 // delta and a tool call's argument delta: each part carries what it was
 // given, and neither repeats the other's bytes.

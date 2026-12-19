@@ -1,15 +1,13 @@
 package messages
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
-	"errors"
-	"io"
 	"strconv"
 	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/reqdec"
 )
 
 // DecodeRequest decodes an Anthropic Messages request. Unknown top-level
@@ -72,22 +70,17 @@ import (
 // is rejected here with the converter's own error. Everything DecodeRequest
 // accepts therefore re-encodes.
 func DecodeRequest(body []byte) (*fantasy.Request, error) {
-	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}, src: body}
-	d.d = jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowDuplicateNames(true))
-	if d.d.PeekKind() != '{' {
+	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}}
+	if !d.Open(body, API) {
 		return nil, invalid("", "request body must be a JSON object")
 	}
-	if err := jsonr.Object(d.d, &d.s, API, d.member); err != nil && d.err == nil {
-		d.readErr(err)
+	if err := jsonr.Object(d.D, &d.S, API, d.member); err != nil {
+		d.ReadErr(err)
 	}
-	if d.err == nil {
-		if _, err := d.d.ReadToken(); !errors.Is(err, io.EOF) {
-			d.fail("", "invalid JSON: trailing data after the request object")
-		}
-	}
+	d.End()
 	d.finish()
-	if d.err != nil {
-		return nil, d.err
+	if d.Err != nil {
+		return nil, d.Err
 	}
 	if _, err := NewRequest(d.req, nil); err != nil {
 		return nil, err
@@ -95,18 +88,11 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	return d.req, nil
 }
 
-// requestDecoder reads the body with one jsontext decoder; at names the
-// member being read, for errors. The first failure is kept in err.
+// requestDecoder reads the body with the shared request-decoder kit.
 type requestDecoder struct {
-	d  *jsontext.Decoder
-	s  []byte
-	at string
-	// src is what d reads: the body, or the raw value of the object a
-	// with-callback walks. A snippet of a refused block is cut from it.
-	src  []byte
+	reqdec.Decoder
 	req  *fantasy.Request
 	opts *Options
-	err  *fantasy.Error
 	// hasMaxTokens tells an absent max_tokens from a zero one.
 	hasMaxTokens bool
 	// rawTools is the wire tools array; foreignTools marks a tool that is
@@ -117,94 +103,32 @@ type requestDecoder struct {
 	// each depends on members that may follow it.
 	rawToolChoice   jsontext.Value
 	rawOutputConfig jsontext.Value
-	// names holds the top-level member names read so far: a repeated name
-	// is rejected rather than merged.
-	names nameSet
-}
-
-// nameSet remembers the names seen so far. A request has fewer than eight
-// members on the usual path, so a fixed array avoids a map allocation and
-// only overflow falls back to one.
-type nameSet struct {
-	small [8]string
-	n     int
-	big   map[string]struct{}
-}
-
-// seen records name and reports whether it was already there.
-func (s *nameSet) seen(name string) bool {
-	if s.big != nil {
-		if _, ok := s.big[name]; ok {
-			return true
-		}
-		s.big[name] = struct{}{}
-		return false
-	}
-	for _, v := range s.small[:s.n] {
-		if v == name {
-			return true
-		}
-	}
-	if s.n < len(s.small) {
-		s.small[s.n] = name
-		s.n++
-		return false
-	}
-	s.big = make(map[string]struct{}, 2*len(s.small))
-	for _, v := range s.small {
-		s.big[v] = struct{}{}
-	}
-	s.big[name] = struct{}{}
-	return false
-}
-
-func (d *requestDecoder) fail(param, msg string) {
-	if d.err == nil {
-		d.err = invalid(param, msg)
-	}
-}
-
-// readErr maps a failed read of the member at to the request error.
-func (d *requestDecoder) readErr(err error) {
-	if err == nil || d.err != nil {
-		return
-	}
-	msg := wireMessage(err)
-	if d.at == "" {
-		msg = "invalid JSON: " + msg
-	}
-	d.fail(d.at, msg)
-}
-
-// wireMessage is err without the package prefixes the wire decoder adds.
-func wireMessage(err error) string {
-	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), API+": "), "jsontext: ")
 }
 
 func (d *requestDecoder) member(name []byte) error {
 	n := string(name)
-	d.at = n
-	if d.names.seen(n) {
+	d.At = n
+	if d.Names.Seen(n) {
 		// Merging would keep both messages arrays, join both system prompts
 		// or keep the last of two tool_choice values, null included.
-		d.err = invalid(n, "member "+n+" appears twice")
-		return d.err
+		d.Err = invalid(n, "member "+n+" appears twice")
+		return d.Err
 	}
 	switch n {
 	case "model":
-		d.req.Model = d.str()
+		d.req.Model = d.StrRequired()
 	case "max_tokens":
 		d.hasMaxTokens = true
-		v, err := jsonr.Int(d.d, API)
-		d.readErr(err)
+		v, err := jsonr.Int(d.D, API)
+		d.ReadErr(err)
 		d.req.MaxTokens = int(v)
 	case "system", "messages":
-		if n == "messages" && d.d.PeekKind() != '[' {
-			d.fail("messages", "messages must be an array")
+		if n == "messages" && d.D.PeekKind() != '[' {
+			d.Fail("messages", "messages must be an array")
 			break
 		}
 		c := d.blocks(n)
-		d.at = n
+		d.At = n
 		if n == "system" {
 			d.system(c)
 		} else {
@@ -212,160 +136,56 @@ func (d *requestDecoder) member(name []byte) error {
 		}
 	case "tools":
 		// null is an absent member.
-		if v := d.raw(); v.Kind() != 'n' {
+		if v := d.Raw(); v.Kind() != 'n' {
 			d.rawTools = v
 			d.tools(v)
 		}
 	case "tool_choice":
 		// null is an absent member.
-		if v := d.raw(); v.Kind() == '{' {
+		if v := d.Raw(); v.Kind() == '{' {
 			d.rawToolChoice = v
 		} else if v.Kind() != 0 && v.Kind() != 'n' {
-			d.fail("tool_choice", "tool_choice must be an object or null")
+			d.Fail("tool_choice", "tool_choice must be an object or null")
 		}
 	case "temperature":
-		d.req.Temperature = d.number(false)
+		d.req.Temperature = d.Number("temperature", false)
 	case "top_p":
-		d.req.TopP = d.number(false)
+		d.req.TopP = d.Number("top_p", false)
 	case "top_k":
-		if v := d.number(true); v != nil {
+		if v := d.Number("top_k", true); v != nil {
 			d.req.TopK = new(int)
 			*d.req.TopK = int(*v)
 		}
 	case "stop_sequences":
-		if v := d.raw(); v.Kind() != 'n' {
-			d.list("stop_sequences", v, func(where string, v jsontext.Value) {
-				if s := d.text(where, v); s != "" {
+		if v := d.Raw(); v.Kind() != 'n' {
+			d.List("stop_sequences", v, func(where string, v jsontext.Value) {
+				if s := d.Text(where, v); s != "" {
 					d.req.Stop = append(d.req.Stop, s)
 				} else {
-					d.fail(where, "a stop sequence must be a non-empty string")
+					d.Fail(where, "a stop sequence must be a non-empty string")
 				}
 			})
 		}
 	case "thinking":
-		if v := d.raw(); v.Kind() != 'n' {
+		if v := d.Raw(); v.Kind() != 'n' {
 			d.thinking(v)
 		}
 	case "output_config":
-		if v := d.raw(); v.Kind() != 'n' {
+		if v := d.Raw(); v.Kind() != 'n' {
 			d.rawOutputConfig = v
 		}
 	case "metadata":
-		if v := d.raw(); v.Kind() != 'n' {
+		if v := d.Raw(); v.Kind() != 'n' {
 			d.metadata(v)
 		}
 	default:
 		// stream included: the client sets it, a gateway reads it here.
-		d.readErr(jsonr.Extra(d.d, &d.req.Extra, name))
+		d.ExtraMember(name, &d.req.Extra)
 	}
-	if d.err != nil {
-		return d.err // never a typed nil *fantasy.Error: that is a non-nil error
+	if d.Err != nil {
+		return d.Err // never a typed nil *fantasy.Error: that is a non-nil error
 	}
 	return nil
-}
-
-// str reads a string member; null and any other type fail.
-func (d *requestDecoder) str() string {
-	if d.d.PeekKind() != '"' {
-		d.fail(d.at, d.at+" must be a string")
-		return ""
-	}
-	s, err := jsonr.String(d.d, &d.s, API)
-	d.readErr(err)
-	return s
-}
-
-// raw reads any member as a copy that outlives the next read.
-func (d *requestDecoder) raw() jsontext.Value {
-	v, err := jsonr.Raw(d.d)
-	d.readErr(err)
-	return v
-}
-
-// number reads a number or null. integral rejects a fraction or exponent.
-func (d *requestDecoder) number(integral bool) *float64 {
-	t, err := d.d.ReadToken()
-	if err != nil {
-		d.readErr(err)
-		return nil
-	}
-	if t.Kind() == 'n' {
-		return nil
-	}
-	if t.Kind() != '0' || integral && strings.ContainsAny(t.String(), ".eE") {
-		d.fail(d.at, d.at+" must be a number or null")
-		return nil
-	}
-	f, err := t.Float()
-	if err != nil {
-		d.fail(d.at, d.at+" must be a number or null")
-		return nil
-	}
-	return &f
-}
-
-// text is the string value v; any other value fails at where.
-func (d *requestDecoder) text(where string, v jsontext.Value) string {
-	d.at = where
-	if v.Kind() != '"' {
-		d.fail(where, where+" must be a string")
-		return ""
-	}
-	b, err := jsontext.AppendUnquote(nil, v)
-	d.readErr(err)
-	return string(b)
-}
-
-// list calls f with each element of the array v, named by its index.
-func (d *requestDecoder) list(where string, v jsontext.Value, f func(where string, v jsontext.Value)) {
-	if v.Kind() != '[' {
-		d.fail(where, where+" must be an array")
-		return
-	}
-	dec := subDecoder(v)
-	dec.ReadToken()
-	for i := 0; dec.PeekKind() != ']'; i++ {
-		e, err := dec.ReadValue()
-		d.at = where
-		if err != nil {
-			d.readErr(err)
-			return
-		}
-		f(where+"["+strconv.Itoa(i)+"]", bytes.Clone(e))
-		if d.err != nil {
-			return
-		}
-	}
-}
-
-// with hands each member of the object v to f, which reads the value from
-// d.d. The walk stops at the first failure.
-func (d *requestDecoder) with(where string, v jsontext.Value, f func(name string)) {
-	d.at = where
-	if v.Kind() != '{' {
-		d.fail(where, where+" must be an object")
-		return
-	}
-	outer, src := d.d, d.src
-	d.d, d.src = subDecoder(v), v
-	err := jsonr.Object(d.d, &d.s, API, func(name []byte) error {
-		d.at = where + "." + string(name)
-		f(string(name))
-		if d.err != nil {
-			return errStop
-		}
-		return nil
-	})
-	d.d, d.src, d.at = outer, src, where
-	if !errors.Is(err, errStop) {
-		d.readErr(err)
-	}
-}
-
-var errStop = errors.New("stop reading this object")
-
-func subDecoder(v jsontext.Value) *jsontext.Decoder {
-	return jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
 }
 
 // messages maps each turn. The wire decoder treats a message as a block of
@@ -375,29 +195,29 @@ func (d *requestDecoder) messages(c Content) {
 		where := "messages[" + strconv.Itoa(i) + "]"
 		var role fantasy.Role
 		var content Content
-		d.with(where, c[i].Raw, func(name string) {
+		d.With(where, c[i].Raw, func(name string) {
 			switch name {
 			case "role":
-				switch r := d.str(); r {
+				switch r := d.StrRequired(); r {
 				case "user":
 					role = fantasy.RoleUser
 				case "assistant":
 					role = fantasy.RoleAssistant
 				default:
-					d.fail(d.at, "unknown message role "+r)
+					d.Fail(d.At, "unknown message role "+r)
 				}
 			case "content":
-				content = d.blocks(d.at)
+				content = d.blocks(d.At)
 			default:
-				d.fail(d.at, "message member "+name+" cannot be represented")
+				d.Fail(d.At, "message member "+name+" cannot be represented")
 			}
-		})
-		if d.err != nil {
+		}, false)
+		if d.Err != nil {
 			return
 		}
 		parts := d.parts(where+".content", role, content)
 		if role == 0 || len(parts) == 0 {
-			d.fail(where+".content", "message requires a role and non-empty content")
+			d.Fail(where+".content", "message requires a role and non-empty content")
 			return
 		}
 		d.req.Messages = append(d.req.Messages, fantasy.Message{Role: role, Parts: parts})
@@ -410,21 +230,21 @@ func (d *requestDecoder) messages(c Content) {
 func (d *requestDecoder) metadata(v jsontext.Value) {
 	var user string
 	members := 0
-	d.with("metadata", v, func(name string) {
+	d.With("metadata", v, func(name string) {
 		members++
 		if name == "user_id" {
-			user = d.str()
+			user = d.StrRequired()
 		} else {
-			d.raw()
+			d.Raw()
 		}
-	})
-	if d.err != nil {
+	}, false)
+	if d.Err != nil {
 		return
 	}
 	if members == 1 && user != "" {
 		d.opts.User = user
 	} else {
-		d.topExtra("metadata", v)
+		d.Extra("metadata", v, &d.req.Extra)
 	}
 }
 
@@ -432,104 +252,106 @@ func (d *requestDecoder) thinking(v jsontext.Value) {
 	var typ, display string
 	var budget int64
 	hasBudget := false
-	d.with("thinking", v, func(name string) {
+	d.With("thinking", v, func(name string) {
 		switch name {
 		case "type":
-			typ = d.str()
+			typ = d.StrRequired()
 		case "display":
-			display = d.str()
+			display = d.StrRequired()
 		case "budget_tokens":
 			var err error
-			budget, err = jsonr.Int(d.d, API)
-			d.readErr(err)
+			budget, err = jsonr.Int(d.D, API)
+			d.ReadErr(err)
 			hasBudget = true
 		default:
-			d.fail(d.at, "thinking member "+name+" cannot be represented")
+			d.Fail(d.At, "thinking member "+name+" cannot be represented")
 		}
-	})
+	}, false)
 	if display != "" {
 		d.opts.ThinkingDisplay = display
 	}
 	switch typ {
 	case "enabled":
 		if !hasBudget || budget <= 0 {
-			d.fail("thinking.budget_tokens", "enabled thinking requires a positive budget_tokens")
+			d.Fail("thinking.budget_tokens", "enabled thinking requires a positive budget_tokens")
 			return
 		}
 		d.req.Reasoning = &fantasy.ReasoningConfig{Budget: int(budget)}
 	case "adaptive":
 		if hasBudget {
-			d.fail("thinking.budget_tokens", "adaptive thinking takes output_config.effort, not a budget")
+			d.Fail("thinking.budget_tokens", "adaptive thinking takes output_config.effort, not a budget")
 			return
 		}
 		d.opts.AdaptiveThinking = true
 		d.req.Reasoning = new(fantasy.ReasoningConfig)
 	case "disabled":
 		if display != "" || hasBudget {
-			d.fail("thinking", "disabled thinking takes no other member")
+			d.Fail("thinking", "disabled thinking takes no other member")
 			return
 		}
 		d.req.Reasoning = &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}
 	default:
-		d.fail("thinking.type", "unsupported thinking type "+typ)
+		d.Fail("thinking.type", "unsupported thinking type "+typ)
 	}
 }
 
 func (d *requestDecoder) tools(raw jsontext.Value) {
-	d.list("tools", raw, func(where string, v jsontext.Value) {
+	d.List("tools", raw, func(where string, v jsontext.Value) {
 		var typ string
 		var schema jsontext.Value
 		var spec fantasy.ToolSpec
-		d.with(where, v, func(name string) {
+		d.With(where, v, func(name string) {
 			switch name {
 			case "type":
-				raw := d.raw()
-				if typ = d.text(d.at, raw); typ == "custom" {
+				raw := d.Raw()
+				if typ = d.Text(d.At, raw); typ == "custom" {
 					// The one tool type a ToolSpec can send back.
 					spec.Extra = map[string]jsontext.Value{"type": raw}
 				}
 			case "name":
-				spec.Name = d.str()
+				spec.Name = d.StrRequired()
 			case "description":
-				if d.d.PeekKind() == 'n' { // null is an absent description
-					d.readErr(d.d.SkipValue())
+				if d.D.PeekKind() == 'n' { // null is an absent description
+					d.ReadErr(d.D.SkipValue())
 				} else {
-					spec.Description = d.str()
+					spec.Description = d.StrRequired()
 				}
 			case "input_schema":
-				schema = d.raw()
+				schema = d.Raw()
 			case "cache_control":
-				if d.d.PeekKind() == 'n' {
-					d.readErr(d.d.SkipValue())
+				if d.D.PeekKind() == 'n' {
+					d.ReadErr(d.D.SkipValue())
 					break
 				}
 				c := new(CacheControl)
-				d.readErr(jsonr.Object(d.d, &d.s, API, func(n []byte) error {
+				d.ReadErr(jsonr.Object(d.D, &d.S, API, func(n []byte) error {
 					if string(n) == "type" {
-						c.Type, _ = jsonr.String(d.d, &d.s, API)
+						c.Type, _ = jsonr.String(d.D, &d.S, API)
 					} else if string(n) == "ttl" {
-						c.TTL, _ = jsonr.String(d.d, &d.s, API)
+						c.TTL, _ = jsonr.String(d.D, &d.S, API)
 					} else {
-						d.fail(d.at+"."+string(n), "cache_control member "+string(n)+" cannot be represented")
+						d.Fail(d.At+"."+string(n), "cache_control member "+string(n)+" cannot be represented")
 					}
 					return nil
 				}))
 				spec.Cache = d.cache(where, c)
 			default:
-				// Unknown members of a client tool travel in ToolSpec.Extra.
-				d.readErr(jsonr.Extra(d.d, &spec.Extra, []byte(name)))
+				// Unknown members of a client tool travel in ToolSpec.Extra,
+				// which refuses ambiguous keys as any passthrough does.
+				d.ExtraMember([]byte(name), &spec.Extra)
 			}
-		})
+		}, false)
 		switch {
-		case d.err != nil:
+		case d.Err != nil:
 		case typ != "" && typ != "custom":
 			// A server tool keeps the whole list in Extra; see DecodeRequest.
 			d.foreignTools = true
 		case spec.Name == "":
-			d.fail(where+".name", "tool requires a name")
+			d.Fail(where+".name", "tool requires a name")
 		case schema.Kind() != '{':
-			d.fail(where+".input_schema", "a client tool requires an input_schema object")
-		default:
+			d.Fail(where+".input_schema", "a client tool requires an input_schema object")
+		case d.RawOK(where+".input_schema", schema):
+			// The schema travels back as it is; see Extra.
 			spec.Schema = schema
 			d.req.Tools = append(d.req.Tools, spec)
 		}
@@ -539,28 +361,28 @@ func (d *requestDecoder) tools(raw jsontext.Value) {
 // toolChoice decodes tool_choice once the tools are known.
 func (d *requestDecoder) toolChoice(v jsontext.Value) {
 	typ, name := "", ""
-	d.with("tool_choice", v, func(member string) {
+	d.With("tool_choice", v, func(member string) {
 		switch member {
 		case "type":
-			typ = d.str()
+			typ = d.StrRequired()
 		case "name":
-			name = d.str()
+			name = d.StrRequired()
 		case "disable_parallel_tool_use":
-			t, err := d.d.ReadToken()
+			t, err := d.D.ReadToken()
 			if err != nil {
-				d.readErr(err)
+				d.ReadErr(err)
 			} else if t.Kind() != 'f' && t.Kind() != 'n' {
 				if t.Kind() != 't' {
-					d.fail(d.at, d.at+" must be a boolean")
+					d.Fail(d.At, d.At+" must be a boolean")
 					return
 				}
 				d.opts.ParallelToolCalls = new(bool) // false: one call a turn
 			}
 		default:
-			d.fail(d.at, "tool_choice member "+member+" cannot be represented")
+			d.Fail(d.At, "tool_choice member "+member+" cannot be represented")
 		}
-	})
-	if d.err != nil {
+	}, false)
+	if d.Err != nil {
 		return
 	}
 	c := &d.req.ToolChoice
@@ -573,17 +395,17 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 		c.Mode = fantasy.ToolRequired
 	case "tool":
 		if name == "" {
-			d.fail("tool_choice.name", "tool choice of type tool requires a name")
+			d.Fail("tool_choice.name", "tool choice of type tool requires a name")
 			return
 		}
 		c.Mode, c.Name = fantasy.ToolNamed, name
 	default:
-		d.fail("tool_choice.type", "unsupported tool_choice type "+typ)
+		d.Fail("tool_choice.type", "unsupported tool_choice type "+typ)
 		return
 	}
 	if d.foreignTools && len(d.req.Tools) == 0 {
 		// The converter sends auto only with tools it models itself.
-		d.topExtra("tool_choice", v)
+		d.Extra("tool_choice", v, &d.req.Extra)
 	}
 }
 
@@ -600,12 +422,12 @@ func (d *requestDecoder) samplers() {
 		{"temperature", d.req.Temperature}, {"top_p", d.req.TopP},
 	} {
 		if s.v != nil && *s.v != 1 {
-			d.fail(s.name, s.name+" must be 1 or unset with thinking on; the Messages API rejects any other value")
+			d.Fail(s.name, s.name+" must be 1 or unset with thinking on; the Messages API rejects any other value")
 			return
 		}
 	}
 	if d.req.TopK != nil {
-		d.fail("top_k", "top_k must be unset with thinking on; the Messages API rejects any value")
+		d.Fail("top_k", "top_k must be unset with thinking on; the Messages API rejects any value")
 	}
 }
 
@@ -616,18 +438,18 @@ func (d *requestDecoder) outputConfig(v jsontext.Value) {
 	var effort string
 	var schema jsontext.Value
 	members, modeled := 0, 0
-	d.with("output_config", v, func(name string) {
+	d.With("output_config", v, func(name string) {
 		members++
 		switch name {
 		case "effort":
-			effort = d.str()
+			effort = d.StrRequired()
 		case "format":
-			schema = jsonSchema(d.raw())
+			schema = jsonSchema(d.Raw())
 		default:
-			d.raw() // read past: the whole member stays in Extra
+			d.Raw() // read past: the whole member stays in Extra
 		}
-	})
-	if d.err != nil {
+	}, false)
+	if d.Err != nil {
 		return
 	}
 	if e := decodeEffort(effort); effort != "" && d.opts.AdaptiveThinking && effortLevel(e) == effort {
@@ -639,18 +461,19 @@ func (d *requestDecoder) outputConfig(v jsontext.Value) {
 		modeled++
 	}
 	if members > modeled {
-		d.topExtra("output_config", v)
+		d.Extra("output_config", v, &d.req.Extra)
 	}
 }
 
 // jsonSchema returns the schema of a JSON schema output format, or nil for
-// any other format.
+// any other format, a schema that repeats an object member name included:
+// outputConfig then keeps the whole output_config in Extra, which refuses it.
 func jsonSchema(format jsontext.Value) jsontext.Value {
 	var typ string
 	var schema jsontext.Value
 	members := 0
 	var s []byte
-	dec := subDecoder(format)
+	dec := reqdec.Sub(format)
 	_ = jsonr.Object(dec, &s, API, func(name []byte) error {
 		members++
 		switch string(name) {
@@ -663,7 +486,7 @@ func jsonSchema(format jsontext.Value) jsontext.Value {
 		}
 		return nil
 	})
-	if typ != "json_schema" || members != 2 || schema.Kind() != '{' {
+	if typ != "json_schema" || members != 2 || schema.Kind() != '{' || jsonr.HasDuplicateNames(schema) {
 		return nil
 	}
 	return schema
@@ -672,30 +495,11 @@ func jsonSchema(format jsontext.Value) jsontext.Value {
 // decodeEffort maps output_config.effort to an effort; an unknown level maps
 // to EffortDefault, which effortLevel does not write back.
 func decodeEffort(level string) fantasy.Effort {
-	switch level {
-	case "low":
-		return fantasy.EffortLow
-	case "medium":
-		return fantasy.EffortMedium
-	case "high":
-		return fantasy.EffortHigh
-	case "xhigh":
-		return fantasy.EffortXHigh
-	case "max":
-		return fantasy.EffortMax
+	if level == "max" {
+		return fantasy.EffortMax // Anthropic's level above xhigh
 	}
-	return fantasy.EffortDefault
-}
-
-func (d *requestDecoder) topExtra(name string, v jsontext.Value) {
-	if jsonr.HasDuplicateNames(v) {
-		d.fail(name, "a value repeats an object member name, which cannot be passed through")
-		return
-	}
-	if d.req.Extra == nil {
-		d.req.Extra = make(map[string]jsontext.Value)
-	}
-	d.req.Extra[name] = v
+	e, _ := reqdec.ParseEffort(level)
+	return e
 }
 
 // finish decodes the members that depended on later ones, marks reasoning
@@ -703,23 +507,23 @@ func (d *requestDecoder) topExtra(name string, v jsontext.Value) {
 func (d *requestDecoder) finish() {
 	switch {
 	case d.req.Model == "":
-		d.fail("model", "model must not be empty")
+		d.Fail("model", "model must not be empty")
 	case strings.Contains(d.req.Model, "#"):
 		// fantasy marks reasoning and provider blocks "api:model" and reads
 		// "#" there as the start of an app's own tag.
-		d.fail("model", `model must not contain "#": it would make replayed thinking and provider blocks look tagged`)
+		d.Fail("model", `model must not contain "#": it would make replayed thinking and provider blocks look tagged`)
 	case !d.hasMaxTokens:
-		d.fail("max_tokens", "max_tokens is required")
+		d.Fail("max_tokens", "max_tokens is required")
 	case d.req.MaxTokens <= 0:
-		d.fail("max_tokens", "max_tokens must be a positive integer")
+		d.Fail("max_tokens", "max_tokens must be a positive integer")
 	case len(d.req.Messages) == 0:
-		d.fail("messages", "messages must hold at least one message")
+		d.Fail("messages", "messages must hold at least one message")
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	if d.rawTools != nil && d.foreignTools {
-		d.topExtra("tools", d.rawTools)
+		d.Extra("tools", d.rawTools, &d.req.Extra)
 	}
 	d.rawTools = nil
 	if d.rawToolChoice != nil {
@@ -729,7 +533,7 @@ func (d *requestDecoder) finish() {
 		d.outputConfig(d.rawOutputConfig)
 	}
 	d.samplers()
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	producer := fantasy.ProducerOf(API, d.req.Model)

@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
-	"errors"
 	"io"
 	"time"
-	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/sse"
 )
 
@@ -62,13 +61,15 @@ type StreamOptions struct {
 // here. A provider part from another API is refused when the part starts.
 //
 // A rune split across two deltas of one part is held until the rest
-// arrives, so it is not replaced on the wire. EventKeepalive is written as
-// an SSE comment. A delta whose kind contradicts its part's kind, or an
-// annotation whose raw JSON is not JSON, is refused with ErrInvalidRequest
-// naming the event; an invalid annotation fails the stream, so Finish
-// cannot complete a response without the item. Finish writes the terminal
-// event and ends the stream: after it, as after Fail, Start, Event, Finish
-// and Fail return an error without writing. Flush still flushes.
+// arrives, so it is not replaced on the wire; each part carries its own
+// tail, so interleaved parts complete their own runes. EventKeepalive is
+// written as an SSE comment. A delta whose kind contradicts its part's kind,
+// or an annotation whose raw JSON is not JSON, is refused with
+// ErrInvalidRequest naming the event; an invalid annotation fails the
+// stream, so Finish cannot complete a response without the item. Finish
+// writes the terminal event and ends the stream: after it, as after Fail,
+// Start, Event, Finish and Fail return an error without writing. Flush still
+// flushes.
 type StreamEncoder struct {
 	opts      StreamOptions
 	sse       *sse.Writer
@@ -77,27 +78,24 @@ type StreamEncoder struct {
 	createdAt int64
 	usage     fantasy.Usage
 	started   bool
-	// done marks a finished stream, after the terminal event.
-	done bool
-	seq  int
+	// state is the stream's terminal state, once Finish or Fail ended it.
+	state servercodec.State
+	seq   int
 	// items maps a fantasy part index to its output item; output indexes
-	// are dense in the order parts start.
+	// are dense in the order parts start. order lists the part indexes in
+	// part-start order, for flushing held runes at Finish.
 	items map[int]*serverItem
+	order []int
 	next  int
 	// output holds the JSON of the finished items, for the final response.
 	output []byte
 	// truncated marks a tool call cut off by max tokens.
 	truncated bool
-	// pending holds the bytes of an incomplete UTF-8 sequence between
-	// deltas of one part.
-	pendingKind byte
-	pendingPart int
-	pending     []byte
-	failed      bool
-	buf         []byte // reused for each event's JSON
-	ibuf        []byte // reused for each item's JSON
-	flusher     interface{ Flush() }
-	flushErr    interface{ Flush() error }
+	buf       []byte // reused for each event's JSON
+	ibuf      []byte // reused for each item's JSON
+	// flush flushes the writer after every event, when it can report an
+	// error; sse.Writer flushes a Flush()-style one itself.
+	flush servercodec.Flusher
 }
 
 // serverItem is the encoder's state for one fantasy part.
@@ -119,6 +117,10 @@ type serverItem struct {
 	// foreign marks a reasoning part another API made: written text-only,
 	// without encrypted_content or id.
 	foreign bool
+	// carry holds the leading bytes of a rune cut at the end of the part's
+	// last delta, for its next delta to complete. Each part carries its own,
+	// so interleaved parts never mix runes.
+	carry servercodec.Carry
 }
 
 const (
@@ -127,19 +129,11 @@ const (
 	pendingArguments
 )
 
-var errStreamFailed = errors.New("responses: stream already failed")
-
-var errStreamFinished = errors.New("responses: stream already finished")
-
 // NewStreamEncoder returns a server-side SSE encoder over w. A nil ID is
 // taken from Start's info, or generated.
 func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
-	e := &StreamEncoder{opts: opts, id: opts.ID, model: opts.Model, sse: sse.NewWriter(w), items: make(map[int]*serverItem), buf: make([]byte, 0, 256), createdAt: time.Now().Unix()}
-	e.flusher, _ = w.(interface{ Flush() })
-	e.flushErr, _ = w.(interface{ Flush() error })
-	if e.id == "" {
-		e.id = newServerID("resp_", "")
-	}
+	e := &StreamEncoder{opts: opts, id: opts.ID, model: opts.Model, sse: sse.NewWriter(w), items: make(map[int]*serverItem), buf: make([]byte, 0, 256), createdAt: time.Now().Unix(), flush: servercodec.NewFlusher(w)}
+	e.id = servercodec.NewID("resp_", e.id, false)
 	return e
 }
 
@@ -163,15 +157,7 @@ func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
 
 // ended reports a stream that already ended, by an error or the terminal
 // event.
-func (e *StreamEncoder) ended() error {
-	if e.failed {
-		return errStreamFailed
-	}
-	if e.done {
-		return errStreamFinished
-	}
-	return nil
-}
+func (e *StreamEncoder) ended() error { return e.state.Err(API) }
 
 // start writes response.created and response.in_progress, once.
 func (e *StreamEncoder) start() error {
@@ -243,7 +229,7 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 		// reasoning never writes its encrypted content or id.
 		if p.Reasoning != nil {
 			if p.Reasoning.From(API, "") {
-				it.id, it.enc = newServerID("rs_", p.Reasoning.ID), string(p.Reasoning.Encrypted)
+				it.id, it.enc = servercodec.NewID("rs_", p.Reasoning.ID, false), string(p.Reasoning.Encrypted)
 			} else {
 				it.foreign = true
 			}
@@ -256,7 +242,7 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 	case fantasy.PartText:
 		it.annots = wireAnnotations(p.Annotations)
 	case fantasy.PartProvider:
-		if p.Provider == nil || !p.Provider.From(API, "") || p.Provider.Data.Kind() != '{' || !p.Provider.Data.IsValid() {
+		if p.Provider == nil || !p.Provider.From(API, "") || !servercodec.IsObject(p.Provider.Data) {
 			return invalid("events", "provider part without an item of this API")
 		}
 		it.typ, it.raw = p.Provider.Type, p.Provider.Data
@@ -264,6 +250,7 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 		return invalid("events", "part kind "+p.Kind.String()+" has no output item")
 	}
 	e.items[ev.Index] = it
+	e.order = append(e.order, ev.Index)
 	return nil
 }
 
@@ -283,7 +270,7 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 		if len(p.Annotations) > 0 {
 			it.annots = wireAnnotations(p.Annotations)
 		}
-		if err := e.flushFrom(ev.Index, pendingText, p.Text); err != nil {
+		if err := e.flushFrom(ev.Index, p.Text); err != nil {
 			return err
 		}
 	case fantasy.PartReasoning:
@@ -295,12 +282,12 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 		// Reasoning). Another API's reasoning is text-only: its encrypted
 		// content and id are not this API's to replay.
 		if r.From(API, "") {
-			it.id, it.enc = newServerID("rs_", cmp.Or(r.ID, it.id)), string(r.Encrypted)
+			it.id, it.enc = servercodec.NewID("rs_", cmp.Or(r.ID, it.id), false), string(r.Encrypted)
 		} else {
 			it.foreign, it.id, it.enc = true, "", ""
 		}
 		it.text = r.Text
-		if err := e.flushFrom(ev.Index, pendingReasoning, r.Text); err != nil {
+		if err := e.flushFrom(ev.Index, r.Text); err != nil {
 			return err
 		}
 	case fantasy.PartToolCall:
@@ -309,15 +296,15 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 			return invalid("events", "tool call part has no tool call")
 		}
 		it.id, it.callID, it.name = cmp.Or(c.ItemID, it.id), c.ID, c.Name
-		it.text, it.invalid = validUTF8(arguments(c)), c.Invalid
+		it.text, it.invalid = servercodec.ValidUTF8(arguments(c)), c.Invalid
 		if c.Invalid {
 			e.truncated = true
 		}
-		if err := e.flushFrom(ev.Index, pendingArguments, it.text); err != nil {
+		if err := e.flushFrom(ev.Index, it.text); err != nil {
 			return err
 		}
 	case fantasy.PartProvider:
-		if p.Provider == nil || !p.Provider.From(API, "") || p.Provider.Data.Kind() != '{' || !p.Provider.Data.IsValid() {
+		if p.Provider == nil || !p.Provider.From(API, "") || !servercodec.IsObject(p.Provider.Data) {
 			return invalid("events", "provider part without an item of this API")
 		}
 		it.raw = p.Provider.Data
@@ -337,9 +324,10 @@ func wireAnnotations(as []fantasy.Annotation) []fantasy.Annotation {
 	return out
 }
 
-// delta streams s as a delta of part. The tail of an incomplete rune is
-// held for the next delta of the same part. A delta kind that does not
-// match the part's kind is refused.
+// delta streams s as a delta of part. A rune cut at the end of s is held on
+// the part's own carry for its next delta to complete, so interleaved parts
+// never mix their runes. A delta kind that does not match the part's kind is
+// refused.
 func (e *StreamEncoder) delta(part int, kind byte, s string) error {
 	it := e.items[part]
 	if it == nil {
@@ -351,42 +339,35 @@ func (e *StreamEncoder) delta(part int, kind byte, s string) error {
 	if s == "" {
 		return nil
 	}
-	if e.pendingKind != 0 {
-		if e.pendingKind == kind && e.pendingPart == part {
-			s = string(e.pending) + s
-		} else if err := e.flushPending(); err != nil {
-			return err
-		}
-	}
-	head, tail := splitUTF8Tail(s)
-	e.pendingKind, e.pending = 0, e.pending[:0]
-	if tail != "" {
-		e.pendingKind, e.pendingPart = kind, part
-		e.pending = append(e.pending, tail...)
-	}
-	return e.emitDelta(part, head)
+	return e.emitDelta(part, it.carry.Push(s))
 }
 
 // flushFrom streams what of full has not been streamed yet. The complete
 // text supplies the rest of a carried rune, so the partial bytes are
-// dropped instead of being sent as a replacement and then again.
-func (e *StreamEncoder) flushFrom(part int, kind byte, full string) error {
+// dropped instead of being sent as a replacement and then again; when it
+// does not, the held bytes go out as they are.
+func (e *StreamEncoder) flushFrom(part int, full string) error {
 	it := e.items[part]
-	if e.pendingKind != 0 && e.pendingKind == kind && e.pendingPart == part && len(full) > it.sent {
-		e.pendingKind, e.pending = 0, e.pending[:0]
-	} else if err := e.flushPending(); err != nil {
-		return err
+	if held := it.carry.Complete(full, it.sent); held != "" {
+		if err := e.emitDelta(part, held); err != nil {
+			return err
+		}
 	}
 	return e.emitDelta(part, full[clampSent(it.sent, len(full)):])
 }
 
-func (e *StreamEncoder) flushPending() error {
-	if e.pendingKind == 0 {
+// flushHeld writes part's held rune tail as it is: the boundary cannot
+// complete it, and the delta it came from would have written it.
+func (e *StreamEncoder) flushHeld(part int) error {
+	it := e.items[part]
+	if it == nil {
 		return nil
 	}
-	part, s := e.pendingPart, string(e.pending)
-	e.pendingKind, e.pending = 0, e.pending[:0]
-	return e.emitDelta(part, s)
+	held := it.carry.Held()
+	if held == "" {
+		return nil
+	}
+	return e.emitDelta(part, held)
 }
 
 // deltaKind is the pending kind of a part's deltas.
@@ -467,9 +448,9 @@ func (e *StreamEncoder) openItem(part int) error {
 	if it.id == "" && !it.foreign {
 		switch it.kind {
 		case fantasy.PartText:
-			it.id = newServerID("msg_", "")
+			it.id = servercodec.NewID("msg_", "", false)
 		case fantasy.PartToolCall:
-			it.id = newServerID("fc_", "")
+			it.id = servercodec.NewID("fc_", "", false)
 		}
 	}
 	return e.emit(EventItemAdded, func(en *enc, o *jsonw.Obj) {
@@ -502,7 +483,7 @@ func (e *StreamEncoder) itemDone(part int) error {
 			if !jsontext.Value(a.Raw).IsValid() {
 				// The item cannot be written; fail the stream rather than
 				// leave the item open for Finish to complete without it.
-				e.failed = true
+				e.state = servercodec.Failed
 				return invalid("events", "annotation for "+EventAnnotationAdded+" is not JSON")
 			}
 			if err := e.indexed(it, EventAnnotationAdded, "content_index", func(en *enc, o *jsonw.Obj) {
@@ -569,8 +550,10 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	if err := e.ended(); err != nil {
 		return err
 	}
-	if err := e.flushPending(); err != nil {
-		return err
+	for _, part := range e.order {
+		if err := e.flushHeld(part); err != nil {
+			return err
+		}
 	}
 	if err := e.start(); err != nil {
 		return err
@@ -591,7 +574,7 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 		u = &w
 	}
 	r := serverReply{id: e.id, model: e.model, created: e.createdAt, status: status, reason: reason, output: e.output, usage: u}
-	e.done = true // sticky from here: a write that fails is not retried
+	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
 	return e.emit(typ, func(en *enc, o *jsonw.Obj) {
 		if o.Name("response") {
 			en.reply(&r)
@@ -617,8 +600,7 @@ func (e *StreamEncoder) Fail(err error) error {
 	if err := e.start(); err != nil {
 		return err
 	}
-	e.failed = true
-	e.pendingKind, e.pending = 0, e.pending[:0]
+	e.state = servercodec.Failed
 	body, _ := serverError(err)
 	r := serverReply{id: e.id, model: e.model, created: e.createdAt, status: "failed", output: e.output, failure: &body}
 	return e.emit(EventFailed, func(en *enc, o *jsonw.Obj) {
@@ -630,15 +612,7 @@ func (e *StreamEncoder) Fail(err error) error {
 
 // Flush flushes the underlying writer when it supports either Flush() or
 // Flush() error.
-func (e *StreamEncoder) Flush() error {
-	if e.flushErr != nil {
-		return e.flushErr.Flush()
-	}
-	if e.flusher != nil {
-		e.flusher.Flush()
-	}
-	return nil
-}
+func (e *StreamEncoder) Flush() error { return e.flush.Flush() }
 
 // emit writes one event, named by its type, with its sequence number; f
 // adds the other members. The buffer is reused for every event.
@@ -659,10 +633,7 @@ func (e *StreamEncoder) emit(typ string, f func(en *enc, o *jsonw.Obj)) error {
 		return err
 	}
 	e.seq++
-	if e.flushErr != nil {
-		return e.flushErr.Flush()
-	}
-	return nil
+	return e.flush.AfterEvent()
 }
 
 // locate writes the item and output index members of a per-item event.
@@ -792,64 +763,6 @@ func clampSent(sent, n int) int {
 		return sent
 	}
 	return n
-}
-
-// splitUTF8Tail splits s before an incomplete trailing UTF-8 sequence, if
-// any, so the caller can prepend the next delta's bytes.
-func splitUTF8Tail(s string) (head, tail string) {
-	n := len(s)
-	if n == 0 || s[n-1] < 0x80 {
-		return s, ""
-	}
-	for i := n - 1; i >= 0 && i >= n-4; i-- {
-		b := s[i]
-		if b < 0x80 {
-			return s, ""
-		}
-		if b&0xC0 == 0x80 {
-			continue
-		}
-		var need int
-		switch {
-		case b >= 0xF0 && b <= 0xF4:
-			need = 4
-		case b >= 0xE0:
-			need = 3
-		case b >= 0xC2:
-			need = 2
-		default:
-			return s, ""
-		}
-		if n-i < need {
-			for j := i + 1; j < n; j++ {
-				if s[j]&0xC0 != 0x80 {
-					return s, ""
-				}
-			}
-			return s[:i], s[i:]
-		}
-		return s, ""
-	}
-	return s, ""
-}
-
-// validUTF8 replaces each invalid byte with U+FFFD the way jsonw quotes a
-// string, so sent counts the bytes a client decodes.
-func validUTF8(s string) string {
-	if utf8.ValidString(s) {
-		return s
-	}
-	var b []byte
-	for len(s) > 0 {
-		r, n := utf8.DecodeRuneInString(s)
-		if r == utf8.RuneError && n == 1 {
-			b = append(b, "\uFFFD"...)
-		} else {
-			b = append(b, s[:n]...)
-		}
-		s = s[n:]
-	}
-	return string(b)
 }
 
 func boolInt(b bool) int {

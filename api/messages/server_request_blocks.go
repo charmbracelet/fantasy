@@ -1,7 +1,6 @@
 package messages
 
 import (
-	"bytes"
 	"encoding/base64"
 	"math/bits"
 	"strconv"
@@ -9,6 +8,7 @@ import (
 	"time"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/reqdec"
 )
 
 // blocks reads a content array block by block, so that a block the wire
@@ -18,46 +18,30 @@ import (
 // reads them.
 func (d *requestDecoder) blocks(where string) Content {
 	var c Content
-	d.at = where
-	if d.d.PeekKind() != '[' {
-		d.readErr(c.UnmarshalJSONFrom(d.d))
+	d.At = where
+	if d.D.PeekKind() != '[' {
+		d.ReadErr(c.UnmarshalJSONFrom(d.D))
 		return c
 	}
-	_, err := d.d.ReadToken()
-	d.readErr(err)
-	for i := 0; d.err == nil && d.d.PeekKind() != ']'; i++ {
+	_, err := d.D.ReadToken()
+	d.ReadErr(err)
+	for i := 0; d.Err == nil && d.D.PeekKind() != ']'; i++ {
 		at := where + "[" + strconv.Itoa(i) + "]"
-		start := d.d.InputOffset()
+		start := d.D.InputOffset()
 		var b ContentBlock
-		if err := b.UnmarshalJSONFrom(d.d); err != nil {
-			d.at = at
-			d.fail(at, "invalid content block: "+wireMessage(err)+" in "+d.snippet(start))
+		if err := b.UnmarshalJSONFrom(d.D); err != nil {
+			d.At = at
+			d.Fail(at, "invalid content block: "+reqdec.WireMessage(err, API)+" in "+d.Snippet(start))
 			return nil
 		}
 		c = append(c, b)
 	}
-	if d.err == nil {
-		_, err = d.d.ReadToken()
-		d.readErr(err)
+	if d.Err == nil {
+		_, err = d.D.ReadToken()
+		d.ReadErr(err)
 	}
 	return c
 }
-
-// snippet is the beginning of what d read from offset start, cut short.
-func (d *requestDecoder) snippet(start int64) string {
-	end := min(d.d.InputOffset(), int64(len(d.src)))
-	if start < 0 || start >= end {
-		return "…"
-	}
-	s := bytes.TrimLeft(d.src[start:min(end, start+snippetLen)], ", \t\r\n")
-	if end-start > snippetLen {
-		return string(s) + "…"
-	}
-	return string(s)
-}
-
-// snippetLen is the most bytes of a refused block an error quotes.
-const snippetLen = 60
 
 func (d *requestDecoder) system(c Content) {
 	var parts []fantasy.Part
@@ -67,7 +51,7 @@ func (d *requestDecoder) system(c Content) {
 			continue
 		}
 		if p.Kind != fantasy.PartText {
-			d.fail("system["+strconv.Itoa(i)+"]", "system blocks must be text")
+			d.Fail("system["+strconv.Itoa(i)+"]", "system blocks must be text")
 			return
 		}
 		parts = append(parts, p)
@@ -217,21 +201,21 @@ func straySourceMember(s *Source) string {
 // part maps one content block of a message of role. ok is false for a block
 // that carries nothing.
 func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) (fantasy.Part, bool) {
-	d.at = where
+	d.At = where
 	for name := range b.Extra {
 		if name == "citations" && b.Type == BlockText {
 			continue // output: a request never sends citations back
 		}
-		d.fail(where+"."+name, b.Type+" block member "+name+" cannot be represented")
+		d.Fail(where+"."+name, b.Type+" block member "+name+" cannot be represented")
 		return fantasy.Part{}, false
 	}
 	if b.Type == "" {
-		d.fail(where, "content block requires a type")
+		d.Fail(where, "content block requires a type")
 		return fantasy.Part{}, false
 	}
 	// A member of another block type would be dropped on the way back.
 	if name := strayMember(b, b.Type); name != "" {
-		d.fail(where+"."+name, b.Type+" block member "+name+" belongs to a block of another type and cannot be represented")
+		d.Fail(where+"."+name, b.Type+" block member "+name+" belongs to a block of another type and cannot be represented")
 		return fantasy.Part{}, false
 	}
 	// only enforces where the API accepts the block.
@@ -241,7 +225,7 @@ func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) 
 				return true
 			}
 		}
-		d.fail(where+".type", "a "+b.Type+" block is not valid "+placeOf(role))
+		d.Fail(where+".type", "a "+b.Type+" block is not valid "+placeOf(role))
 		return false
 	}
 	var p fantasy.Part
@@ -253,9 +237,9 @@ func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) 
 	case BlockImage, BlockDocument:
 		members := unionMembers(b)
 		if b.Context != "" {
-			d.fail(where+".context", "a document context cannot be represented")
+			d.Fail(where+".context", "a document context cannot be represented")
 		} else if members&mSource != 0 && members&mContent != 0 {
-			d.fail(where+".content", "a document has a source or text content, not both")
+			d.Fail(where+".content", "a document has a source or text content, not both")
 		} else if only(fantasy.RoleUser, fantasy.RoleTool) {
 			return fantasy.Part{Kind: fantasy.PartFile, File: d.file(where, b), Cache: d.cache(where, b.CacheControl)}, true
 		}
@@ -263,9 +247,9 @@ func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) 
 		if only(fantasy.RoleAssistant) {
 			switch {
 			case b.ID == "" || b.Name == "":
-				d.fail(where, "tool_use block requires an id and a name")
+				d.Fail(where, "tool_use block requires an id and a name")
 			case b.Input.Kind() != '{':
-				d.fail(where+".input", "tool_use input must be an object")
+				d.Fail(where+".input", "tool_use input must be an object")
 			default:
 				p = fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: b.ID, Name: b.Name, Input: b.Input}}
 			}
@@ -275,8 +259,8 @@ func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) 
 			res := &fantasy.ToolResult{CallID: b.ToolUseID, IsError: b.IsError}
 			res.Parts = d.parts(where+".content", fantasy.RoleTool, b.Content)
 			p = fantasy.Part{Kind: fantasy.PartToolResult, ToolResult: res}
-		} else if d.err == nil {
-			d.fail(where+".tool_use_id", "tool_result block requires a tool_use_id")
+		} else if d.Err == nil {
+			d.Fail(where+".tool_use_id", "tool_result block requires a tool_use_id")
 		}
 	case BlockThinking, BlockRedactedThinking:
 		if only(fantasy.RoleAssistant) {
@@ -284,14 +268,14 @@ func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) 
 			if b.Type == BlockRedactedThinking {
 				r.Encrypted = []byte(b.Data)
 				if b.Data == "" {
-					d.fail(where+".data", "redacted_thinking block requires data")
+					d.Fail(where+".data", "redacted_thinking block requires data")
 				}
 			} else {
 				// Unsigned thinking would be dropped by the converter, which
 				// changes the history: reject it as the API does.
 				r.Text, r.Signature = b.Thinking, []byte(b.Signature)
 				if b.Signature == "" {
-					d.fail(where+".signature", "a thinking block needs its signature to be replayed")
+					d.Fail(where+".signature", "a thinking block needs its signature to be replayed")
 				}
 			}
 			p = fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: r}
@@ -302,7 +286,7 @@ func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) 
 		// client converter drops provider blocks there, so it cannot be
 		// forwarded; elsewhere it is not valid at all.
 		if role == fantasy.RoleTool {
-			d.fail(where, "a "+b.Type+" block at "+where+" cannot be carried by fantasy and is not forwarded")
+			d.Fail(where, "a "+b.Type+" block at "+where+" cannot be carried by fantasy and is not forwarded")
 			return fantasy.Part{}, false
 		}
 		if !only(fantasy.RoleAssistant) {
@@ -310,7 +294,7 @@ func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) 
 		}
 		return fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: b.Type, Data: b.Raw}}, true
 	}
-	if d.err != nil || p.Kind == 0 {
+	if d.Err != nil || p.Kind == 0 {
 		return fantasy.Part{}, false // a failed block, or empty text
 	}
 	p.Cache = d.cache(where, b.CacheControl)
@@ -326,12 +310,12 @@ func (d *requestDecoder) file(where string, b *ContentBlock) *fantasy.File {
 		return d.textDocument(where, b)
 	}
 	for name := range s.Extra {
-		d.fail(where+".source."+name, "source member "+name+" cannot be represented")
+		d.Fail(where+".source."+name, "source member "+name+" cannot be represented")
 		return nil
 	}
 	// A member of another source type would be dropped on the way back.
 	if name := straySourceMember(s); name != "" {
-		d.fail(where+".source."+name, s.Type+" source member "+name+" belongs to a source of another type and cannot be represented")
+		d.Fail(where+".source."+name, s.Type+" source member "+name+" belongs to a source of another type and cannot be represented")
 		return nil
 	}
 	switch {
@@ -345,13 +329,13 @@ func (d *requestDecoder) file(where string, b *ContentBlock) *fantasy.File {
 		if s.Type == "base64" {
 			var err error
 			if data, err = base64.StdEncoding.DecodeString(s.Data); err != nil {
-				d.fail(where+".source.data", "source data is not valid base64")
+				d.Fail(where+".source.data", "source data is not valid base64")
 				return nil
 			}
 		}
 		return &fantasy.File{MediaType: s.MediaType, Data: data, Name: b.Title}
 	}
-	d.fail(where+".source", "unsupported "+b.Type+" source")
+	d.Fail(where+".source", "unsupported "+b.Type+" source")
 	return nil
 }
 
@@ -360,14 +344,14 @@ func (d *requestDecoder) file(where string, b *ContentBlock) *fantasy.File {
 // it back as a text source, which means the same to the model.
 func (d *requestDecoder) textDocument(where string, b *ContentBlock) *fantasy.File {
 	if b.Type != BlockDocument || len(b.Content) == 0 {
-		d.fail(where+".source", b.Type+" block requires a source")
+		d.Fail(where+".source", b.Type+" block requires a source")
 		return nil
 	}
 	var text []string
 	for i := range b.Content {
 		c := &b.Content[i]
 		if c.Type != BlockText || len(c.Extra) > 0 || c.CacheControl != nil || strayMember(c, c.Type) != "" {
-			d.fail(where+".content["+strconv.Itoa(i)+"]", "document content must hold plain text blocks")
+			d.Fail(where+".content["+strconv.Itoa(i)+"]", "document content must hold plain text blocks")
 			return nil
 		}
 		text = append(text, c.Text)
@@ -381,10 +365,10 @@ func (d *requestDecoder) cache(where string, c *CacheControl) *fantasy.CacheHint
 	if c == nil {
 		return nil
 	}
-	d.at = where + ".cache_control"
+	d.At = where + ".cache_control"
 	switch {
 	case c.Type != "ephemeral":
-		d.fail(d.at+".type", "unsupported cache_control type "+c.Type)
+		d.Fail(d.At+".type", "unsupported cache_control type "+c.Type)
 	case c.TTL == "":
 		return new(fantasy.CacheHint)
 	case c.TTL == "5m":
@@ -392,7 +376,7 @@ func (d *requestDecoder) cache(where string, c *CacheControl) *fantasy.CacheHint
 	case c.TTL == "1h":
 		return &fantasy.CacheHint{TTL: time.Hour}
 	default:
-		d.fail(d.at+".ttl", "unsupported cache_control ttl "+c.TTL)
+		d.Fail(d.At+".ttl", "unsupported cache_control ttl "+c.TTL)
 	}
 	return nil
 }

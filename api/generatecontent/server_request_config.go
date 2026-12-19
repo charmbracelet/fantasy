@@ -4,7 +4,7 @@ import (
 	"encoding/json/jsontext"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/reqdec"
 )
 
 // generationConfig maps generationConfig; raw keeps the whole member when
@@ -15,7 +15,7 @@ func (d *requestDecoder) generationConfig(v jsontext.Value) {
 		return
 	}
 	if v.Kind() != '{' {
-		d.fail("generationConfig", "generationConfig must be an object or null")
+		d.Fail("generationConfig", "generationConfig must be an object or null")
 		return
 	}
 	var mime string
@@ -23,107 +23,106 @@ func (d *requestDecoder) generationConfig(v jsontext.Value) {
 	haveSchema, haveLegacy := false, false
 	// keepRaw marks a member fantasy cannot model.
 	keepRaw := func() { d.generationRaw = true }
-	d.with("generationConfig", v, func(name string) {
+	d.With("generationConfig", v, func(name string) {
 		switch name {
 		case "maxOutputTokens":
-			if n, ok := d.integer(d.at); ok {
-				if n < 1 {
-					d.fail(d.at, "maxOutputTokens must be at least 1")
+			if n := d.Integer(d.At); n != nil {
+				if *n < 1 {
+					d.Fail(d.At, "maxOutputTokens must be at least 1")
 					return
 				}
-				d.req.MaxTokens = int(n)
+				d.req.MaxTokens = int(*n)
 			}
 		case "temperature":
-			if f, ok := d.number(d.at); ok {
-				if f < 0 || f > 2 {
-					d.fail(d.at, "temperature must be between 0 and 2")
+			if f := d.Number(d.At, false); f != nil {
+				if *f < 0 || *f > 2 {
+					d.Fail(d.At, "temperature must be between 0 and 2")
 					return
 				}
-				d.req.Temperature = &f
+				d.req.Temperature = f
 			}
 		case "topP":
-			if f, ok := d.number(d.at); ok {
-				if f < 0 || f > 1 {
-					d.fail(d.at, "topP must be between 0 and 1")
+			if f := d.Number(d.At, false); f != nil {
+				if *f < 0 || *f > 1 {
+					d.Fail(d.At, "topP must be between 0 and 1")
 					return
 				}
-				d.req.TopP = &f
+				d.req.TopP = f
 			}
 		case "stopSequences":
-			r := d.raw()
+			r := d.Raw()
 			if r.Kind() == 'n' {
 				return
 			}
 			if r.Kind() != '[' {
-				d.fail(d.at, "stopSequences must be an array")
+				d.Fail(d.At, "stopSequences must be an array")
 				return
 			}
-			d.list(d.at, r, func(sw string, s jsontext.Value) {
+			d.List(d.At, r, func(sw string, s jsontext.Value) {
 				if s.Kind() != '"' {
-					d.fail(sw, "stop sequences must be strings")
+					d.Fail(sw, "stop sequences must be strings")
 					return
 				}
-				if text := unquote(s); text != "" {
+				if text := reqdec.Unquote(s); text != "" {
 					d.req.Stop = append(d.req.Stop, text)
 				} else {
-					d.fail(sw, "a stop sequence must not be empty")
+					d.Fail(sw, "a stop sequence must not be empty")
 				}
 			})
 		case "candidateCount":
-			if n, ok := d.integer(d.at); ok {
+			if n := d.Integer(d.At); n != nil {
 				switch {
-				case n < 1:
-					d.fail(d.at, "candidateCount must be at least 1")
-				case n > 1:
-					d.fail(d.at, "candidateCount above 1 cannot be answered: fantasy reports the first candidate")
+				case *n < 1:
+					d.Fail(d.At, "candidateCount must be at least 1")
+				case *n > 1:
+					d.Fail(d.At, "candidateCount above 1 cannot be answered: fantasy reports the first candidate")
 				}
 			}
 		case "topK":
-			if n, ok := d.integer(d.at); ok {
-				if n < 1 {
-					d.fail(d.at, "topK must be at least 1")
+			if n := d.Integer(d.At); n != nil {
+				if *n < 1 {
+					d.Fail(d.At, "topK must be at least 1")
 					return
 				}
-				topK := int(n)
+				topK := int(*n)
 				d.req.TopK = &topK
 			}
 		case "responseMimeType":
-			mime = d.str()
+			mime = d.Str()
 		case "responseJsonSchema":
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				if r.Kind() != '{' {
-					d.fail(d.at, "responseJsonSchema must be an object")
+					d.Fail(d.At, "responseJsonSchema must be an object")
 					return
 				}
-				if jsonr.HasDuplicateNames(r) {
-					d.err = repeatedNames(d.at)
+				if !d.RawOK(d.At, r) {
 					return
 				}
 				schema, haveSchema = r, true
 			}
 		case "responseSchema":
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				legacy, haveLegacy = r, true
 			}
 		case "thinkingConfig":
-			if r := d.raw(); r.Kind() != 'n' && !d.thinkingConfig(r) {
+			if r := d.Raw(); r.Kind() != 'n' && !d.thinkingConfig(r) {
 				d.generationRaw = true
 			}
 		default:
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				keepRaw()
 			}
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return
 	}
 	switch {
 	case haveLegacy && haveSchema:
-		d.fail("generationConfig", "generationConfig holds responseSchema or responseJsonSchema, not both")
+		d.Fail("generationConfig", "generationConfig holds responseSchema or responseJsonSchema, not both")
 		return
 	case haveLegacy:
-		if schema = d.legacySchema("generationConfig.responseSchema", legacy); d.err != nil {
+		if schema = d.legacySchema("generationConfig.responseSchema", legacy); d.Err != nil {
 			return
 		}
 		haveSchema = true
@@ -146,32 +145,34 @@ func (d *requestDecoder) generationConfig(v jsontext.Value) {
 // keeps generationConfig raw.
 func (d *requestDecoder) thinkingConfig(v jsontext.Value) bool {
 	if v.Kind() != '{' {
-		d.fail(d.at, "thinkingConfig must be an object or null")
+		d.Fail(d.At, "thinkingConfig must be an object or null")
 		return false
 	}
 	var level string
 	var budget *int64
 	include := false
 	ok := true
-	d.with(d.at, v, func(name string) {
+	d.With(d.At, v, func(name string) {
 		switch name {
 		case "thinkingLevel":
-			level = d.str()
+			level = d.Str()
 		case "thinkingBudget":
-			if n, ok := d.integer(d.at); ok {
-				budget = &n
-			}
+			budget = d.Integer(d.At)
 		case "includeThoughts":
 			var valid bool
-			include, valid = d.boolean(d.at)
+			if b := d.Boolean(d.At); b != nil {
+				include, valid = *b, true
+			} else {
+				include, valid = false, d.Err == nil
+			}
 			ok = ok && valid
 		default:
-			if r := d.raw(); r.Kind() != 'n' {
+			if r := d.Raw(); r.Kind() != 'n' {
 				ok = false
 			}
 		}
-	})
-	if d.err != nil {
+	}, true)
+	if d.Err != nil {
 		return false
 	}
 	if !ok || level != "" && budget != nil {
@@ -180,7 +181,7 @@ func (d *requestDecoder) thinkingConfig(v jsontext.Value) bool {
 	switch {
 	case budget != nil:
 		if *budget < -1 {
-			d.fail("generationConfig.thinkingConfig.thinkingBudget", "thinkingBudget must be -1 or a number of tokens")
+			d.Fail("generationConfig.thinkingConfig.thinkingBudget", "thinkingBudget must be -1 or a number of tokens")
 			return false
 		}
 		b := int(*budget)

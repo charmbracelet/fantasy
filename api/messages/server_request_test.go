@@ -557,7 +557,7 @@ func TestDecodeRequestNestedProviderBlock(t *testing.T) {
 }
 
 // snippetErr is the error of a block whose text member is a number: the
-// wire decoder's message, then the first snippetLen bytes of the block.
+// wire decoder's message, then the first 60 bytes of the block.
 func snippetErr(block string) string {
-	return `invalid content block: expected string, got number in ` + block[:snippetLen] + "…"
+	return `invalid content block: expected string, got number in ` + block[:60] + "…"
 }

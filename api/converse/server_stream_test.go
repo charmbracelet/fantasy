@@ -332,6 +332,42 @@ func TestServerStreamSplitUTF8(t *testing.T) {
 	}
 }
 
+// TestServerStreamInterleavedSplitUTF8: two parts stream at once, each
+// with a rune cut across two of its deltas. Each block carries its own
+// tail, so the interleaving completes both runes: one part's held bytes are
+// neither clobbered nor flushed as U+FFFD by the other part's delta.
+func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
+	const emoji = "😀" // F0 9F 98 80
+	const euro = "€"  // E2 82 AC
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "rid", Model: "m"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f"}}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: `{"v":"x` + emoji[:2]},
+		{Kind: fantasy.EventTextDelta, Index: 1, Delta: "y" + euro[:1]},
+		{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: emoji[2:] + `"}`},
+		{Kind: fantasy.EventTextDelta, Index: 1, Delta: euro[1:]},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f", Input: []byte(`{"v":"x` + emoji + `"}`)}}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "y" + euro}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
+	}
+	e := NewStreamEncoder(StreamOptions{})
+	payloads := encodeEvents(t, e, events)
+	all := string(bytes.Join(payloadJSON(payloads), []byte("\n")))
+	if strings.Contains(all, "\uFFFD") || strings.Contains(all, `\ufffd`) {
+		t.Errorf("an interleaved split rune was replaced:\n%s", all)
+	}
+	got := readBack(t, payloads, "m")
+	checkParts(t, events, got)
+	g := gather(t, got)
+	if txt := g.Text(); txt != "y"+euro {
+		t.Errorf("text %q, want %q", txt, "y"+euro)
+	}
+	if calls := g.Message.ToolCalls(); len(calls) != 1 || string(calls[0].Input) != `{"v":"x`+emoji+`"}` {
+		t.Errorf("calls %+v", calls)
+	}
+}
+
 // checkParts compares the collected response only, for streams whose delta
 // boundaries may differ (a carried rune changes them).
 func checkParts(t *testing.T, want, got []fantasy.Event) {

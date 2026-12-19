@@ -5,71 +5,73 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/reqdec"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // inferenceConfig decodes the portable sampling parameters. A zero
 // maxTokens carries nothing, as an absent one.
 func (d *requestDecoder) inferenceConfig() {
-	d.with("inferenceConfig", d.raw(), func(member string) {
+	d.With("inferenceConfig", d.Raw(), func(member string) {
 		switch member {
 		case "maxTokens":
 			d.hasMaxTokens = true
-			n, ok := d.integer()
+			n, ok := d.Int()
 			switch {
 			case !ok:
 			case n < 0:
-				d.fail(d.at, "maxTokens must not be negative")
+				d.Fail(d.At, "maxTokens must not be negative")
 			case n > 1<<31:
-				d.fail(d.at, "maxTokens is too large")
+				d.Fail(d.At, "maxTokens is too large")
 			case n > 0:
 				d.req.MaxTokens = int(n)
 			}
 		case "temperature":
-			d.req.Temperature = d.number()
+			d.req.Temperature = d.Number(d.At, false)
 		case "topP":
-			d.req.TopP = d.number()
+			d.req.TopP = d.Number(d.At, false)
 		case "stopSequences":
 			if d.null() {
 				return
 			}
-			if v := d.raw(); v.Kind() != '[' {
-				d.fail(d.at, "stopSequences must be an array")
+			if v := d.Raw(); v.Kind() != '[' {
+				d.Fail(d.At, "stopSequences must be an array")
 			} else {
-				d.each(d.at, v, func(at string, e jsontext.Value) {
-					if s := d.text(at, e); s == "" {
-						d.fail(at, "a stop sequence must be a non-empty string")
+				d.each(d.At, v, func(at string, e jsontext.Value) {
+					if s := d.Text(at, e); s == "" {
+						d.Fail(at, "a stop sequence must be a non-empty string")
 					} else {
 						d.req.Stop = append(d.req.Stop, s)
 					}
 				})
 			}
 		default:
-			d.fail(d.at, "inferenceConfig member "+member+" cannot be represented")
+			d.Fail(d.At, "inferenceConfig member "+member+" cannot be represented")
 		}
-	})
+	}, true)
 }
 
 // toolConfig decodes toolConfig; toolChoice is kept for finish, where the
 // tools are known.
 func (d *requestDecoder) toolConfig() {
 	var tools jsontext.Value
-	d.with("toolConfig", d.raw(), func(member string) {
+	d.With("toolConfig", d.Raw(), func(member string) {
 		switch member {
 		case "tools":
 			if !d.null() {
-				tools = d.raw()
+				tools = d.Raw()
 			}
 		case "toolChoice":
 			if !d.null() {
-				d.rawToolChoice = d.raw()
+				d.rawToolChoice = d.Raw()
 			}
 		default:
-			d.fail(d.at, "toolConfig member "+member+" cannot be represented")
+			d.Fail(d.At, "toolConfig member "+member+" cannot be represented")
 		}
-	})
-	if d.err == nil && tools != nil {
+	}, true)
+	if d.Err == nil && tools != nil {
 		if tools.Kind() != '[' {
-			d.fail("toolConfig.tools", "tools must be an array")
+			d.Fail("toolConfig.tools", "tools must be an array")
 			return
 		}
 		d.toolList(tools)
@@ -82,27 +84,27 @@ func (d *requestDecoder) toolList(v jsontext.Value) {
 	var marked *fantasy.ToolSpec
 	d.each("toolConfig.tools", v, func(at string, e jsontext.Value) {
 		var spec, cache jsontext.Value
-		d.with(at, e, func(member string) {
+		d.With(at, e, func(member string) {
 			switch member {
 			case "toolSpec":
 				if !d.null() {
-					spec = d.raw()
+					spec = d.Raw()
 				}
 			case "cachePoint":
 				if !d.null() {
-					cache = d.raw()
+					cache = d.Raw()
 				}
 			default:
-				d.fail(d.at, "tool member "+member+" cannot be represented")
+				d.Fail(d.At, "tool member "+member+" cannot be represented")
 			}
-		})
+		}, true)
 		switch {
-		case d.err != nil:
+		case d.Err != nil:
 		case spec != nil && cache != nil:
-			d.fail(at, "a tool holds a toolSpec or a cachePoint, not both")
+			d.Fail(at, "a tool holds a toolSpec or a cachePoint, not both")
 		case spec != nil:
 			t := d.toolSpec(at+".toolSpec", spec)
-			if d.err != nil {
+			if d.Err != nil {
 				return
 			}
 			d.req.Tools = append(d.req.Tools, t)
@@ -110,7 +112,7 @@ func (d *requestDecoder) toolList(v jsontext.Value) {
 			marked = &d.req.Tools[len(d.req.Tools)-1]
 		case cache != nil:
 			if marked == nil {
-				d.fail(at, "a cachePoint must follow the toolSpec it marks")
+				d.Fail(at, "a cachePoint must follow the toolSpec it marks")
 				return
 			}
 			marked.Cache = d.cachePoint(at, cache)
@@ -124,30 +126,30 @@ func (d *requestDecoder) toolList(v jsontext.Value) {
 func (d *requestDecoder) toolSpec(where string, v jsontext.Value) fantasy.ToolSpec {
 	var t fantasy.ToolSpec
 	var schema jsontext.Value
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		switch member {
 		case "name":
-			t.Name = d.str()
+			t.Name = d.StrRequired()
 		case "description":
 			if !d.null() {
-				t.Description = d.str()
+				t.Description = d.StrRequired()
 			}
 		case "inputSchema":
 			if !d.null() {
-				schema = d.inputSchema(d.at, d.raw())
+				schema = d.inputSchema(d.At, d.Raw())
 			}
 		default:
-			if raw := d.raw(); d.rawOK(d.at, raw) {
+			if raw := d.Raw(); d.RawOK(d.At, raw) {
 				jsonr.ExtraValueKey(&t.Extra, member, raw)
 			}
 		}
-	})
+	}, true)
 	switch {
-	case d.err != nil:
+	case d.Err != nil:
 	case t.Name == "":
-		d.fail(where+".name", "toolSpec requires a name")
+		d.Fail(where+".name", "toolSpec requires a name")
 	case len(schema) == 0:
-		d.fail(where+".inputSchema", "a toolSpec requires an inputSchema with a json schema")
+		d.Fail(where+".inputSchema", "a toolSpec requires an inputSchema with a json schema")
 	default:
 		t.Schema = schema
 	}
@@ -158,22 +160,22 @@ func (d *requestDecoder) toolSpec(where string, v jsontext.Value) fantasy.ToolSp
 func (d *requestDecoder) inputSchema(where string, v jsontext.Value) jsontext.Value {
 	var schema jsontext.Value
 	members := 0
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		members++
 		switch {
 		case member != "json":
-			d.fail(d.at, "inputSchema member "+member+" cannot be represented")
+			d.Fail(d.At, "inputSchema member "+member+" cannot be represented")
 		case d.null():
-			d.fail(d.at, "inputSchema requires a json schema")
+			d.Fail(d.At, "inputSchema requires a json schema")
 		default:
-			schema = d.raw()
-			if d.err == nil && jsonr.HasDuplicateNames(schema) {
-				d.fail(d.at, "a value of inputSchema.json repeats an object member name, which cannot be passed through")
+			schema = d.Raw()
+			if d.Err == nil && jsonr.HasDuplicateNames(schema) {
+				d.Fail(d.At, "a value of inputSchema.json repeats an object member name, which cannot be passed through")
 			}
 		}
-	})
-	if d.err == nil && members == 0 {
-		d.fail(where, "inputSchema requires a json schema")
+	}, true)
+	if d.Err == nil && members == 0 {
+		d.Fail(where, "inputSchema requires a json schema")
 	}
 	return schema
 }
@@ -185,7 +187,7 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 	var mode fantasy.ToolChoiceMode
 	var name, anyAt string
 	members := 0
-	d.with(where, v, func(member string) {
+	d.With(where, v, func(member string) {
 		members++
 		switch member {
 		case "auto", "any":
@@ -193,136 +195,121 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 				members-- // an absent member
 				return
 			}
-			if value := d.raw(); !emptyObject(value) {
-				d.fail(d.at, member+" is a member whose presence is the value: it must be an empty object")
+			if value := d.Raw(); !servercodec.IsEmptyObject(value) {
+				d.Fail(d.At, member+" is a member whose presence is the value: it must be an empty object")
 				return
 			}
 			if member == "auto" {
 				mode = fantasy.ToolAuto
 			} else {
 				mode = fantasy.ToolRequired
-				anyAt = d.at
+				anyAt = d.At
 			}
 		case "tool":
 			if d.null() {
 				members--
 				return
 			}
-			d.with(d.at, d.raw(), func(member string) {
+			d.With(d.At, d.Raw(), func(member string) {
 				if member != "name" {
-					d.fail(d.at, "tool member "+member+" cannot be represented")
+					d.Fail(d.At, "tool member "+member+" cannot be represented")
 					return
 				}
-				name = d.str()
-			})
+				name = d.StrRequired()
+			}, true)
 			mode = fantasy.ToolNamed
 		default:
-			d.fail(d.at, "toolChoice member "+member+" cannot be represented")
+			d.Fail(d.At, "toolChoice member "+member+" cannot be represented")
 		}
-	})
+	}, true)
 	switch {
-	case d.err != nil:
+	case d.Err != nil:
 		return
 	case members != 1:
-		d.fail(where, "toolChoice must hold exactly one of auto, any and tool")
+		d.Fail(where, "toolChoice must hold exactly one of auto, any and tool")
 		return
 	}
 	switch mode {
 	case fantasy.ToolRequired:
 		if !d.fam.takesAnyToolChoice(d.model) {
-			d.fail(anyAt, "toolChoice any is documented for Claude, Nova and Mistral Large only; "+d.model+" would not be sent it")
+			d.Fail(anyAt, "toolChoice any is documented for Claude, Nova and Mistral Large only; "+d.model+" would not be sent it")
 		}
 	case fantasy.ToolNamed:
 		if name == "" {
-			d.fail(where+".tool", "tool choice of type tool requires a name")
+			d.Fail(where+".tool", "tool choice of type tool requires a name")
 			return
 		}
 		d.req.ToolChoice.Name = name
 	}
-	if d.err != nil {
+	if d.Err != nil {
 		return
 	}
 	if !d.toolBlocks && d.tools == 0 {
 		// Without a tool block or a tool, the client sends no toolConfig at
 		// all, and the choice with it.
-		d.fail(where, "toolChoice requires tools")
+		d.Fail(where, "toolChoice requires tools")
 		return
 	}
 	d.req.ToolChoice.Mode = mode
-}
-
-// emptyObject reports whether v is an object with no members. v is valid
-// JSON from the decoder, so only whitespace can sit between the braces of
-// an empty one ({ } is as empty as {}).
-func emptyObject(v jsontext.Value) bool {
-	if v.Kind() != '{' {
-		return false
-	}
-	for _, c := range v[1 : len(v)-1] {
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			return false
-		}
-	}
-	return true
 }
 
 // outputConfig decodes a JSON schema output format. Anything else (another
 // format, a description on the schema) stays whole in Request.Extra.
 func (d *requestDecoder) outputConfig(v jsontext.Value) {
 	var textFormat jsontext.Value
-	d.with("outputConfig", v, func(member string) {
+	d.With("outputConfig", v, func(member string) {
 		switch member {
 		case "textFormat":
 			if !d.null() {
-				textFormat = d.raw()
+				textFormat = d.Raw()
 			}
 		default:
-			d.raw() // read past: the whole member stays in Extra
+			d.Raw() // read past: the whole member stays in Extra
 		}
-	})
-	if d.err != nil || textFormat == nil {
+	}, true)
+	if d.Err != nil || textFormat == nil {
 		d.keepOutput(v)
 		return
 	}
 	var typ string
 	var structure jsontext.Value
 	members := 0
-	d.with("outputConfig.textFormat", textFormat, func(member string) {
+	d.With("outputConfig.textFormat", textFormat, func(member string) {
 		members++
 		switch member {
 		case "type":
-			typ = d.str()
+			typ = d.StrRequired()
 		case "structure":
-			structure = d.raw()
+			structure = d.Raw()
 		}
-	})
+	}, true)
 	if typ != "json_schema" || members != 2 || structure == nil {
 		d.keepOutput(v)
 		return
 	}
 	var jsonSchema jsontext.Value
 	members = 0
-	d.with("outputConfig.textFormat.structure", structure, func(member string) {
+	d.With("outputConfig.textFormat.structure", structure, func(member string) {
 		members++
 		if member == "jsonSchema" {
-			jsonSchema = d.raw()
+			jsonSchema = d.Raw()
 		}
-	})
+	}, true)
 	if members != 1 || jsonSchema == nil {
 		d.keepOutput(v)
 		return
 	}
 	var schema, name jsontext.Value
 	members = 0
-	d.with("outputConfig.textFormat.structure.jsonSchema", jsonSchema, func(member string) {
+	d.With("outputConfig.textFormat.structure.jsonSchema", jsonSchema, func(member string) {
 		members++
 		switch member {
 		case "schema":
-			schema = d.raw()
+			schema = d.Raw()
 		case "name":
-			name = d.raw()
+			name = d.Raw()
 		}
-	})
+	}, true)
 	// A name that is null or empty is not written back, and a member the
 	// schema shape does not model (description) has no place: either keeps
 	// the whole outputConfig as it was.
@@ -330,12 +317,12 @@ func (d *requestDecoder) outputConfig(v jsontext.Value) {
 		d.keepOutput(v)
 		return
 	}
-	o := &fantasy.OutputSchema{Schema: jsontext.Value(d.text(d.at, schema))}
+	o := &fantasy.OutputSchema{Schema: jsontext.Value(d.Text(d.At, schema))}
 	if name.Kind() == '"' {
-		o.Name = d.text(d.at, name)
+		o.Name = d.Text(d.At, name)
 	}
 	if len(o.Schema) == 0 {
-		d.fail(d.at, "a JSON schema output requires a schema")
+		d.Fail(d.At, "a JSON schema output requires a schema")
 		return
 	}
 	d.req.Output = o
@@ -343,26 +330,24 @@ func (d *requestDecoder) outputConfig(v jsontext.Value) {
 
 // keepOutput leaves an outputConfig this package cannot model whole.
 func (d *requestDecoder) keepOutput(v jsontext.Value) {
-	if d.err == nil {
-		d.topExtra("outputConfig", v)
-	}
+	d.Extra("outputConfig", v, &d.req.Extra)
 }
 
 // fields decodes additionalModelRequestFields. The members the client
 // derives for the model's family become Request.Reasoning and TopK; the
 // rest travel in *Options.AdditionalModelRequestFields.
 func (d *requestDecoder) fields(v jsontext.Value) {
-	d.with("additionalModelRequestFields", v, func(member string) {
+	d.With("additionalModelRequestFields", v, func(member string) {
 		if d.derived(member) {
 			return
 		}
-		if raw := d.raw(); d.rawOK(d.at, raw) {
+		if raw := d.Raw(); d.RawOK(d.At, raw) {
 			if d.opts.AdditionalModelRequestFields == nil {
 				d.opts.AdditionalModelRequestFields = make(map[string]jsontext.Value)
 			}
 			d.opts.AdditionalModelRequestFields[member] = raw
 		}
-	})
+	}, true)
 }
 
 // derived decodes a member the client derives for the model's family, and
@@ -375,46 +360,46 @@ func (d *requestDecoder) derived(member string) bool {
 			d.thinking()
 			return true
 		case "top_k":
-			d.topK(d.at)
+			d.topK(d.At)
 			return true
 		}
 	case familyMistral:
 		if member == "top_k" {
-			d.topK(d.at)
+			d.topK(d.At)
 			return true
 		}
 	case familyNova, familyNova2:
 		if member == "inferenceConfig" {
-			d.with(d.at, d.raw(), func(member string) {
+			d.With(d.At, d.Raw(), func(member string) {
 				if member != "topK" {
-					d.fail(d.at, "additionalModelRequestFields.inferenceConfig member "+member+" cannot be represented: the client writes topK only")
+					d.Fail(d.At, "additionalModelRequestFields.inferenceConfig member "+member+" cannot be represented: the client writes topK only")
 					return
 				}
-				d.topK(d.at)
-			})
+				d.topK(d.At)
+			}, true)
 			return true
 		}
 		if familyNova2 == d.fam && member == "reasoningConfig" {
-			d.with(d.at, d.raw(), func(member string) {
+			d.With(d.At, d.Raw(), func(member string) {
 				switch member {
 				case "type":
-					if typ := d.str(); typ != "enabled" {
-						d.fail(d.at, "unsupported reasoningConfig type "+typ)
+					if typ := d.StrRequired(); typ != "enabled" {
+						d.Fail(d.At, "unsupported reasoningConfig type "+typ)
 					}
 				case "maxReasoningEffort":
 					if d.null() {
 						return // null is an absent effort
 					}
-					level := d.str()
+					level := d.StrRequired()
 					if e := decodeEffort(level); effortLevel(e) != level {
-						d.fail(d.at, "unsupported maxReasoningEffort "+level)
-					} else if d.err == nil {
+						d.Fail(d.At, "unsupported maxReasoningEffort "+level)
+					} else if d.Err == nil {
 						d.req.Reasoning = &fantasy.ReasoningConfig{Effort: e}
 					}
 				default:
-					d.fail(d.at, "reasoningConfig member "+member+" cannot be represented")
+					d.Fail(d.At, "reasoningConfig member "+member+" cannot be represented")
 				}
-			})
+			}, true)
 			return true
 		}
 	case familyGPTOSS:
@@ -422,10 +407,10 @@ func (d *requestDecoder) derived(member string) bool {
 			if d.null() {
 				return true // null is an absent effort
 			}
-			level := d.str()
+			level := d.StrRequired()
 			if e := decodeEffort(level); effortLevel(e) != level {
-				d.fail(d.at, "unsupported reasoning_effort "+level)
-			} else if d.err == nil {
+				d.Fail(d.At, "unsupported reasoning_effort "+level)
+			} else if d.Err == nil {
 				d.req.Reasoning = &fantasy.ReasoningConfig{Effort: e}
 			}
 			return true
@@ -439,33 +424,33 @@ func (d *requestDecoder) thinking() {
 	var typ string
 	var budget int64
 	hasBudget := false
-	d.with(d.at, d.raw(), func(member string) {
+	d.With(d.At, d.Raw(), func(member string) {
 		switch member {
 		case "type":
-			typ = d.str()
+			typ = d.StrRequired()
 		case "budget_tokens":
 			if !d.null() { // null is an absent budget
-				budget, hasBudget = d.integer()
+				budget, hasBudget = d.Int()
 			}
 		default:
-			d.fail(d.at, "thinking member "+member+" cannot be represented")
+			d.Fail(d.At, "thinking member "+member+" cannot be represented")
 		}
-	})
+	}, true)
 	switch typ {
 	case "enabled":
-		if d.err == nil && (!hasBudget || budget <= 0) {
-			d.fail(d.at+".budget_tokens", "enabled thinking requires a positive budget_tokens")
+		if d.Err == nil && (!hasBudget || budget <= 0) {
+			d.Fail(d.At+".budget_tokens", "enabled thinking requires a positive budget_tokens")
 			return
 		}
 		d.req.Reasoning = &fantasy.ReasoningConfig{Budget: int(budget)}
 	case "disabled":
-		if d.err == nil && hasBudget {
-			d.fail(d.at+".budget_tokens", "disabled thinking takes no budget_tokens")
+		if d.Err == nil && hasBudget {
+			d.Fail(d.At+".budget_tokens", "disabled thinking takes no budget_tokens")
 			return
 		}
 		d.req.Reasoning = &fantasy.ReasoningConfig{Effort: fantasy.EffortNone}
 	default:
-		d.fail(d.at+".type", "unsupported thinking type "+typ)
+		d.Fail(d.At+".type", "unsupported thinking type "+typ)
 	}
 }
 
@@ -474,9 +459,9 @@ func (d *requestDecoder) topK(where string) {
 	if d.null() {
 		return
 	}
-	if n, ok := d.integer(); ok && d.err == nil {
+	if n, ok := d.Int(); ok && d.Err == nil {
 		if n > 1<<31 || n < 0 {
-			d.fail(where, "top_k must not be negative")
+			d.Fail(where, "top_k must not be negative")
 			return
 		}
 		d.req.TopK = new(int)
@@ -484,17 +469,12 @@ func (d *requestDecoder) topK(where string) {
 	}
 }
 
-// decodeEffort maps a reasoning level to an effort.
+// decodeEffort maps a reasoning level to an effort; a level the client
+// would spell differently (see effortLevel) maps to EffortDefault, which
+// the callers refuse.
 func decodeEffort(level string) fantasy.Effort {
-	switch level {
-	case "low":
-		return fantasy.EffortLow
-	case "medium":
-		return fantasy.EffortMedium
-	case "high":
-		return fantasy.EffortHigh
-	}
-	return fantasy.EffortDefault
+	e, _ := reqdec.ParseEffort(level)
+	return e
 }
 
 // samplers applies what Claude thinking needs: no sampler, since the API
@@ -513,11 +493,11 @@ func (d *requestDecoder) samplers() {
 		{"inferenceConfig.topP", d.req.TopP},
 	} {
 		if s.v != nil {
-			d.fail(s.name, "Claude with thinking on takes no "+s.name[len("inferenceConfig."):]+" or topP: the API rejects it")
+			d.Fail(s.name, "Claude with thinking on takes no "+s.name[len("inferenceConfig."):]+" or topP: the API rejects it")
 			return
 		}
 	}
 	if !d.hasMaxTokens || d.req.MaxTokens <= rc.Budget {
-		d.fail("inferenceConfig.maxTokens", "thinking needs an inferenceConfig.maxTokens above its budget; the client would otherwise invent one")
+		d.Fail("inferenceConfig.maxTokens", "thinking needs an inferenceConfig.maxTokens above its budget; the client would otherwise invent one")
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -174,10 +175,22 @@ var budgets = map[string]int64{
 	"hyper":            336 << 10, // chatcompletions + adapter + Prism; measured 329 KiB, raised from 328 after the footgun fixes
 }
 
+// skipUnlessMeasured guards the size gates. Their budgets are loaded
+// section bytes measured on darwin/arm64; other platforms build bigger or
+// smaller binaries (linux/amd64 about 20 KiB bigger), so the gates run only
+// where the numbers were taken. CI has a darwin/arm64 runner for them.
+func skipUnlessMeasured(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skipf("size budgets are measured on darwin/arm64, not %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+}
+
 func TestBinarySize(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds binaries")
 	}
+	skipUnlessMeasured(t)
 	dir := t.TempDir()
 	size := func(name string) int64 {
 		out := filepath.Join(dir, name)
@@ -216,6 +229,7 @@ func TestObjectOverChatcompletions(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds binaries")
 	}
+	skipUnlessMeasured(t)
 	dir := t.TempDir()
 	size := func(name string) int64 {
 		out := filepath.Join(dir, name)

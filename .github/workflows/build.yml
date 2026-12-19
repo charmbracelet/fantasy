@@ -66,11 +66,11 @@ jobs:
           done
           (cd benchmarks && go test -count=1 ./...)
         shell: bash
-      # The size gates read the built binary's sections (Mach-O or ELF), so
-      # they cannot run on Windows.
+      # The size budgets are section bytes measured on darwin/arm64, so the
+      # gates skip themselves everywhere else; this step enforces them on
+      # the macOS runner (arm64).
       - name: Size gates
-        if: runner.os != 'Windows'
-        run: go test -count=1 ./internal/gates -run 'TestBinarySize|TestObjectOverChatcompletions'
+        run: go test -count=1 ./internal/gates -run 'TestBinarySize|TestObjectOverChatcompletions' -v
         shell: bash
       # One short fuzz run per target: the seed corpora run in the ordinary
       # test pass above; this only checks each fuzzer still executes.

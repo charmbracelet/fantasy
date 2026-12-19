@@ -302,14 +302,46 @@ func TestDecodeRequestStrictSeparation(t *testing.T) {
 		t.Errorf("null strict encoded")
 	}
 
-	// Disagreeing tools strict is rejected: the converter has one switch.
+	// Disagreeing tools strict keeps the raw tools list in Extra: the
+	// converter has one switch, and Extra["tools"] wins over Request.Tools.
 	for _, tools := range []string{
 		`[{"type":"function","function":{"name":"a","parameters":{},"strict":true}},{"type":"function","function":{"name":"b","parameters":{},"strict":false}}]`,
 		`[{"type":"function","function":{"name":"a","parameters":{}}},{"type":"function","function":{"name":"b","parameters":{},"strict":false}}]`,
+		`[{"type":"function","function":{"name":"a","parameters":{},"strict":true}},{"type":"function","function":{"name":"b","parameters":{}}}]`,
+		`[{"type":"function","function":{"name":"a","parameters":{},"strict":null}},{"type":"function","function":{"name":"b","parameters":{}}}]`,
 	} {
-		fe := checkInvalidRequest(t, `{"model":"m","messages":[],"tools":`+tools+`}`, "tools")
-		if !strings.Contains(fe.Message, "strict") {
-			t.Errorf("message %q does not mention strict", fe.Message)
+		body := `{"model":"m","messages":[],"tools":` + tools + `}`
+		r, err := DecodeRequest([]byte(body))
+		if err != nil {
+			t.Fatalf("mixed strict rejected: %v", err)
+		}
+		if string(r.Extra["tools"]) != tools {
+			t.Fatalf("raw tools = %s, want %s", r.Extra["tools"], tools)
+		}
+		if len(r.Tools) != 2 {
+			t.Fatalf("modeled tools = %d, want 2 for introspection", len(r.Tools))
+		}
+		o, _ := fantasy.OptionFor[*Options](r)
+		if o.StrictTools != nil {
+			t.Fatalf("mixed strict set StrictTools = %v", *o.StrictTools)
+		}
+		wantTools := `"tools":` + tools
+		wire, err := NewRequest(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := encodeString(t, wire)
+		if strings.Count(got, `"tools":`) != 1 || !strings.Contains(got, wantTools) {
+			t.Fatalf("round trip changed tools:\n got %s\nwant %s", got, wantTools)
+		}
+		// Request.Tools is not authoritative when Extra["tools"] is set.
+		r.Tools[0].Name = "changed"
+		wire, err = NewRequest(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := encodeString(t, wire); !strings.Contains(got, wantTools) || strings.Contains(got, `"changed"`) {
+			t.Fatalf("Request.Tools edit won over Extra[tools]: %s", got)
 		}
 	}
 }
@@ -424,11 +456,18 @@ func TestDecodeRequestRejectsLossyMessages(t *testing.T) {
 		{"system-image", `{"model":"m","messages":[{"role":"system","content":[{"type":"image_url","image_url":{"url":"https://x/a.png"}},{"type":"text","text":"s"}]}]}`, "messages[0].content", "system"},
 		{"developer-image", `{"model":"m","messages":[{"role":"developer","content":[{"type":"image_url","image_url":{"url":"https://x/a.png"}}]}]}`, "messages[0].content", "developer"},
 		{"assistant-image", `{"model":"m","messages":[{"role":"assistant","content":[{"type":"image_url","image_url":{"url":"https://x/a.png"}}]}]}`, "messages[0].content", "assistant"},
+		{"user-tool_calls", `{"model":"m","messages":[{"role":"user","content":"hi","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}]}`, "messages[0].tool_calls", "user"},
+		{"tool-reasoning", `{"model":"m","messages":[{"role":"tool","tool_call_id":"c","content":"ok","reasoning_content":"r"}]}`, "messages[0].reasoning_content", "tool"},
+		{"assistant-tool_call_id", `{"model":"m","messages":[{"role":"assistant","content":"hi","tool_call_id":"zz"}]}`, "messages[0].tool_call_id", "assistant"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fe := checkInvalidRequest(t, tc.body, tc.param)
 			if !strings.Contains(fe.Message, tc.role) {
 				t.Errorf("message %q does not name role %q", fe.Message, tc.role)
+			}
+			member := strings.TrimPrefix(tc.param, "messages[0].")
+			if !strings.Contains(fe.Message, member) {
+				t.Errorf("message %q does not name member %q", fe.Message, member)
 			}
 		})
 	}
@@ -564,5 +603,26 @@ func TestDecodeRequestRejectsEmptyContent(t *testing.T) {
 	}
 	if len(r.Messages) != 1 || len(r.Messages[0].Parts) != 1 || r.Messages[0].Parts[0].Kind != fantasy.PartToolCall {
 		t.Fatalf("assistant tool calls: %+v", r.Messages)
+	}
+}
+
+func TestDecodeRequestStopRejectsNonStrings(t *testing.T) {
+	for _, body := range []string{
+		`{"model":"m","messages":[],"stop":["a",1]}`,
+		`{"model":"m","messages":[],"stop":["a",null]}`,
+	} {
+		fe := checkInvalidRequest(t, body, "stop")
+		if !strings.Contains(fe.Message, "stop") {
+			t.Errorf("message %q does not name stop", fe.Message)
+		}
+	}
+}
+
+func TestDecodeRequestToolContentNull(t *testing.T) {
+	// Some clients send content:null on a tool message; the gateway rejects
+	// it rather than inventing an empty result.
+	fe := checkInvalidRequest(t, `{"model":"m","messages":[{"role":"tool","tool_call_id":"c","content":null}]}`, "messages[0].content")
+	if !strings.Contains(fe.Message, "tool") {
+		t.Errorf("message %q does not name role tool", fe.Message)
 	}
 }

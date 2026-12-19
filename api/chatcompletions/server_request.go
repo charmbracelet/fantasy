@@ -24,11 +24,13 @@ import (
 //
 // Function tools fill Request.Tools; unknown outer tool members travel in
 // ToolSpec.Extra, while unknown members inside function have no carrier and
-// are dropped. A request with a non-function tool keeps the whole raw tools
-// list in Extra["tools"] because fantasy cannot model it; Extra["tools"]
-// replaces Request.Tools on encode, so a gateway editing tools must edit
-// Extra["tools"] (or delete it when the list holds only function tools).
-// A response format fantasy cannot model is kept raw in
+// are dropped. A request with a non-function tool, or whose function tools
+// disagree on strict (the converter has one strict switch per request),
+// keeps the whole raw tools list in Extra["tools"] because fantasy cannot
+// model it faithfully; Extra["tools"] wins over Request.Tools on encode, so
+// edits to Request.Tools do not take effect for such a request (edit
+// Extra["tools"], or delete it when the list holds only representable
+// function tools). A response format fantasy cannot model is kept raw in
 // Extra["response_format"] the same way. When tool_choice is valid but
 // Request.Tools is empty (for example with only built-in tools), the
 // converter would omit it, so it is carried in Extra["tool_choice"] instead;
@@ -51,11 +53,14 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	if d.req.Model == "" {
 		return nil, invalid("model", "model must not be empty")
 	}
-	if d.strictSeen && d.strictPresent {
-		v := d.strictValue
-		d.opts.StrictTools = &v
+	if d.strictSeen && !d.mixedStrict {
+		switch d.strictState {
+		case strictFalse, strictTrue:
+			v := d.strictState == strictTrue
+			d.opts.StrictTools = &v
+		}
 	}
-	if d.foreignTools {
+	if d.foreignTools || d.mixedStrict {
 		d.topExtraValue("tools", d.rawTools)
 	}
 	if d.hasToolChoice && len(d.req.Tools) == 0 {
@@ -82,20 +87,28 @@ type requestDecoder struct {
 	opts *Options
 	err  *fantasy.Error
 	// rawTools is the wire tools array. foreignTools marks one holding a
-	// non-function tool fantasy cannot model, which forces raw passthrough.
+	// non-function tool fantasy cannot model, and mixedStrict marks function
+	// tools whose strict declarations differ; either forces raw passthrough.
 	rawTools     jsontext.Value
 	foreignTools bool
+	mixedStrict  bool
 	// Function tool strict is uniform: the wire has one switch per tool but
-	// Options.StrictTools has one per request, so disagreeing declarations
-	// are rejected rather than guessed.
-	strictSeen    bool
-	strictPresent bool
-	strictValue   bool
+	// Options.StrictTools has one per request, so a first declaration is
+	// remembered and a disagreement switches the request to raw passthrough.
+	strictSeen  bool
+	strictState byte
 	// tool_choice is kept raw when Request.Tools ends up empty, since the
 	// converter would otherwise omit it.
 	rawToolChoice jsontext.Value
 	hasToolChoice bool
 }
+
+const (
+	strictAbsent byte = iota
+	strictNull
+	strictFalse
+	strictTrue
+)
 
 //go:noinline // one shared error path keeps the many validation sites small
 func (d *requestDecoder) fail(param, msg string) {
@@ -254,6 +267,7 @@ func (d *requestDecoder) message(index int) {
 	var details []fantasy.Part
 	var calls []fantasy.Part
 	var callID string
+	var hasReasoning, hasToolCalls, hasToolCallID bool
 	var badMember string
 	for k := s.first(); k != nil; k = s.next() {
 		name := string(k)
@@ -264,12 +278,15 @@ func (d *requestDecoder) message(index int) {
 			hasContent = true
 			d.content(&content, where+".content")
 		case "reasoning_content":
+			hasReasoning = true
 			reasoning = s.str("")
 		case "reasoning_details":
 			details = d.reasoningDetails(where + ".reasoning_details")
 		case "tool_calls":
+			hasToolCalls = true
 			calls = d.assistantCalls(where+".tool_calls", d.req.Model)
 		case "tool_call_id":
+			hasToolCallID = true
 			callID = s.str("")
 		case "name", "refusal", "annotations", "function_call":
 			s.skip()
@@ -287,6 +304,22 @@ func (d *requestDecoder) message(index int) {
 	if serverContentHasType(content, PartRefusal) {
 		d.fail(where+".content", role+" message refusal content cannot be represented")
 		return
+	}
+	switch role {
+	case RoleAssistant:
+		if hasToolCallID {
+			d.fail(where+".tool_call_id", "assistant message member tool_call_id cannot be represented")
+			return
+		}
+	case RoleSystem, RoleDeveloper, RoleUser, RoleTool:
+		if hasReasoning {
+			d.fail(where+".reasoning_content", role+" message member reasoning_content is only valid on assistant messages")
+			return
+		}
+		if hasToolCalls {
+			d.fail(where+".tool_calls", role+" message member tool_calls is only valid on assistant messages")
+			return
+		}
 	}
 	producer := fantasy.ProducerOf(API, d.req.Model)
 	switch role {
@@ -339,6 +372,8 @@ func (d *requestDecoder) message(index int) {
 			return
 		}
 		if !hasContent || serverContentEmpty(content) {
+			// Some clients send content:null on a tool message; fantasy has
+			// no empty tool result, so reject it and let the gateway answer 400.
 			d.fail(where+".content", "tool message content must not be empty")
 			return
 		}
@@ -475,11 +510,25 @@ func (d *requestDecoder) reasoningDetails(where string) []fantasy.Part {
 
 func (d *requestDecoder) stop() {
 	s := &d.s
-	if s.peek() == '"' {
+	switch s.peek() {
+	case 'n':
+		s.skip()
+		return
+	case '"':
 		d.req.Stop = []string{s.str("")}
+		return
+	case '[':
+	default:
+		s.skip()
+		d.fail("stop", "stop must be a string, an array of strings, or null")
 		return
 	}
 	for ok := s.firstElem(); ok; ok = s.nextElem() {
+		if s.peek() != '"' {
+			s.skip()
+			d.fail("stop", "stop elements must be strings")
+			return
+		}
 		d.req.Stop = append(d.req.Stop, s.str(""))
 	}
 }
@@ -710,7 +759,7 @@ func (d *requestDecoder) tools(raw []byte) {
 func (d *requestDecoder) function(raw []byte, spec *fantasy.ToolSpec, where string) {
 	var s scanner
 	s.reset(raw)
-	var strictPresent, strictValue bool
+	strictState := strictAbsent
 	for k := s.first(); k != nil; k = s.next() {
 		switch string(k) {
 		case "name":
@@ -734,21 +783,25 @@ func (d *requestDecoder) function(raw []byte, spec *fantasy.ToolSpec, where stri
 				d.fail("tools", where+".function.strict must be a boolean or null")
 				return
 			}
-			strictValue, strictPresent = v, present
+			if !present {
+				strictState = strictNull
+			} else if v {
+				strictState = strictTrue
+			} else {
+				strictState = strictFalse
+			}
 		default:
 			// No carrier for members inside function; dropped (see DecodeRequest).
 			s.skip()
 		}
 	}
 	if d.strictSeen {
-		if d.strictPresent != strictPresent || strictPresent && d.strictValue != strictValue {
-			d.fail("tools", "tools disagree on function.strict; Options.StrictTools is one switch per request")
-			return
+		if d.strictState != strictState {
+			d.mixedStrict = true
 		}
 	} else {
 		d.strictSeen = true
-		d.strictPresent = strictPresent
-		d.strictValue = strictValue
+		d.strictState = strictState
 	}
 	if spec.Name == "" {
 		d.fail("tools", where+".function requires a non-empty name")

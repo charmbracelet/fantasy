@@ -37,8 +37,10 @@ type Options struct {
 	// it to the server (OpenAI defaults to true).
 	ParallelToolCalls *bool
 	// StrictTools sets function.strict on every tool when non-nil. The
-	// wire has a strict switch per tool; Options has one, so DecodeRequest
-	// rejects a tools array whose function tools disagree on strict.
+	// wire has a strict switch per tool; Options has one. When a request's
+	// function tools disagree on strict, DecodeRequest keeps the raw tools
+	// list in Request.Extra["tools"]; Extra["tools"] wins over Request.Tools
+	// on encode, so edits to Request.Tools do not take effect in that case.
 	StrictTools *bool
 	// StrictOutput sets strict on the json_schema of Request.Output when
 	// non-nil. It is separate from StrictTools: response_format.strict and

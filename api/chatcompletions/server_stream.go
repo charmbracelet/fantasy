@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
@@ -30,7 +31,7 @@ type StreamEncoder struct {
 	// duplicate server IDs therefore cannot merge two parallel calls.
 	tools     map[int]int
 	started   map[int]bool
-	sent      map[int]int // argument bytes written per part
+	sent      map[int]int // argument bytes written per part, as the client decodes them
 	nextTool  int
 	truncated bool
 	buf       []byte // reused for each chunk's JSON
@@ -44,6 +45,12 @@ type StreamEncoder struct {
 }
 
 var errStreamFailed = errors.New("chatcompletions: stream already failed")
+
+const (
+	pendingText byte = iota + 1
+	pendingReasoning
+	pendingToolInput
+)
 
 // NewStreamEncoder returns a server-side SSE encoder. ID overrides both a
 // generated ID and the later Start info ID. Usage appends the final usage
@@ -88,9 +95,22 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 			return e.textDelta(true, ev.Index, ev.Delta)
 		}
 		return nil
+	case fantasy.EventToolInputDelta:
+		if _, ok := e.tools[ev.Index]; !ok {
+			return invalid("events", "tool input delta before its tool call start")
+		}
+		if ev.Delta != "" {
+			return e.toolArgument(ev.Index, ev.Delta)
+		}
+		return e.flushPending()
 	}
-	if err := e.flushPending(); err != nil {
-		return err
+	// A tool PartEnd can complete a carried partial rune from the call's
+	// full input; leave its pending bytes for flushToolArguments.
+	carryToolEnd := ev.Kind == fantasy.EventPartEnd && ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall && ev.Part.ToolCall != nil && e.started[ev.Index] && e.pendingKind == pendingToolInput && e.pendingPart == ev.Index
+	if !carryToolEnd {
+		if err := e.flushPending(); err != nil {
+			return err
+		}
 	}
 	switch ev.Kind {
 	case fantasy.EventStart:
@@ -101,13 +121,6 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	case fantasy.EventPartStart:
 		if ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall {
 			return e.openTool(ev.Index, ev.Part.ToolCall, false)
-		}
-	case fantasy.EventToolInputDelta:
-		if _, ok := e.tools[ev.Index]; !ok {
-			return invalid("events", "tool input delta before its tool call start")
-		}
-		if ev.Delta != "" {
-			return e.toolArgument(ev.Index, ev.Delta)
 		}
 	case fantasy.EventPartEnd:
 		if ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall && ev.Part.ToolCall != nil {
@@ -136,9 +149,9 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 // the same part, so a rune split across chunks is not replaced by two
 // U+FFFD.
 func (e *StreamEncoder) textDelta(reasoning bool, part int, delta string) error {
-	kind := byte(1)
+	kind := pendingText
 	if reasoning {
-		kind = 2
+		kind = pendingReasoning
 	}
 	if e.pendingKind != 0 {
 		if e.pendingKind == kind && e.pendingPart == part {
@@ -165,11 +178,14 @@ func (e *StreamEncoder) flushPending() error {
 	if e.pendingKind == 0 {
 		return nil
 	}
-	reasoning := e.pendingKind == 2
+	kind, part := e.pendingKind, e.pendingPart
 	s := string(e.pending)
 	e.pendingKind = 0
 	e.pending = e.pending[:0]
-	return e.emitText(reasoning, s)
+	if kind == pendingToolInput {
+		return e.emitToolArgument(part, s)
+	}
+	return e.emitText(kind == pendingReasoning, s)
 }
 
 func (e *StreamEncoder) emitText(reasoning bool, s string) error {
@@ -231,7 +247,7 @@ func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments boo
 	}
 	wire := ToolCall{Index: &index, ID: call.ID, Type: "function", Function: FunctionCall{Name: call.Name}}
 	if arguments {
-		wire.Function.Arguments = wireArguments(call)
+		wire.Function.Arguments = validUTF8(wireArguments(call))
 		e.sent[part] = len(wire.Function.Arguments)
 		if call.Invalid {
 			e.truncated = true
@@ -241,7 +257,33 @@ func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments boo
 	return e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}})
 }
 
-func (e *StreamEncoder) toolArgument(part int, argument string) error {
+// toolArgument carries a trailing partial UTF-8 sequence between argument
+// deltas, as textDelta does, so a rune split across deltas is not replaced
+// by U+FFFD on the wire.
+func (e *StreamEncoder) toolArgument(part int, delta string) error {
+	if e.pendingKind != 0 {
+		if e.pendingKind == pendingToolInput && e.pendingPart == part {
+			delta = string(e.pending) + delta
+		} else if err := e.flushPending(); err != nil {
+			return err
+		}
+	}
+	head, tail := splitUTF8Tail(delta)
+	if tail != "" {
+		e.pendingKind, e.pendingPart = pendingToolInput, part
+		e.pending = append(e.pending[:0], tail...)
+	} else {
+		e.pendingKind = 0
+		e.pending = e.pending[:0]
+	}
+	if head == "" {
+		return nil
+	}
+	return e.emitToolArgument(part, head)
+}
+
+func (e *StreamEncoder) emitToolArgument(part int, argument string) error {
+	argument = validUTF8(argument)
 	index := e.tools[part]
 	wire := ToolCall{Index: &index, Function: FunctionCall{Arguments: argument}}
 	if err := e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}}); err != nil {
@@ -251,12 +293,31 @@ func (e *StreamEncoder) toolArgument(part int, argument string) error {
 	return nil
 }
 
+// validUTF8 replaces each invalid byte with U+FFFD the way jsonw quotes a
+// string, so sent counts the bytes a client decodes rather than the raw
+// input bytes a replacement expands or contracts.
+func validUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return string(appendValidUTF8(nil, []byte(s)))
+}
+
 // flushToolArguments emits the part of call's arguments not already streamed
 // as deltas, e.g. when PartEnd carries the whole input.
 func (e *StreamEncoder) flushToolArguments(part int, call *fantasy.ToolCall) error {
-	full := wireArguments(call)
+	full := validUTF8(wireArguments(call))
+	if e.pendingKind == pendingToolInput && e.pendingPart == part && len(full) > e.sent[part] {
+		// The complete input supplies the rest, including the completion of
+		// a carried rune, so drop the partial bytes instead of emitting
+		// them as replacements and then appending them again.
+		e.pendingKind = 0
+		e.pending = e.pending[:0]
+	} else if err := e.flushPending(); err != nil {
+		return err
+	}
 	if sent := e.sent[part]; len(full) > sent {
-		return e.toolArgument(part, full[sent:])
+		return e.emitToolArgument(part, full[sent:])
 	}
 	return nil
 }

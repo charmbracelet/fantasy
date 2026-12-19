@@ -325,3 +325,104 @@ func TestServerStreamFailedSticky(t *testing.T) {
 		t.Fatalf("writes after Fail:\n%s", out.String())
 	}
 }
+
+func encodeToolStream(t *testing.T, deltas []string, call *fantasy.ToolCall, finish fantasy.FinishReason) (string, []byte) {
+	t.Helper()
+	start := &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "f"}}
+	end := &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: call}
+	evs := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: start},
+	}
+	for _, d := range deltas {
+		evs = append(evs, fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: d})
+	}
+	evs = append(evs, fantasy.Event{Kind: fantasy.EventPartEnd, Index: 0, Part: end})
+	evs = append(evs, fantasy.Event{Kind: fantasy.EventFinish, Finish: finish})
+	var out bytes.Buffer
+	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+	for _, ev := range evs {
+		if err := e.Event(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out.String(), out.Bytes()
+}
+
+func serverToolDeltaText(t *testing.T, body []byte) string {
+	t.Helper()
+	var b strings.Builder
+	for ev, err := range serverClient(body, true).Stream(t.Context(), &fantasy.Request{Model: "m"}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == fantasy.EventToolInputDelta {
+			b.WriteString(ev.Delta)
+		}
+	}
+	return b.String()
+}
+
+func TestServerStreamToolInputSplitUTF8(t *testing.T) {
+	const full = `{"a":"hi😀there"}`
+	for _, tc := range []struct {
+		name   string
+		deltas []string
+	}{
+		{"three deltas split rune", []string{`{"a":"hi`, "\xf0\x9f", "\x98\x80there\"}"}},
+		{"final delta closes rune", []string{"{\"a\":\"hi\xf0\x9f", "\x98\x80there\"}"}},
+		{"final delta closes json only", []string{`{"a":"hi😀there`, `"}`}},
+		{"part end closes rune", []string{`{"a":"hi`, "\xf0\x9f"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, invalid := normalizeToolInput(full)
+			if invalid {
+				t.Fatal("test input is not valid JSON")
+			}
+			out, body := encodeToolStream(t, tc.deltas, &fantasy.ToolCall{ID: "c", Name: "f", Input: in}, fantasy.FinishToolCalls)
+			if strings.Contains(out, "\ufffd") {
+				t.Fatalf("split rune became U+FFFD:\n%s", out)
+			}
+			if got := serverToolDeltaText(t, body); got != full {
+				t.Fatalf("wire arguments = %q, want %q", got, full)
+			}
+			calls := collectServerEvents(t, serverEvents(t, body, true, "m")).Message.ToolCalls()
+			if len(calls) != 1 || calls[0].Invalid || string(calls[0].Input) != full {
+				t.Fatalf("decoded call = %+v, want valid input %q", calls, full)
+			}
+		})
+	}
+}
+
+func TestServerStreamToolInputInvalidPartialOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deltas []string
+		raw    string
+	}{
+		{"truncated json", []string{`{"a":"hi`, "\xf0\x9f", "\x98\x80there"}, `{"a":"hi😀there`},
+		{"trailing comma", []string{`{"a":"hi`, "\xf0\x9f", "\x98\x80there\",}"}, `{"a":"hi😀there",}`},
+		{"truncated before part end", []string{`{"a":"hi`, "\xf0\x9f"}, `{"a":"hi😀there`},
+		{"truncated invalid utf8", []string{`{"a":"hi`, "\xf0\x9f"}, "{\"a\":\"hi\xf0\x9f"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, invalid := normalizeToolInput(tc.raw)
+			if !invalid {
+				t.Fatal("test input unexpectedly parses")
+			}
+			call := &fantasy.ToolCall{ID: "c", Name: "f", Input: in, Invalid: true}
+			out, body := encodeToolStream(t, tc.deltas, call, fantasy.FinishLength)
+			want := wireArguments(call)
+			if got := serverToolDeltaText(t, body); got != want {
+				t.Fatalf("wire arguments = %q, want %q", got, want)
+			}
+			if n := strings.Count(out, `"arguments":`); n == 0 {
+				t.Fatal("no argument chunks emitted")
+			}
+			calls := collectServerEvents(t, serverEvents(t, body, true, "m")).Message.ToolCalls()
+			if len(calls) != 1 || !calls[0].Invalid || string(calls[0].Input) != string(in) {
+				t.Fatalf("decoded call = %+v, want invalid input %q", calls, in)
+			}
+		})
+	}
+}

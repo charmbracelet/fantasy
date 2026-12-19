@@ -33,9 +33,14 @@ func annotations(v jsontext.Value) []jsontext.Value {
 // partAnnotations returns the annotations of a final item's content parts,
 // in order; carried is false when no part carries the member, as a
 // cut-off item's do not. An empty array is carried: the final item is
-// the source of truth even then.
+// the source of truth even then. A null member is the absence of one: a
+// server that streamed annotation.added events and then serialises an
+// empty slice as null must not erase them.
 func partAnnotations(ps []ContentPart) (out []jsontext.Value, carried bool) {
 	for i := range ps {
+		if jsontext.Value(ps[i].Annotations).Kind() == 'n' {
+			continue
+		}
 		if ps[i].Annotations != nil {
 			carried = true
 			out = append(out, annotations(ps[i].Annotations)...)

@@ -225,3 +225,29 @@ func TestAnnotationsNotReplayed(t *testing.T) {
 		t.Errorf("request carries annotations: %s", bodies[0])
 	}
 }
+
+// TestNullAnnotationsMemberKeepsEvents: a server that streams
+// annotation.added events and then serialises the item's empty slice as
+// null in the done item must not erase what it streamed. A null member is
+// the absence of one; an empty array is still the final word.
+func TestNullAnnotationsMemberKeepsEvents(t *testing.T) {
+	c := citedItem{deltas: []string{"Hi"}, added: []string{"url"}, where: 0, cut: true}
+	events := append(c.events(),
+		`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi","annotations":null}]}}`)
+	r, _, err := run(t, sseBody(evCreated, strings.Join(events, "\n\ndata: "), evCompleted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Message.Parts) != 1 || len(r.Message.Parts[0].Annotations) != 1 || r.Message.Parts[0].Annotations[0].Type != "url_citation" {
+		t.Fatalf("annotations: %s", mustJSON(r.Message.Parts))
+	}
+
+	events[len(events)-1] = `{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi","annotations":[]}]}}`
+	r, _, err = run(t, sseBody(evCreated, strings.Join(events, "\n\ndata: "), evCompleted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Message.Parts) != 1 || len(r.Message.Parts[0].Annotations) != 0 {
+		t.Fatalf("an empty array must win over the events: %s", mustJSON(r.Message.Parts))
+	}
+}

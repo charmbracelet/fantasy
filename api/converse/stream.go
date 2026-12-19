@@ -60,6 +60,18 @@ func finishReason(stop string) fantasy.FinishReason {
 	return fantasy.FinishUnknown
 }
 
+// malformedMessage explains a malformed stop reason, which Converse sends
+// without any text of its own.
+func malformedMessage(stop string) string {
+	switch stop {
+	case StopMalformedModelOutput:
+		return "the model produced malformed output; retry the request"
+	case StopMalformedToolUse:
+		return "the model failed to produce a valid tool call; retry the request"
+	}
+	return ""
+}
+
 // start emits EventStart once. Converse does not name the served model, so
 // Info.Model is the requested one and Info.ID the request id
 // (transport.RequestID: X-Amzn-Requestid on Bedrock).
@@ -284,7 +296,7 @@ func (s *stream) usage(u *Usage, yield func(fantasy.Event, error) bool) bool {
 // finish emits EventFinish. Converse sends metadata after messageStop, so
 // the stream finishes at its end rather than at messageStop.
 func (s *stream) finish(yield func(fantasy.Event, error) bool) {
-	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: finishReason(s.stop), Info: s.finishInfo(s.stop)}, nil)
+	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: finishReason(s.stop), Info: s.finishInfo(s.stop, malformedMessage(s.stop))}, nil)
 }
 
 // run decodes src to the end, then finishes or reports what stopped it.
@@ -402,14 +414,14 @@ func clone(b []byte) []byte { return append([]byte(nil), b...) }
 
 // finishInfo returns the Info for EventFinish: the raw stop reason and
 // any trailers, or nil when there is neither.
-func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
+func (s *stream) finishInfo(raw, msg string) *fantasy.ResponseInfo {
 	var trailer http.Header
 	if s.resp != nil && len(s.resp.Trailer) > 0 {
 		trailer = s.resp.Trailer
 	}
-	if raw == "" && trailer == nil {
+	if raw == "" && msg == "" && trailer == nil {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
+	s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer}
 	return &s.fin
 }

@@ -50,7 +50,7 @@ func TestZeroConfig(t *testing.T) {
 	var c capture
 	m := New(Config{})
 	m.Transport.HTTP = &http.Client{Transport: &c}
-	req := &fantasy.Request{Model: "gpt-6-luna", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+	req := &fantasy.Request{Model: "gpt-6-luna", MaxTokens: 16, Messages: []fantasy.Message{fantasy.User("hi")}}
 	if _, err := fantasy.Generate(t.Context(), m, req); err != nil {
 		t.Fatal(err)
 	}

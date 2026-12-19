@@ -153,9 +153,8 @@ func (c *Candidate) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 			i, err = jsonr.Int(d, API)
 			c.Index = int(i)
 		case "finishMessage":
-			if !full {
-				return d.SkipValue()
-			}
+			// Kept on the stream path too: it is the only explanation of
+			// MALFORMED_FUNCTION_CALL and the other failure finishes.
 			c.FinishMessage, err = jsonr.String(d, s, API)
 		default:
 			if !full {
@@ -452,6 +451,10 @@ func parseError(b []byte) Status {
 	var st Status
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(b))
+	if d.PeekKind() == '[' {
+		// Some Google surfaces wrap the error in an array: [{"error":{...}}].
+		_, _ = d.ReadToken()
+	}
 	_ = jsonr.Object(d, &s, API, func(name []byte) error {
 		if string(name) == "error" {
 			return st.decode(d, &s)

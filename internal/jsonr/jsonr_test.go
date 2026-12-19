@@ -2,6 +2,7 @@ package jsonr
 
 import (
 	"encoding/json/jsontext"
+	"math/big"
 	"strings"
 	"testing"
 	"unsafe"
@@ -61,4 +62,54 @@ func TestErrorsNameTheAPI(t *testing.T) {
 	if err := Object(dec(`null`), &s, "x", nil); err != nil {
 		t.Errorf("null object: %v", err)
 	}
+}
+
+func TestIntAcceptsIntegralFloats(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want int64
+		ok   bool
+	}{
+		{`7`, 7, true}, {`-7`, -7, true}, {`0`, 0, true}, {`-0`, 0, true}, {`null`, 0, true},
+		{`10.0`, 10, true}, {`10.000`, 10, true}, {`-10.0`, -10, true},
+		{`1e3`, 1000, true}, {`1E3`, 1000, true}, {`1e+3`, 1000, true}, {`1.5e3`, 1500, true},
+		{`1.50e1`, 15, true}, {`100e-2`, 1, true}, {`12000e-3`, 12, true}, {`0.0`, 0, true}, {`0e999999999999`, 0, true},
+		{`0.1e1`, 1, true}, {`-0.0`, 0, true},
+		{`9223372036854775807`, 1<<63 - 1, true}, {`9223372036854775807.0`, 1<<63 - 1, true},
+		{`-9223372036854775808`, -1 << 63, true}, {`-9.223372036854775808e18`, -1 << 63, true},
+		{`9007199254740993.0`, 9007199254740993, true}, // above 2^53: a float64 would round it
+		{`9.223372036854775807e18`, 1<<63 - 1, true},
+		{`1.5`, 0, false}, {`10.5`, 0, false}, {`1e-1`, 0, false}, {`0.5`, 0, false}, {`-1.5e0`, 0, false},
+		{`100e-3`, 0, false}, {`1.0000000000000000001`, 0, false},
+		{`9223372036854775808`, 0, false}, {`9223372036854775808.0`, 0, false}, {`1e19`, 0, false},
+		{`1e999999999999`, 0, false}, {`1e-999999999999`, 0, false}, {`-9223372036854775809`, 0, false},
+		{`1e18`, 1e18, true}, {`9.3e18`, 0, false},
+		{`"1"`, 0, false}, {`"10.0"`, 0, false}, {`true`, 0, false}, {`[]`, 0, false},
+	} {
+		got, err := Int(dec(c.in), "t")
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("Int(%s) = %d, %v; want %d ok=%v", c.in, got, err, c.want, c.ok)
+		}
+	}
+}
+
+// FuzzIntIntegral checks Int against exact big-number arithmetic.
+func FuzzIntIntegral(f *testing.F) {
+	for _, s := range []string{"10.0", "1e3", "1.5", "9223372036854775808", "-0.0e5", "123456789012345678e1"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if !jsontext.Value(s).IsValid() || jsontext.Value(s).Kind() != '0' {
+			return
+		}
+		got, err := Int(dec(s), "t")
+		r, ok := new(big.Rat).SetString(s)
+		if !ok || len(s) > 64 {
+			return // SetString refuses huge exponents
+		}
+		want := r.IsInt() && r.Num().IsInt64()
+		if (err == nil) != want || (want && r.Num().Int64() != got) {
+			t.Fatalf("Int(%s) = %d, %v; exact %v isInt=%v", s, got, err, r, r.IsInt())
+		}
+	})
 }

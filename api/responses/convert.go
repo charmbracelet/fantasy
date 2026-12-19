@@ -4,10 +4,15 @@ import (
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"maps"
+	"strconv"
 	"strings"
 
 	"charm.land/fantasy/v2"
 )
+
+// minOutputTokens is the smallest max_output_tokens the API accepts; it
+// answers 400 below it.
+const minOutputTokens = 16
 
 // Options are Responses API settings for a fantasy.Request. Put one in
 // fantasy.Request.Options, or set Client.Options as the default.
@@ -92,6 +97,9 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	}
 	if r.TopK != nil {
 		return nil, invalid("top_k", "the Responses API has no top_k")
+	}
+	if r.MaxTokens != 0 && r.MaxTokens < minOutputTokens {
+		return nil, invalid("max_output_tokens", "max_output_tokens must be at least "+strconv.Itoa(minOutputTokens)+", the API's minimum")
 	}
 	store := opts.Store != nil && *opts.Store
 	if v, ok := r.Extra["store"]; ok {

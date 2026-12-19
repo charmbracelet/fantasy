@@ -35,38 +35,118 @@ func (e *StreamEvent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	return e.decode(d, &s)
 }
 
+// pendingMember is a member read before the event's type: its raw value
+// waits until the type says whether the event is one this client reads.
+type pendingMember struct {
+	name string
+	raw  []byte
+}
+
+// decode reads one event whatever the member order. An event type this
+// client does not handle (response.mcp_call_arguments.delta has an object
+// delta, others differ again) must not fail the stream on members it never
+// reads, so members that arrive before type are held raw until type is
+// known; the API sends type first, which keeps that path rare. An event
+// whose (first) unhandled type is found decodes to its Type alone.
 func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 	*e = StreamEvent{}
-	return jsonr.Object(d, s, API, func(name []byte) (err error) {
-		switch string(name) {
-		case "type":
+	var pending []pendingMember
+	typed, unknown := false, false
+	err := jsonr.Object(d, s, API, func(name []byte) (err error) {
+		switch {
+		case unknown:
+			return d.SkipValue() // the first unhandled type stands, as in fast.event
+		case string(name) == "type":
 			e.Type, err = jsonr.Name(d, s, API, names[:])
-		case "delta":
-			e.Delta, err = jsonr.String(d, s, API)
-		case "output_index":
-			e.OutputIndex, err = readInt(d)
-		case "content_index":
-			e.ContentIndex, err = readInt(d)
-		case "summary_index":
-			e.SummaryIndex, err = readInt(d)
-		case "item":
-			err = e.Item.decodeValue(d, false)
-		case "response":
-			err = e.Response.decode(d, s, false)
-		case "error":
-			err = e.Error.decode(d, s)
-		// error events send the body flat.
-		case "code":
-			e.Error.Code, err = readCode(d, s)
-		case "message":
-			e.Error.Message, err = jsonr.String(d, s, API)
-		case "param":
-			e.Error.Param, err = jsonr.String(d, s, API)
-		default:
-			err = d.SkipValue()
+			if err != nil {
+				return err
+			}
+			typed = true
+			unknown = e.Type != "" && !knownEvent(e.Type)
+			if !unknown {
+				err = e.flush(pending, s)
+				pending = nil
+			}
+			return err
+		case !typed:
+			raw, err := d.ReadValue()
+			if err != nil {
+				return err
+			}
+			pending = append(pending, pendingMember{string(name), append([]byte(nil), raw...)})
+			return nil
 		}
-		return err
+		return e.member(d, s, string(name))
 	})
+	if err != nil {
+		return err
+	}
+	if unknown {
+		*e = StreamEvent{Type: e.Type}
+		return nil
+	}
+	return e.flush(pending, s) // no type at all: decode what came
+}
+
+// flush decodes the members held before type.
+func (e *StreamEvent) flush(pending []pendingMember, s *[]byte) error {
+	for _, m := range pending {
+		sd := jsontext.NewDecoder(bytes.NewReader(m.raw), jsontext.AllowDuplicateNames(true))
+		if err := e.member(sd, s, m.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// member decodes the member name of an event whose type is known or absent.
+func (e *StreamEvent) member(d *jsontext.Decoder, s *[]byte, name string) (err error) {
+	switch name {
+	case "delta":
+		e.Delta, err = jsonr.String(d, s, API)
+	case "output_index":
+		e.OutputIndex, err = readInt(d)
+	case "content_index":
+		e.ContentIndex, err = readInt(d)
+	case "summary_index":
+		e.SummaryIndex, err = readInt(d)
+	case "item":
+		err = e.Item.decodeValue(d, false)
+	case "response":
+		err = e.Response.decode(d, s, false)
+	case "error":
+		err = e.Error.decode(d, s)
+	// error events send the body flat.
+	case "code":
+		e.Error.Code, err = readCode(d, s)
+	case "message":
+		e.Error.Message, err = jsonr.String(d, s, API)
+	case "param":
+		e.Error.Param, err = jsonr.String(d, s, API)
+	default:
+		err = d.SkipValue()
+	}
+	return err
+}
+
+// handled lists the event types stream.handle reads members of, hot ones
+// first; a table, not a switch, which compiled to 3 KiB more code.
+var handled = [...]string{
+	EventTextDelta, EventArgumentsDelta, EventSummaryTextDelta, EventReasoningTextDelta, EventRefusalDelta,
+	EventItemAdded, EventItemDone, EventSummaryPartAdded,
+	EventCreated, EventInProgress, EventQueued, EventCompleted, EventIncomplete, EventFailed, EventError,
+}
+
+// knownEvent reports whether stream.handle reads the members of event type
+// t; the rest (content parts, *.done text events, tool progress, future
+// types) are skipped whole, so what they carry cannot fail the stream.
+func knownEvent(t string) bool {
+	for _, h := range handled {
+		if h == t {
+			return true
+		}
+	}
+	return false
 }
 
 // readInt reads an index; the stream bounds-checks it before use.

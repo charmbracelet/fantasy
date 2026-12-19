@@ -13,8 +13,13 @@ import (
 // fantasy.Request.Options, or set Client.Options as the default; a
 // request's own Options replace the client's whole, not field by field.
 type Options struct {
-	// MaxCompletionTokens sends MaxTokens as max_completion_tokens, which
-	// OpenAI reasoning models require, instead of max_tokens.
+	// MaxCompletionTokens sends MaxTokens as max_completion_tokens instead
+	// of max_tokens. Set it for OpenAI's reasoning models (the o-series,
+	// o1 onward, and gpt-5 and later), which answer 400 to max_tokens
+	// ("Unsupported parameter: 'max_tokens' ... use 'max_completion_tokens'")
+	// and count hidden reasoning tokens against the cap. Other servers
+	// (vLLM, Ollama, most compatible gateways) only know max_tokens, so it
+	// stays the default; the client cannot tell the models apart by name.
 	MaxCompletionTokens bool
 	// ReplayReasoning sends the text of reasoning from any producer back as
 	// reasoning_content. Without it only reasoning this API produced for the

@@ -132,6 +132,7 @@ func (a *Accumulator) Add(ev Event) {
 				a.resp.Info.Trailer = ev.Info.Trailer
 			}
 			a.resp.Info.FinishRaw = ev.Info.FinishRaw
+			a.resp.Info.FinishMessage = ev.Info.FinishMessage
 		}
 		a.finished = true
 	}

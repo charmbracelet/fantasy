@@ -397,3 +397,26 @@ func TestMetadata(t *testing.T) {
 		t.Errorf("called for failed responses: %+v", got)
 	}
 }
+
+// TestMetadataFinishMessage: FinishRaw and FinishMessage on the finish event
+// reach the metadata hook on both paths.
+func TestMetadataFinishMessage(t *testing.T) {
+	m := v2.ModelFunc(func(ctx context.Context, r *v2.Request) iter.Seq2[v2.Event, error] {
+		return func(yield func(v2.Event, error) bool) {
+			_ = yield(v2.Event{Kind: v2.EventStart, Info: &v2.ResponseInfo{ID: "r"}}, nil) &&
+				yield(v2.Event{Kind: v2.EventFinish, Finish: v2.FinishUnknown, Info: &v2.ResponseInfo{FinishRaw: "MALFORMED_FUNCTION_CALL", FinishMessage: "bad call"}}, nil)
+		}
+	})
+	var got []v2.ResponseInfo
+	lm := LanguageModel(m, WithMetadata(func(i v2.ResponseInfo, _ v2.Usage) { got = append(got, i) }))
+	drain(t, lm, v1.Call{})
+	_, _ = lm.Generate(t.Context(), v1.Call{})
+	if len(got) != 2 {
+		t.Fatalf("hook calls: %+v", got)
+	}
+	for i, in := range got {
+		if in.FinishRaw != "MALFORMED_FUNCTION_CALL" || in.FinishMessage != "bad call" {
+			t.Errorf("call %d: %+v", i, in)
+		}
+	}
+}

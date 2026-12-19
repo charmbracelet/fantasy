@@ -42,6 +42,7 @@ func TestConformance(t *testing.T) {
 		UnknownModel: fantasytest.UnknownModel{Model: "gpt-nope", Kind: fantasy.ErrNotFound}, // 400 model_not_found
 		// Caching works but lags: back-to-back calls read nothing, a third
 		// call 5 s later read 8320 of 8404 tokens (checked live).
+		MinTokens:     16, // the API rejects max_output_tokens below 16
 		ReportsCache:  false,
 		CheckRequests: wirecheck.Default,
 		Reasoning:     fantasytest.ReasoningSigned, // reasoning items go back by ID and encrypted content

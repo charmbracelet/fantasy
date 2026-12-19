@@ -50,6 +50,12 @@ type Event struct {
 type FinishReason uint8
 
 const (
+	// FinishUnknown is a finish this package has no category for: a stop
+	// reason it does not know, or one that reports a failure. Read
+	// ResponseInfo.FinishRaw and FinishMessage: Gemini's
+	// MALFORMED_FUNCTION_CALL and Converse's malformed_tool_use mean the
+	// model failed to produce a valid tool call, and the caller should
+	// retry or surface the message.
 	FinishUnknown FinishReason = iota
 	FinishStop
 	FinishLength
@@ -96,4 +102,10 @@ type ResponseInfo struct {
 	// FinishRaw is the API's own stop reason (stop_reason, finish_reason,
 	// stopReason...) as sent, on EventFinish; Finish is its mapping.
 	FinishRaw string
+	// FinishMessage explains a finish the API reported as a failure, on
+	// EventFinish: Gemini's finishMessage, or fixed text for Converse's
+	// malformed_model_output and malformed_tool_use. A malformed finish
+	// means the model failed to produce a valid tool call or output; the
+	// caller should retry or surface this message. Empty otherwise.
+	FinishMessage string `json:"finish_message,omitzero"`
 }

@@ -55,7 +55,10 @@ func Name(d *jsontext.Decoder, scratch *[]byte, api string, names []string) (str
 	return string(b), nil
 }
 
-// Int reads an integer (or null as 0).
+// Int reads an integer (or null as 0). A number written as a float is
+// accepted when it is exactly an integer (10.0, 1e3), since OpenAI- and
+// Anthropic-compatible proxies send token counts that way; 1.5, a number
+// beyond int64 and a string are errors.
 func Int(d *jsontext.Decoder, api string) (int64, error) {
 	t, err := d.ReadToken()
 	if err != nil {
@@ -63,11 +66,99 @@ func Int(d *jsontext.Decoder, api string) (int64, error) {
 	}
 	switch t.Kind() {
 	case '0':
-		return t.Int()
+		if n, err := t.Int(); err == nil {
+			return n, nil
+		}
+		n, ok := integral(t.String())
+		if !ok {
+			return 0, fmt.Errorf("%s: expected integer, got %s", api, t.String())
+		}
+		return n, nil
 	case 'n':
 		return 0, nil
 	}
 	return 0, fmt.Errorf("%s: expected number, got %s", api, t.Kind())
+}
+
+// integral reads the JSON number s as an int64 when its exact decimal value
+// is an integer in range. It works on the digits rather than a float64,
+// which would round counts above 2^53, and by hand rather than with
+// strings and strconv, which would link their Unicode tables into every
+// client.
+func integral(s string) (int64, bool) {
+	neg := len(s) > 0 && s[0] == '-'
+	if neg {
+		s = s[1:]
+	}
+	var val uint64 // significant digits, trailing zeros held back in zeros
+	var zeros, frac int64
+	inFrac := false
+	i := 0
+	for ; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '.':
+			inFrac = true
+			continue
+		case c < '0' || c > '9':
+			goto exponent
+		}
+		if inFrac {
+			frac++
+		}
+		if c == '0' {
+			if val != 0 {
+				zeros++
+			}
+			continue
+		}
+		for ; zeros > 0; zeros-- {
+			if val > ^uint64(0)/10 {
+				return 0, false
+			}
+			val *= 10
+		}
+		if val > (^uint64(0)-uint64(c-'0'))/10 {
+			return 0, false
+		}
+		val = val*10 + uint64(c-'0')
+	}
+exponent:
+	var exp int64
+	if i < len(s) { // e or E, an optional sign, digits
+		i++
+		eneg := i < len(s) && s[i] == '-'
+		if i < len(s) && (s[i] == '-' || s[i] == '+') {
+			i++
+		}
+		for ; i < len(s); i++ {
+			if exp < 1<<40 { // saturate: no such exponent lands in int64
+				exp = exp*10 + int64(s[i]-'0')
+			}
+		}
+		if eneg {
+			exp = -exp
+		}
+	}
+	if val == 0 {
+		return 0, true // 0, 0.0, -0, 0e5
+	}
+	// The value is val * 10^e. Zeros held back and the fraction's digits
+	// both move the decimal point.
+	e := exp - frac + zeros
+	if e < 0 {
+		return 0, false
+	}
+	for ; e > 0; e-- {
+		if val > ^uint64(0)/10 {
+			return 0, false
+		}
+		val *= 10
+	}
+	if neg {
+		return -int64(val), val <= 1<<63 // val == 1<<63 wraps to math.MinInt64
+	}
+	return int64(val), val < 1<<63
 }
 
 // Raw returns a copy of the next value; null stays a literal null, as

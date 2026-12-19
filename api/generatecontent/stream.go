@@ -73,9 +73,10 @@ type stream struct {
 	calls  bool
 	ncalls int // calls given a made-up ID
 
-	finish string
-	usage  []byte // the latest usageMetadata, parsed at the end
-	err    error
+	finish    string
+	finishMsg string // the finishMessage that came with finish
+	usage     []byte // the latest usageMetadata, parsed at the end
+	err       error
 }
 
 func newStream(model string, resp *http.Response) *stream {
@@ -117,6 +118,7 @@ func (s *stream) chunk(r *Response, yield func(fantasy.Event, error) bool) bool 
 	}
 	if c.FinishReason != "" {
 		s.finish = c.FinishReason
+		s.finishMsg = c.FinishMessage
 	}
 	return true
 }
@@ -340,7 +342,7 @@ func (s *stream) end(yield func(fantasy.Event, error) bool) {
 	if s.calls && f == fantasy.FinishStop {
 		f = fantasy.FinishToolCalls
 	}
-	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: f, Info: s.finishInfo(s.finish)}, nil)
+	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: f, Info: s.finishInfo(s.finish, s.finishMsg)}, nil)
 }
 
 // run decodes src to the end, then finishes or reports what stopped it.
@@ -412,14 +414,14 @@ func (s *stream) fail(err error) error {
 
 // finishInfo returns the Info for EventFinish: the raw stop reason and
 // any trailers, or nil when there is neither.
-func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
+func (s *stream) finishInfo(raw, msg string) *fantasy.ResponseInfo {
 	var trailer http.Header
 	if s.resp != nil && len(s.resp.Trailer) > 0 {
 		trailer = s.resp.Trailer
 	}
-	if raw == "" && trailer == nil {
+	if raw == "" && msg == "" && trailer == nil {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
+	s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer}
 	return &s.fin
 }

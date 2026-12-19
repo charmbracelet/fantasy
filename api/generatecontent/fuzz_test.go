@@ -185,7 +185,7 @@ func FuzzResponse(f *testing.F) {
 		r.UsageMetadata = u
 		want := toRef(&got)
 		for i := range want.Candidates {
-			want.Candidates[i].FinishMessage, want.Candidates[i].Extra = "", nil
+			want.Candidates[i].Extra = nil
 		}
 		want.Extra, want.PromptFeedback.Extra = nil, nil
 		if a, b := canon(t, toRef(&r)), canon(t, want); a != b {

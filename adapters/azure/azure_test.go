@@ -104,7 +104,7 @@ func TestNoAPIKey(t *testing.T) {
 				case *responses.Client:
 					c.Transport.HTTP = &http.Client{Transport: rt}
 				}
-				req := &fantasy.Request{Model: "d", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+				req := &fantasy.Request{Model: "d", MaxTokens: 16, Messages: []fantasy.Message{fantasy.User("hi")}}
 				if _, err := fantasy.Generate(t.Context(), m, req); err != nil {
 					t.Fatal(err)
 				}

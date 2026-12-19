@@ -29,6 +29,21 @@ type Options struct {
 
 func (*Options) API() string { return API }
 
+// Model-dependent fields. Converse documents some request members for a
+// few families only, and a model that does not know one answers 400, so
+// conversion gates them by the family read from the model id (anthropic.*,
+// claude*, amazon.nova-*, mistral.mistral-large-*):
+//
+//   - toolResult.status "error" is sent for Claude and Nova only; for the
+//     rest a failed tool result goes out as a plain result (its text still
+//     carries the error).
+//   - ToolRequired becomes toolChoice {any:{}} for Claude, Nova and Mistral
+//     Large only; elsewhere it is left out, which is auto, because Converse
+//     has no other way to force a call and the member would fail the whole
+//     request. ToolNamed is sent to every family (see toolConfig).
+//   - Claude takes only auto or none tool choice with thinking on, as on
+//     Messages; forcing a tool then is an ErrInvalidRequest on "tool_choice".
+
 // family is the model vendor, which decides the model-specific fields.
 type family uint8
 
@@ -48,7 +63,7 @@ func familyOf(model string) family {
 		model = model[i+1:]
 	}
 	switch {
-	case strings.Contains(model, "anthropic."):
+	case strings.Contains(model, "anthropic."), strings.Contains(model, "claude"):
 		return familyAnthropic
 	case strings.Contains(model, "amazon.nova-2"):
 		return familyNova2
@@ -60,6 +75,25 @@ func familyOf(model string) family {
 		return familyGPTOSS
 	}
 	return familyOther
+}
+
+// takesToolStatus reports whether toolResult.status is documented for the
+// model: only Claude 3 and 4 and Nova; the others may reject the member.
+func (f family) takesToolStatus() bool {
+	return f == familyAnthropic || f == familyNova || f == familyNova2
+}
+
+// takesAnyToolChoice reports whether toolChoice.any is known to work:
+// Claude, Nova and Mistral Large. Other families, Mistral Small and
+// Mixtral included, answer 400 to it.
+func (f family) takesAnyToolChoice(model string) bool {
+	if f == familyAnthropic || f == familyNova || f == familyNova2 {
+		return true
+	}
+	if i := strings.LastIndexByte(model, '/'); i >= 0 {
+		model = model[i+1:]
+	}
+	return f == familyMistral && strings.Contains(model, "mistral.mistral-large-")
 }
 
 // baseModel strips what varies between ways of naming one model: an ARN's
@@ -146,7 +180,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 			w.System = append(w.System, SystemBlock{CachePoint: cp})
 		}
 	}
-	c := converter{model: r.Model}
+	c := converter{model: r.Model, fam: fam}
 	if err := c.messages(w, r.Messages); err != nil {
 		return nil, err
 	}
@@ -156,6 +190,10 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	fields := map[string]jsontext.Value{}
 	if err := reasoning(fields, &ic, r, fam); err != nil {
 		return nil, err
+	}
+	if tc := w.ToolConfig; tc != nil && tc.ToolChoice != nil && fam == familyAnthropic && fields["thinking"] != nil && r.Reasoning.Effort != fantasy.EffortNone {
+		// Claude allows only auto or none with thinking, as on Messages.
+		return nil, invalid("tool_choice", "Claude allows only auto or none tool choice with thinking on (the Messages API rule); turn reasoning off or do not force a tool")
 	}
 	if r.TopK != nil {
 		topK(fields, *r.TopK, fam)
@@ -268,11 +306,19 @@ func toolConfig(w *Request, r *fantasy.Request, c *converter) error {
 		// auto is the default; leaving it out keeps models without
 		// toolChoice support working.
 	case fantasy.ToolRequired:
-		tc.ToolChoice = &ToolChoice{Any: &struct{}{}}
+		// Families that do not document any behave as auto: sending it
+		// would fail the whole request, and Converse offers no other way
+		// to force a call there.
+		if c.fam.takesAnyToolChoice(c.model) {
+			tc.ToolChoice = &ToolChoice{Any: &struct{}{}}
+		}
 	case fantasy.ToolNamed:
 		if ch.Name == "" {
 			return invalid("toolChoice", "named tool choice without a name")
 		}
+		// Sent to every family: the docs limit it to Claude 3 and Nova,
+		// but recorded runs show Ministral 3 and DeepSeek V3.2 accept it
+		// (testdata/cassettes/v2/converse-*/max_tokens_tool.json).
 		tc.ToolChoice = &ToolChoice{Tool: &SpecificTool{Name: ch.Name}}
 	default:
 		return invalid("toolChoice", "unknown tool choice mode")
@@ -281,7 +327,10 @@ func toolConfig(w *Request, r *fantasy.Request, c *converter) error {
 	return nil
 }
 
-// cachePoint maps a cache hint; TTLs round up to the API's 5m or 1h.
+// cachePoint maps a cache hint; TTLs round up to the API's 5m or 1h. The
+// ttl member is sent whenever the hint sets a TTL, whatever the model: the
+// default (no hint TTL) omits it, and a model without 1h caching answers
+// with its own error rather than being second-guessed here.
 func cachePoint(h *fantasy.CacheHint) *CachePoint {
 	switch {
 	case h == nil:
@@ -296,6 +345,7 @@ func cachePoint(h *fantasy.CacheHint) *CachePoint {
 
 type converter struct {
 	model      string
+	fam        family
 	toolBlocks bool     // the history has toolUse or toolResult blocks
 	toolNames  []string // distinct tool names in the history, in order
 	docs       int
@@ -413,7 +463,7 @@ func (c *converter) reasoning(r *fantasy.Reasoning) (ContentBlock, bool) {
 
 func (c *converter) toolResult(res *fantasy.ToolResult) (ContentBlock, error) {
 	tr := &ToolResultBlock{ToolUseID: res.CallID, Content: []ToolResultContent{}}
-	if res.IsError {
+	if res.IsError && c.fam.takesToolStatus() {
 		tr.Status = ToolResultError
 	}
 	for i := range res.Parts {

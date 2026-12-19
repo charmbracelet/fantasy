@@ -4,6 +4,8 @@ import (
 	"encoding/json/v2"
 	"slices"
 	"testing"
+
+	"charm.land/fantasy/v2"
 )
 
 func TestParseAWSError(t *testing.T) {
@@ -77,4 +79,23 @@ func FuzzStringArray(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, in []byte) { checkStringArray(t, in) })
+}
+
+// TestExceptionKindStreamForms: the in-stream (lower-camel) names classify
+// like the HTTP ones.
+func TestExceptionKindStreamForms(t *testing.T) {
+	for _, c := range []struct {
+		code, msg string
+		want      fantasy.ErrorKind
+	}{
+		{"modelErrorException", "The model returned an error", fantasy.ErrTransient},
+		{"ModelErrorException", "", fantasy.ErrTransient},
+		{"validationException", "input length and max_tokens exceed context limit: 1 + 2 > 3", fantasy.ErrContextOverflow},
+		{"validationException", "prompt is too long: 210000 tokens > 200000 maximum", fantasy.ErrContextOverflow},
+		{"validationException", "bad field", fantasy.ErrInvalidRequest},
+	} {
+		if got := exceptionKind(c.code, c.msg); got != c.want {
+			t.Errorf("%s %q: %v, want %v", c.code, c.msg, got, c.want)
+		}
+	}
 }

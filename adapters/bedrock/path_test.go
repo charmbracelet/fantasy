@@ -118,6 +118,10 @@ func TestClassifyStatus(t *testing.T) {
 	}{
 		{429, "ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/", `{"message":"Too many tokens"}`, fantasy.ErrRateLimit, "ThrottlingException", "Too many tokens"},
 		{400, "ValidationException", `{"message":"prompt is too long: 200001 tokens > 200000 maximum"}`, fantasy.ErrContextOverflow, "ValidationException", "prompt is too long: 200001 tokens > 200000 maximum"},
+		{400, "ValidationException", `{"message":"The model returned the following errors: input length and max_tokens exceed context limit: 190000 + 32000 > 200000"}`, fantasy.ErrContextOverflow, "ValidationException", "The model returned the following errors: input length and max_tokens exceed context limit: 190000 + 32000 > 200000"},
+		{400, "", `{"message":"input length and max_tokens exceed context limit: 190000 + 32000 > 200000"}`, fantasy.ErrContextOverflow, "", "input length and max_tokens exceed context limit: 190000 + 32000 > 200000"},
+		{400, "ValidationException", `{"message":"max_tokens must be positive"}`, fantasy.ErrInvalidRequest, "ValidationException", "max_tokens must be positive"},
+		{424, "ModelErrorException:http://internal.amazon.com/coral/com.amazon.bedrock/", `{"message":"The model returned an error","originalStatusCode":500}`, fantasy.ErrTransient, "ModelErrorException", "The model returned an error"},
 		{403, "", `{"Message":"Invalid API Key format"}`, fantasy.ErrAuth, "", "Invalid API Key format"},
 		{404, "ResourceNotFoundException", `{"message":"no model"}`, fantasy.ErrNotFound, "ResourceNotFoundException", "no model"},
 		{503, "ServiceUnavailableException", `{"message":"busy"}`, fantasy.ErrOverloaded, "ServiceUnavailableException", "busy"},

@@ -398,6 +398,12 @@ func TestClientHTTPErrors(t *testing.T) {
 		{400, `{"error":"The prompt is too long: 200000, model maximum context length: 131072"}`, fantasy.ErrContextOverflow, "", "", "The prompt is too long: 200000, model maximum context length: 131072"},
 		{400, `[{"error":{"code":400,"message":"bad schema","status":"INVALID_ARGUMENT"}}]`, fantasy.ErrInvalidRequest, "400", "", "bad schema"},
 		{502, `<html>bad gateway</html>`, fantasy.ErrTransient, "", "", "<html>bad gateway</html>"},
+		// OpenAI types a 503 "server_error"; the status makes it overloaded,
+		// while a 500 with the same type stays transient.
+		{503, `{"error":{"message":"The server is overloaded","type":"server_error","param":null,"code":null}}`, fantasy.ErrOverloaded, "server_error", "", "The server is overloaded"},
+		{503, `{"error":{"message":"Slow down","type":"server_error","code":"internal_error"}}`, fantasy.ErrOverloaded, "internal_error", "", "Slow down"},
+		{500, `{"error":{"message":"The server had an error","type":"server_error","param":null,"code":null}}`, fantasy.ErrTransient, "server_error", "", "The server had an error"},
+		{504, `{"error":{"message":"gateway timeout","type":"server_error"}}`, fantasy.ErrTransient, "server_error", "", "gateway timeout"},
 		{404, `{"message":"model not found","type":"not_found_error"}`, fantasy.ErrNotFound, "not_found_error", "", "model not found"},
 		// Gateways out of money may say so only in the message, under any
 		// status; a recognized code or type still wins.

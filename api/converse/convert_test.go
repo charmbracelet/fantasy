@@ -50,7 +50,7 @@ func TestConvert(t *testing.T) {
 				Messages: []fantasy.Message{fantasy.User("hi")}},
 			`{"messages":[{"role":"user","content":[{"text":"hi"}]}],"system":[{"text":"sys <b>&"},{"cachePoint":{"type":"default"}}],"inferenceConfig":{"maxTokens":10,"temperature":0.5,"topP":0.9,"stopSequences":["7"]}}`},
 		{"tools with cache and required choice",
-			fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")},
+			fantasy.Request{Model: "us.amazon.nova-pro-v1:0", Messages: []fantasy.Message{fantasy.User("hi")},
 				Tools:      []fantasy.ToolSpec{{Name: "add", Description: "Add.", Schema: schema, Cache: &fantasy.CacheHint{TTL: time.Hour}}, {Name: "x"}},
 				ToolChoice: fantasy.ToolChoice{Mode: fantasy.ToolRequired}},
 			`{"messages":[{"role":"user","content":[{"text":"hi"}]}],"toolConfig":{"tools":[{"toolSpec":{"name":"add","description":"Add.","inputSchema":{"json":{"type":"object","properties":{"a":{"type":"integer"}}}}}},{"cachePoint":{"type":"default","ttl":"1h"}},{"toolSpec":{"name":"x","inputSchema":{"json":{"type":"object"}}}}],"toolChoice":{"any":{}}}}`},
@@ -154,7 +154,7 @@ func TestConvertHistoryToolStubs(t *testing.T) {
 		{"no tool blocks", history[:1], nil, fantasy.ToolAuto, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := convert(t, &fantasy.Request{Model: "m", Messages: tc.msgs, Tools: tc.tools, ToolChoice: fantasy.ToolChoice{Mode: tc.choice}})
+			got := convert(t, &fantasy.Request{Model: "us.amazon.nova-pro-v1:0", Messages: tc.msgs, Tools: tc.tools, ToolChoice: fantasy.ToolChoice{Mode: tc.choice}})
 			_, cfg, _ := strings.Cut(got, `"toolConfig":`)
 			if cfg != "" {
 				cfg = `"toolConfig":` + strings.TrimSuffix(cfg, "}")

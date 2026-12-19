@@ -233,6 +233,17 @@ func TestAccumulatorRestart(t *testing.T) {
 	}
 }
 
+// TestAccumulatorFinishMessage: the finish event's explanation reaches the
+// Response next to FinishRaw.
+func TestAccumulatorFinishMessage(t *testing.T) {
+	var a Accumulator
+	a.Add(Event{Kind: EventStart, Info: &ResponseInfo{ID: "r"}})
+	a.Add(Event{Kind: EventFinish, Finish: FinishUnknown, Info: &ResponseInfo{FinishRaw: "MALFORMED_FUNCTION_CALL", FinishMessage: "bad call"}})
+	if r := a.Response(); r.Info.FinishRaw != "MALFORMED_FUNCTION_CALL" || r.Info.FinishMessage != "bad call" || r.Finish != FinishUnknown {
+		t.Errorf("%+v", r.Info)
+	}
+}
+
 func TestKeepaliveIgnoredByCollect(t *testing.T) {
 	text := TextPart("hi")
 	r, err := Collect(stream(

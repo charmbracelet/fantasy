@@ -50,10 +50,20 @@ func (f *fast) event(data []byte, e *StreamEvent) bool {
 	if f.peek() != '{' {
 		return false // null and non-objects: jsontext decides
 	}
+	// As in StreamEvent.decode: members after an unhandled type are skipped,
+	// and the event keeps its Type alone. A member that fails before type
+	// has been seen makes the event decline (f.bad), so the jsontext path,
+	// which holds such members until type is known, decides.
+	unknown := false
 	for k, ok := f.first(); ok; k, ok = f.next() {
+		if unknown {
+			f.skip()
+			continue
+		}
 		switch string(k) {
 		case "type":
 			e.Type = f.name()
+			unknown = e.Type != "" && !knownEvent(e.Type)
 		case "delta":
 			e.Delta = f.text()
 		case "output_index":
@@ -79,6 +89,9 @@ func (f *fast) event(data []byte, e *StreamEvent) bool {
 		}
 	}
 	f.peek()
+	if unknown && !f.bad {
+		*e = StreamEvent{Type: e.Type}
+	}
 	return !f.bad && f.i == len(f.b)
 }
 

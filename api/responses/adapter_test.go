@@ -26,7 +26,7 @@ func reply(status int, ctype, body string) funcRT {
 }
 
 func testRequest() *fantasy.Request {
-	return &fantasy.Request{Model: "m", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}}
+	return &fantasy.Request{Model: "m", MaxTokens: 16, Messages: []fantasy.Message{fantasy.User("hi")}}
 }
 
 // TestAdapterErrorWrapped: Adapter.Error returning a *fantasy.Error inside

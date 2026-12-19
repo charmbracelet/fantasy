@@ -271,6 +271,7 @@ func (l *lm) Stream(ctx context.Context, call v1.Call) (v1.StreamResponse, error
 						info.Trailer = ev.Info.Trailer
 					}
 					info.FinishRaw = ev.Info.FinishRaw
+					info.FinishMessage = ev.Info.FinishMessage
 				}
 				if l.meta != nil {
 					l.meta(info, usage)

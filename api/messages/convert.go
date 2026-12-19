@@ -151,6 +151,9 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	if err := thinking(w, r, opts); err != nil {
 		return nil, err
 	}
+	if err := checkThinkingToolChoice(w); err != nil {
+		return nil, err
+	}
 	if r.Output != nil {
 		if w.OutputConfig == nil {
 			w.OutputConfig = &OutputConfig{}
@@ -223,6 +226,19 @@ func thinking(w *Request, r *fantasy.Request, opts *Options) error {
 		return invalid("max_tokens", "max_tokens must exceed the thinking budget")
 	}
 	w.Thinking = &Thinking{Type: "enabled", BudgetTokens: budget, Display: opts.ThinkingDisplay}
+	return nil
+}
+
+// checkThinkingToolChoice rejects forcing a tool while thinking is on: the
+// API answers 400 to tool_choice any or tool then. Failing here, rather
+// than quietly downgrading to auto, keeps a forced call from being ignored.
+func checkThinkingToolChoice(w *Request) error {
+	if w.Thinking == nil || w.Thinking.Type == "disabled" || w.ToolChoice == nil {
+		return nil
+	}
+	if t := w.ToolChoice.Type; t == "any" || t == "tool" {
+		return invalid("tool_choice", "the Messages API allows only auto or none tool choice with thinking on; turn reasoning off or do not force a tool")
+	}
 	return nil
 }
 

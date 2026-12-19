@@ -27,10 +27,11 @@ func exceptionKind(code, message string) fantasy.ErrorKind {
 		return fantasy.ErrRateLimit
 	case "serviceunavailable", "modelnotready":
 		return fantasy.ErrOverloaded
-	case "modelstreamerror", "internalserver", "modeltimeout", "internalfailure":
+	case "modelstreamerror", "internalserver", "modeltimeout", "internalfailure",
+		"modelerror": // 424: the model failed upstream; a retry may succeed
 		return fantasy.ErrTransient
 	case "validation":
-		if strings.Contains(strings.ToLower(message), "too long") {
+		if strings.Contains(strings.ToLower(message), "too long") || contextOverflow(message) {
 			return fantasy.ErrContextOverflow
 		}
 		return fantasy.ErrInvalidRequest
@@ -41,7 +42,19 @@ func exceptionKind(code, message string) fantasy.ErrorKind {
 	case "servicequotaexceeded":
 		return fantasy.ErrQuota
 	}
+	if contextOverflow(message) {
+		return fantasy.ErrContextOverflow // an untyped body still names the cause
+	}
 	return fantasy.ErrUnknown
+}
+
+// contextOverflow reports whether a message carries one of the phrases
+// api/messages recognises as a Claude context overflow: "prompt is too long"
+// and "input length and max_tokens exceed context limit". Bedrock forwards
+// the model's wording, sometimes under a body that names no exception.
+func contextOverflow(message string) bool {
+	m := strings.ToLower(message)
+	return strings.Contains(m, "prompt is too long") || strings.Contains(m, "exceed context limit")
 }
 
 // Folded forms of the case-insensitive member names (see looseName).

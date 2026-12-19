@@ -21,6 +21,9 @@ func errorKind(kind fantasy.ErrorKind, typ, msg string) fantasy.ErrorKind {
 	case "not_found_error":
 		return fantasy.ErrNotFound
 	case "request_too_large":
+		// 413: the request body exceeds the 32 MB limit, not the context
+		// window. It stays ErrContextOverflow: either way the caller must
+		// shrink the request, which is what that kind tells it to do.
 		return fantasy.ErrContextOverflow
 	case "billing_error":
 		return fantasy.ErrQuota

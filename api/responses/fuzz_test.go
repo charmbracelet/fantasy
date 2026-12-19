@@ -297,12 +297,20 @@ func FuzzStreamEvent(f *testing.F) {
 		if json.Unmarshal(data, &ref) != nil {
 			return // the hand decoder is more lenient (duplicates, numeric codes, bare errors)
 		}
+		var dec eventDecoder
+		var got StreamEvent
+		if ref.Type != "" && !knownEvent(ref.Type) {
+			// The hand decoder skips what follows an unhandled type, so only
+			// the type is comparable (members before it are still read).
+			if err := dec.decode(data, &got); err != nil || got.Type != ref.Type {
+				t.Fatalf("unhandled type: %v, type %q, want %q\n%s", err, got.Type, ref.Type, data)
+			}
+			return
+		}
 		wantItem, ok := itemRef(ref.Item, false)
 		if !ok {
 			return
 		}
-		var dec eventDecoder
-		var got StreamEvent
 		if err := dec.decode(data, &got); err != nil {
 			t.Fatalf("reflective ok, hand decoder failed: %v\n%s", err, data)
 		}

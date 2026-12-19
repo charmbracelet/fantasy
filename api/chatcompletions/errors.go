@@ -168,6 +168,11 @@ func statusError(se *transport.StatusError) *fantasy.Error {
 	}
 	fe := se.Classify(API, "", msg)
 	classify(fe, e)
+	// OpenAI types its 503 "server_error"; the status says the service is
+	// unavailable, which is what ErrOverloaded means (retryable either way).
+	if se.Status == 503 && fe.Kind == fantasy.ErrTransient {
+		fe.Kind = fantasy.ErrOverloaded
+	}
 	return fe
 }
 

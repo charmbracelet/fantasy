@@ -158,14 +158,53 @@ type Dog struct {
 	Breed string `json:"breed"`
 }
 
-resp, err := fantasy.Generate(ctx, model, &fantasy.Request{
-	Model:    "gemini-3.1-flash-lite",
-	Messages: []fantasy.Message{fantasy.User("Describe a cute dog.")},
-	Output:   &fantasy.OutputSchema{Name: "dog", Schema: schema.For[Dog]()},
+res, err := object.Generate[Dog](ctx, model, object.Call{
+	Request: fantasy.Request{
+		Model:    "gemini-3.1-flash-lite",
+		Messages: []fantasy.Message{fantasy.User("Describe a cute dog.")},
+	},
+	Name:     "dog",
+	Attempts: 2,
 })
-var dog Dog
-err = json.Unmarshal([]byte(resp.Text()), &dog)
+// res.Object is a Dog; res.Raw is the model's exact JSON; res.Usage sums all attempts.
 ```
+
+Want progressive partials as they arrive, or a runtime schema with no Go struct?
+
+```go
+stream := object.Stream[Dog](ctx, model, call)
+for partial, err := range stream.Partial() { /* progressively filled Dog */ }
+final, err := stream.Result()
+
+val, err := object.GenerateValue(ctx, model, object.Call{Request: req, Schema: runtimeSchema})
+```
+
+## Server-direction codecs
+
+Every wire API package (`chatcompletions`, `messages`, `responses`, `generatecontent`, `converse`) also runs in reverse for gateways: `DecodeRequest`, `EncodeResponse`, `EncodeError`, and `NewStreamEncoder` (plus `bedrock.NewEventStreamWriter` for Converse binary framing).
+
+```go
+req, err := chatcompletions.DecodeRequest(body)
+enc := chatcompletions.NewStreamEncoder(w, chatcompletions.StreamOptions{Usage: true})
+for ev, err := range upstream.Stream(ctx, req) {
+	if err != nil { enc.Fail(err); break }
+	switch ev.Kind {
+	case fantasy.EventStart:  enc.Start(*ev.Info)
+	case fantasy.EventFinish: enc.Finish(ev)
+	default:                  enc.Event(ev)
+	}
+}
+```
+
+## Separate modules
+
+The core module is stdlib-only. Heavy or optional integrations live in nested modules so nothing links them unless imported:
+
+- `adapters/bedrock/awsauth` — AWS SigV4 credential loading
+- `adapters/vertex/googleauth` — Google ADC token source
+- `transport/brotli` — Brotli and RFC 9842 shared-dictionary request compression
+- `modelcatalog` — maps a Charm Catwalk v3 catalog onto `fantasy.ReasoningConfig` and `transport.Client.Compress`
+- `v1compat` — implements v1 `fantasy.LanguageModel` over a v2 `fantasy.Model`
 
 ## Middleware
 

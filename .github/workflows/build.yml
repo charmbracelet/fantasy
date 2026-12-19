@@ -48,7 +48,7 @@ jobs:
       # go vet with and without the live tag; the live build only compiles.
       - name: Vet
         run: |
-          for m in . adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat; do
+          for m in . adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat modelcatalog; do
             (cd "$m" && go vet ./... && go vet -tags live ./...)
           done
           # The benchmark harness measures peak memory with getrusage, which
@@ -66,7 +66,7 @@ jobs:
           go test -count=1 ./internal/gates -run 'TestStdlibOnly|TestNoDeadCodeKillers|TestTestSupportStaysInTests'
           go test -count=1 ./internal/cassette -run 'TestNoSecrets|TestNoStagingHosts|TestLoadAll|TestRecordReplay'
           go test -count=1 ./internal/benchfixture -run 'TestRecorded'
-          for m in adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat; do
+          for m in adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat modelcatalog; do
             (cd "$m" && go test -race -count=1 ./...)
           done
           if [ "$RUNNER_OS" != "Windows" ]; then

@@ -197,8 +197,8 @@ func TestBinarySize(t *testing.T) {
 // TestObjectOverChatcompletions bounds what package object adds to a
 // program that already talks to a model: the same chat-completions
 // client, plus Call and Generate[T] for a two-field struct, ModeAuto.
-// Measured 671 KiB over chatcompletions (999 KiB over the bare net/http
-// baseline against chatcompletions' 328; budgets 700 and 1040). Most of it is not object's own: decoding a reply
+// Measured 689 KiB over chatcompletions (1017 KiB over the bare net/http
+// baseline against chatcompletions' 328; budgets 720 and 1060). Most of it is not object's own: decoding a reply
 // into T with encoding/json/v2 links its reflective arshal machinery,
 // about 540 KiB for any program that unmarshals into a struct (a bare
 // json.Unmarshal into the same struct measures +540 KiB, and the
@@ -206,6 +206,12 @@ func TestBinarySize(t *testing.T) {
 // generator, jsonrepair, the partial-JSON closer and the validator, adds
 // about 150 KiB on top (file size of otherwise identical programs). The
 // limit leaves 4% headroom.
+// valueBudget bounds GenerateValue alone: no Go type is decoded, so
+// neither encoding/json/v2's reflective arshal nor the schema generator
+// is linked. Measured 168 KiB over chatcompletions, against 689 for Generate[T]; before it
+// stopped using json.Unmarshal and the schema generator it was about the same.
+const valueBudget = 176 << 10
+
 func TestObjectOverChatcompletions(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds binaries")
@@ -216,14 +222,18 @@ func TestObjectOverChatcompletions(t *testing.T) {
 		goCmd(t, ".", "build", "-trimpath", "-ldflags=-s -w", "-o", out, "./testdata/size/"+name)
 		return sectionBytes(t, out)
 	}
-	base, obj := size("baseline"), size("object")
-	over := obj - size("chatcompletions")
-	t.Logf("object: baseline + %d KiB (budget 1040), %d KiB over chatcompletions (budget 700)", (obj-base)>>10, over>>10)
-	if obj-base > 1040<<10 {
-		t.Errorf("object is %d KiB over the baseline, budget 1040 KiB", (obj-base)>>10)
+	base, obj, cc := size("baseline"), size("object"), size("chatcompletions")
+	over := obj - cc
+	val := size("objectvalue") - cc
+	t.Logf("object: baseline + %d KiB (budget 1060), %d KiB over chatcompletions (budget 720); GenerateValue only: %d KiB over (budget %d)", (obj-base)>>10, over>>10, val>>10, valueBudget>>10)
+	if val > valueBudget {
+		t.Errorf("GenerateValue adds %d KiB to chatcompletions, over the %d KiB budget: it must not link encoding/json/v2's reflection", val>>10, valueBudget>>10)
 	}
-	if over > 700<<10 {
-		t.Errorf("object adds %d KiB to chatcompletions, over the 700 KiB budget", over>>10)
+	if obj-base > 1060<<10 {
+		t.Errorf("object is %d KiB over the baseline, budget 1060 KiB", (obj-base)>>10)
+	}
+	if over > 720<<10 {
+		t.Errorf("object adds %d KiB to chatcompletions, over the 720 KiB budget", over>>10)
 	}
 }
 

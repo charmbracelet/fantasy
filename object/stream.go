@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"runtime"
 	"strings"
 
 	"charm.land/fantasy/v2"
@@ -15,18 +16,25 @@ import (
 // The three methods read one underlying stream: an item goes to whichever
 // call pulled it, so drive it with one of Partial and Events, then call
 // Result, which drains whatever is left and reports the outcome. A
-// consumer that stops early and does not call Result should call Close.
+// consumer that stops early may call Close; one that forgets does not leak
+// the call's goroutine and response: they are released when the
+// StreamResult is garbage collected, but a Close frees them at once.
 type StreamResult[T any] struct {
 	ctx context.Context
 	m   fantasy.Model
 	c   Call
+	st  *streamState[T]
+}
 
-	started bool
-	done    bool
-	next    func() (item, bool)
-	stop    func()
-	res     *Result[T]
-	err     error
+// streamState is everything the call's coroutine touches. The coroutine
+// holds it, never the StreamResult, so an abandoned StreamResult can be
+// collected and its cleanup can stop the coroutine.
+type streamState[T any] struct {
+	next func() (item, bool)
+	stop func()
+	done bool
+	res  *Result[T]
+	err  error
 }
 
 // item is what one pull delivers: an event, or an error that ended the
@@ -36,7 +44,9 @@ type item struct {
 	srcErr  error  // the model's stream failed
 	foldErr error  // the reply cannot be folded into an object
 	doc     []byte // the closed document, valid until the next pull
-	changed bool
+	changed bool   // doc differs from the last item's
+	restart bool   // a new attempt began: earlier partials no longer apply
+	final   bool   // the attempt finished; doc is what it ended with
 }
 
 // Stream is Generate with progress: it sends the call and folds the
@@ -48,53 +58,63 @@ func Stream[T any](ctx context.Context, m fantasy.Model, c Call) *StreamResult[T
 
 // start launches the call as a coroutine the consumers pull from.
 func (s *StreamResult[T]) start() {
-	if s.started {
+	if s.st != nil {
 		return
 	}
-	s.started = true
+	st := &streamState[T]{}
+	s.st = st
 	t, err := prepare[T](s.m, s.c)
 	if err != nil {
-		s.err, s.done = err, true
+		st.err, st.done = err, true
 		return
 	}
-	d := t.d
+	ctx, d := s.ctx, t.d
 	f := &fold{d: d, toolIdx: -1}
 	var yield func(item) bool
 	d.begin = f.begin
 	d.event = func(ev fantasy.Event) bool { return yield(f.add(ev)) }
 	d.fault = func(err error) { yield(item{srcErr: err}) }
-	s.next, s.stop = iter.Pull(iter.Seq[item](func(y func(item) bool) {
+	st.next, st.stop = iter.Pull(iter.Seq[item](func(y func(item) bool) {
 		yield = y
-		out, err := d.run(s.ctx)
+		out, err := d.run(ctx)
 		if err != nil {
-			s.err = err
+			st.err = err
 			return
 		}
-		s.res = t.result(out)
+		st.res = t.result(out)
 	}))
+	runtime.AddCleanup(s, func(st *streamState[T]) {
+		if !st.done {
+			st.done = true
+			st.stop()
+		}
+	}, st)
 }
 
 // pulled returns the next item; false means the call has ended.
 func (s *StreamResult[T]) pulled() (item, bool) {
 	s.start()
-	if s.done {
+	st := s.st
+	if st.done {
 		return item{}, false
 	}
-	it, ok := s.next()
+	it, ok := st.next()
 	if !ok {
-		s.done = true
-		s.stop()
+		st.done = true
+		st.stop()
 	}
 	return it, ok
 }
 
-// Close ends a call the consumer abandoned. It is not needed after Result.
+// Close ends a call the consumer abandoned and releases its response. The
+// outcome is then an error that matches context.Canceled. It is not needed
+// after Result.
 func (s *StreamResult[T]) Close() {
-	if s.started && !s.done {
-		s.done = true
-		s.stop()
-		if s.err == nil && s.res == nil {
-			s.err = &Error{Cause: context.Canceled}
+	if st := s.st; st != nil && !st.done {
+		st.done = true
+		st.stop() // the coroutine unwinds, recording its error
+		if st.err == nil && st.res == nil {
+			st.err = &Error{Cause: stopped{}}
 		}
 	}
 }
@@ -108,8 +128,8 @@ func (s *StreamResult[T]) Events() iter.Seq2[fantasy.Event, error] {
 		for {
 			it, ok := s.pulled()
 			if !ok {
-				if s.err != nil && s.next == nil {
-					yield(fantasy.Event{}, s.err)
+				if s.st.err != nil && s.st.next == nil {
+					yield(fantasy.Event{}, s.st.err)
 				}
 				return
 			}
@@ -126,54 +146,73 @@ func (s *StreamResult[T]) Events() iter.Seq2[fantasy.Event, error] {
 	}
 }
 
-// Partial yields the object as far as it is known, each time it grows:
-// the first value is the empty object, then every complete member and
-// element, never a half-written string or number. A value is yielded only
-// when its JSON differs from the last one's. After a retry the partials
-// start over.
+// Partial decoding is throttled so its cost stays linear in the reply:
+// each decode reads the whole document, so decoding after every delta
+// would be quadratic. Documents up to partialAlways bytes are decoded at
+// every change; beyond that a value is decoded when the document has grown
+// by a quarter since the last decode, and always when the attempt ends.
+const partialAlways = 4096
+
+// Partial yields the object as far as it is known: the first value is the
+// empty object, then every complete member and element, never a
+// half-written string or number. A value is yielded only when its JSON
+// differs from the last one's. Of a large document (over 4 KiB) it yields
+// only each 25% of growth, and the final state, so a stream of many small
+// deltas costs a linear, not quadratic, amount of decoding. After a retry
+// the partials start over.
 //
 // Failures are yielded as (zero, err), not dropped: a reply that cannot
-// be folded into an object (invalid JSON, a member the schema forbids), a
-// partial that does not decode into T, and an error that ends the
-// model's stream. Partials are not checked for required members, which
-// arrive late; Result is the authority on the final object.
+// be folded into an object, a partial that does not decode into T, and an
+// error that ends the model's stream. Partials follow Result's rule for
+// prose around the object: where the attempt's Repair (the mode's default
+// or Call.Repair) could strip it, the object is found inside it; with no
+// repair (native mode by default, or with DisableRepair) the reply must be exactly
+// the JSON, and anything else is an error. Partials are not checked for
+// required members, which arrive late, nor Call.Validate; Result is the
+// authority on the final object.
 func (s *StreamResult[T]) Partial() iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		var zero T
-		last := ""
+		last, lastErr := -1, ""
+		decode1 := func(doc []byte) bool { // false: stop
+			var t T
+			if err := decode(doc, &t); err != nil {
+				// The same failure on every later decode is told once.
+				if msg := err.Error(); msg != lastErr {
+					lastErr = msg
+					return yield(zero, err)
+				}
+				return true
+			}
+			lastErr = ""
+			return yield(t, nil)
+		}
 		for {
 			it, ok := s.pulled()
 			if !ok {
-				if s.err != nil && s.next == nil {
-					yield(zero, s.err)
+				if s.st.err != nil && s.st.next == nil {
+					yield(zero, s.st.err)
 				}
 				return
 			}
+			if it.restart {
+				last = -1
+			}
+			cont := true
 			switch {
 			case it.srcErr != nil:
-				if !yield(zero, it.srcErr) {
-					return
-				}
+				cont = yield(zero, it.srcErr)
 			case it.foldErr != nil:
-				if !yield(zero, it.foldErr) {
-					return
-				}
-			case it.changed:
-				var t T
-				if err := decode(it.doc, &t); err != nil {
-					// The same failure on every later delta is told once.
-					if msg := err.Error(); msg != last {
-						last = msg
-						if !yield(zero, err) {
-							return
-						}
-					}
-					continue
-				}
-				last = ""
-				if !yield(t, nil) {
-					return
-				}
+				cont = yield(zero, it.foldErr)
+			case it.final && it.doc != nil && len(it.doc) != last:
+				last = len(it.doc)
+				cont = decode1(it.doc)
+			case it.changed && !it.final && (len(it.doc) <= partialAlways || len(it.doc) >= last+last/4):
+				last = len(it.doc)
+				cont = decode1(it.doc)
+			}
+			if !cont {
+				return
 			}
 		}
 	}
@@ -187,13 +226,14 @@ func (s *StreamResult[T]) Result() (*Result[T], error) {
 			break
 		}
 	}
-	if s.res == nil && s.err == nil {
-		s.err = &Error{Cause: errors.New("object: the call ended without a result")}
+	st := s.st
+	if st.res == nil && st.err == nil {
+		st.err = &Error{Cause: errors.New("object: the call ended without a result")}
 	}
-	if s.err != nil {
-		return nil, s.err
+	if st.err != nil {
+		return nil, st.err
 	}
-	return s.res, nil
+	return st.res, nil
 }
 
 // fold turns the events of the attempts into closed partial documents.
@@ -201,9 +241,11 @@ type fold struct {
 	d       *driver
 	cl      *closer
 	mode    Mode
+	open    byte // the byte that starts the root value, to skip prose before it; 0 for none
 	toolIdx int  // stream index of the object tool's call, or -1
 	opened  bool // the reply's first bracket has arrived
 	failed  bool // the closer failed; the fold stops
+	restart bool // the next item opens an attempt
 }
 
 func (f *fold) begin(mode Mode) {
@@ -212,17 +254,35 @@ func (f *fold) begin(mode Mode) {
 	} else {
 		f.cl.reset()
 	}
-	f.mode, f.toolIdx, f.opened, f.failed = mode, -1, false, false
+	f.mode, f.toolIdx, f.opened, f.failed, f.restart = mode, -1, false, false, true
+	// Where Result could repair prose away, the fold finds the object in
+	// it; where it could not, the reply must be exactly the document.
+	tolerant := f.d.repairFor(mode) != nil
+	f.cl.strict, f.open = !tolerant, 0
+	switch {
+	case !tolerant:
+	case f.d.shape.kinds == kObject:
+		f.open = '{'
+	case f.d.shape.kinds == kArray:
+		f.open = '['
+	}
 }
 
 func (f *fold) add(ev fantasy.Event) item {
-	it := item{ev: ev}
+	it := item{ev: ev, restart: f.restart}
+	f.restart = false
 	var delta string
 	switch ev.Kind {
 	case fantasy.EventPartStart:
 		if f.mode == ModeTool && f.toolIdx < 0 && ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall &&
 			ev.Part.ToolCall != nil && ev.Part.ToolCall.Name == f.d.name {
 			f.toolIdx = ev.Index
+		}
+		return it
+	case fantasy.EventFinish:
+		if !f.failed {
+			it.final = true
+			it.doc, _ = f.cl.closed()
 		}
 		return it
 	case fantasy.EventTextDelta:
@@ -241,9 +301,9 @@ func (f *fold) add(ev fantasy.Event) item {
 	if f.failed {
 		return it
 	}
-	if !f.opened {
+	if !f.opened && f.open != 0 {
 		// Prose or a code fence may precede the object.
-		i := strings.IndexByte(delta, f.d.open)
+		i := strings.IndexByte(delta, f.open)
 		if i < 0 {
 			return it
 		}

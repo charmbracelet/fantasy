@@ -28,9 +28,11 @@ import (
 //
 // A closer costs O(delta) per feed, however long the document: it keeps
 // the scanner state (open containers, how far the current token has been
-// verified) between calls. Bytes after the root value are ignored.
+// verified) between calls. Bytes after the root value are ignored, or an
+// error when strict is set.
 type closer struct {
-	root *shape // nil: any document
+	root   *shape // nil: any document
+	strict bool   // bytes after the root value are an error, not ignored
 
 	buf     []byte // fed bytes not yet consumed
 	off     int    // start of the unconsumed token in buf
@@ -41,6 +43,7 @@ type closer struct {
 	uval    uint16 // value of the \u escape being read
 	sur     uint8  // 1, 2: a high surrogate wants \u next; 3: reading the low half
 	utf     int    // bytes of the current string already checked as UTF-8
+	nst     uint8  // state of the number grammar for the current number
 	special bool   // the current string has an escape or a non-ASCII byte
 
 	state uint8
@@ -153,6 +156,9 @@ func (c *closer) run() error {
 		b := c.buf[c.off]
 		switch c.state {
 		case sDone:
+			if c.strict {
+				return c.fail("data after the document")
+			}
 			c.n += len(c.buf)
 			c.buf, c.off = c.buf[:0], 0
 			return nil
@@ -218,7 +224,7 @@ func (c *closer) run() error {
 func (c *closer) consume(n int) {
 	c.off += n
 	c.scanned = 0
-	c.esc, c.special, c.hex, c.utf, c.sur = false, false, 0, 0, 0
+	c.esc, c.special, c.hex, c.utf, c.sur, c.nst = false, false, 0, 0, 0, numStart
 }
 
 func (c *closer) top() *frame { return &c.stack[len(c.stack)-1] }
@@ -343,6 +349,9 @@ func (c *closer) str() (tok []byte, ok bool, err error) {
 			if !isHex(b) {
 				return nil, false, c.fail("invalid \\u escape")
 			}
+			if c.sur == 3 && (c.hex == 4 && b|0x20 != 'd' || c.hex == 3 && (b|0x20 < 'c' || b|0x20 > 'f')) {
+				return nil, false, c.fail("invalid surrogate pair") // the low half is \udc00 to \udfff
+			}
 			c.hex--
 			c.uval = c.uval<<4 | uint16(hexVal(b))
 			if c.hex == 0 && !c.surrogate() {
@@ -431,66 +440,99 @@ func isNumberByte(b byte) bool {
 	return '0' <= b && b <= '9' || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E'
 }
 
-// number scans a number token. One that touches the end of the buffer is
-// incomplete: more digits may follow.
+// number scans a number token, resuming where the last call stopped. One
+// that touches the end of the buffer is incomplete: more digits may
+// follow. Each byte is checked against the number grammar as it arrives,
+// so what no continuation can repair fails at once, however long the
+// token.
 func (c *closer) number() (tok []byte, ok bool, err error) {
 	i := c.off + c.scanned
 	for i < len(c.buf) && isNumberByte(c.buf[i]) {
+		if c.nst = numStep(c.nst, c.buf[i]); c.nst == numDead {
+			return nil, false, c.fail("invalid number %.40q", c.buf[c.off:i+1])
+		}
 		i++
 	}
-	tok = c.buf[c.off:i]
 	if i == len(c.buf) {
-		// Cut off: refuse what no continuation can repair. Long tokens
-		// wait for their end, which keeps this O(delta).
-		if len(tok) <= 64 && !validNumber(tok, true) {
-			return nil, false, c.fail("invalid number %.40q", tok)
-		}
 		c.scanned = i - c.off
 		return nil, false, nil
 	}
-	if !validNumber(tok, false) {
-		return nil, false, c.fail("invalid number %.40q", tok)
+	if !numFinal(c.nst) {
+		return nil, false, c.fail("invalid number %.40q", c.buf[c.off:i])
 	}
-	return tok, true, nil
+	return c.buf[c.off:i], true, nil
 }
 
-// validNumber checks the JSON number grammar. With prefix it accepts any
-// text some continuation completes: 1e, -, 0.
-func validNumber(b []byte, prefix bool) bool {
-	i := 0
-	// digits consumes digits; it fails on none, unless the text ends there
-	// and a prefix may.
-	digits := func() bool {
-		n := i
-		for i < len(b) && '0' <= b[i] && b[i] <= '9' {
-			i++
+// The states of the number grammar -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?.
+const (
+	numStart  uint8 = iota
+	numSign         // after -
+	numZero         // 0
+	numInt          // 1-9 then digits
+	numDot          // after .
+	numFrac         // digits after .
+	numExp          // after e
+	numExpSgn       // after e+ or e-
+	numExpDig       // exponent digits
+	numDead   uint8 = 255
+)
+
+// numStep moves the number grammar's state over b.
+func numStep(s, b byte) uint8 {
+	digit := '0' <= b && b <= '9'
+	switch s {
+	case numStart:
+		switch {
+		case b == '-':
+			return numSign
+		case b == '0':
+			return numZero
+		case digit:
+			return numInt
 		}
-		return i > n || prefix && i == len(b)
-	}
-	if i < len(b) && b[i] == '-' {
-		i++
-	}
-	if i < len(b) && b[i] == '0' {
-		i++
-	} else if !digits() {
-		return false
-	}
-	if i < len(b) && b[i] == '.' {
-		i++
-		if !digits() {
-			return false
+	case numSign:
+		switch {
+		case b == '0':
+			return numZero
+		case digit:
+			return numInt
+		}
+	case numZero, numInt:
+		switch {
+		case digit && s == numInt:
+			return numInt
+		case b == '.':
+			return numDot
+		case b == 'e' || b == 'E':
+			return numExp
+		}
+	case numDot, numFrac:
+		switch {
+		case digit:
+			return numFrac
+		case b == 'e' || b == 'E':
+			if s == numFrac {
+				return numExp
+			}
+		}
+	case numExp:
+		switch {
+		case b == '+' || b == '-':
+			return numExpSgn
+		case digit:
+			return numExpDig
+		}
+	case numExpSgn, numExpDig:
+		if digit {
+			return numExpDig
 		}
 	}
-	if i < len(b) && (b[i] == 'e' || b[i] == 'E') {
-		i++
-		if i < len(b) && (b[i] == '+' || b[i] == '-') {
-			i++
-		}
-		if !digits() {
-			return false
-		}
-	}
-	return i == len(b)
+	return numDead
+}
+
+// numFinal reports whether a number may end in state s.
+func numFinal(s uint8) bool {
+	return s == numZero || s == numInt || s == numFrac || s == numExpDig
 }
 
 // literal scans true, false or null. A literal is complete as soon as it

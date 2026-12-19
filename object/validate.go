@@ -3,27 +3,11 @@ package object
 import (
 	"bytes"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 )
-
-// decode strictly decodes one JSON value into out: members the target
-// does not have are errors, as in the agent's tool inputs. A
-// *jsontext.Value takes the bytes as they are.
-func decode(v jsontext.Value, out any) error {
-	if p, ok := out.(*jsontext.Value); ok {
-		*p = slices.Clone(v)
-		return nil
-	}
-	if err := json.Unmarshal(v, out, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("decode: %w", err)
-	}
-	return nil
-}
 
 // check validates v against the schema what encoding/json cannot say on
 // its own, with the rules of the agent's tool input validation: every
@@ -85,7 +69,9 @@ func (s *shape) walk(v jsontext.Value, p *path) error {
 				ok = true
 				break
 			}
-			first = cmpErr(first, err)
+			if first == nil {
+				first = err
+			}
 		}
 		if !ok {
 			if first == nil {
@@ -106,13 +92,15 @@ func (s *shape) walk(v jsontext.Value, p *path) error {
 		if s.items == nil {
 			return nil
 		}
-		var elems []jsontext.Value
-		if err := json.Unmarshal(v, &elems); err != nil {
-			return err
-		}
-		for i, e := range elems {
+		d := jsontext.NewDecoder(bytes.NewReader(v))
+		d.ReadToken()
+		for i := 0; d.PeekKind() != ']'; i++ {
+			e, err := d.ReadValue()
+			if err != nil {
+				return err
+			}
 			*p = append(*p, fmt.Sprintf("[%d]", i))
-			err := s.items.walk(bytes.TrimSpace(e), p)
+			err = s.items.walk(e, p)
 			*p = (*p)[:len(*p)-1]
 			if err != nil {
 				return err
@@ -122,34 +110,52 @@ func (s *shape) walk(v jsontext.Value, p *path) error {
 	return nil
 }
 
-func cmpErr(first, err error) error {
-	if first != nil {
-		return first
-	}
-	return err
-}
-
 func (s *shape) walkObject(v jsontext.Value, p *path) error {
-	var members map[string]jsontext.Value
-	if err := json.Unmarshal(v, &members); err != nil {
-		return err
-	}
-	var missing []string
-	for _, name := range s.required {
-		if _, ok := members[name]; !ok {
-			missing = append(missing, name)
+	if len(s.required) > 0 {
+		seen := make([]bool, len(s.required))
+		d := jsontext.NewDecoder(bytes.NewReader(v))
+		d.ReadToken()
+		for d.PeekKind() != '}' {
+			tok, err := d.ReadToken()
+			if err != nil {
+				return errNotJSON
+			}
+			name := tok.String() // before the next read voids the token
+			if d.SkipValue() != nil {
+				return errNotJSON
+			}
+			if i := slices.Index(s.required, name); i >= 0 {
+				seen[i] = true
+			}
+		}
+		var missing []string
+		for i, ok := range seen {
+			if !ok {
+				missing = append(missing, s.required[i])
+			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("%s: missing required member(s) %s", p, strings.Join(missing, ", "))
 		}
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("%s: missing required member(s) %s", p, strings.Join(missing, ", "))
-	}
-	for _, name := range slices.Sorted(maps.Keys(members)) {
+	d := jsontext.NewDecoder(bytes.NewReader(v))
+	d.ReadToken()
+	for d.PeekKind() != '}' {
+		tok, err := d.ReadToken()
+		if err != nil {
+			return errNotJSON
+		}
+		name := tok.String()
 		child, ok := s.member([]byte(name))
 		if !ok {
 			return fmt.Errorf("%s: unknown member %q", p, name)
 		}
+		val, err := d.ReadValue()
+		if err != nil {
+			return errNotJSON
+		}
 		*p = append(*p, name)
-		err := child.walk(bytes.TrimSpace(members[name]), p)
+		err = child.walk(val, p)
 		*p = (*p)[:len(*p)-1]
 		if err != nil {
 			return err

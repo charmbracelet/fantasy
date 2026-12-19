@@ -383,9 +383,17 @@ func TestStreamRetryAndFallback(t *testing.T) {
 		tool := streamTurn(chunks(profileJSON, 8), "object", fantasy.FinishToolCalls)
 		f := newFake(prose, tool)
 		s := Stream[profile](t.Context(), f, Call{Request: template(), Mode: ModeAuto})
-		got := collectPartials(t, s)
+		var got []profile
+		errs := 0
+		for p, err := range s.Partial() {
+			if err != nil {
+				errs++ // the native attempt's prose, which native mode would not accept
+				continue
+			}
+			got = append(got, p)
+		}
 		res, err := s.Result()
-		if err != nil || res.Attempts != 2 || len(got) < 4 || got[len(got)-1].Name != res.Object.Name || res.Usage != sum(2) {
+		if errs != 1 || err != nil || res.Attempts != 2 || len(got) < 4 || got[len(got)-1].Name != res.Object.Name || res.Usage != sum(2) {
 			t.Fatalf("%d partials, %+v, %v", len(got), res, err)
 		}
 		if rs := f.Requests(); len(rs) != 2 || rs[0].Output == nil || rs[1].ToolChoice.Mode != fantasy.ToolNamed {

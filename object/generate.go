@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
@@ -18,10 +19,12 @@ import (
 // package comment for modes, repair and retries.
 //
 // The error is always a *Error (errors.Is(err, ErrNoObject)), except for
-// a Call that cannot be sent at all: a type T with no schema, or a
-// schema this package cannot read, is a *fantasy.Error of kind
-// ErrInvalidRequest. A nil error means a decoded object: never a zero T
-// standing in for a failure.
+// a Call that cannot be sent at all: a type T with no schema, a schema
+// this package cannot read, an unknown Mode, a Name that is not a valid
+// tool name, a Request that already has a tool of that name or a
+// ToolChoice, or ModeTool with a schema whose root is not an object. Those
+// are *fantasy.Error of kind ErrInvalidRequest, and nothing is sent. A nil
+// error means a decoded object: never a zero T standing in for a failure.
 func Generate[T any](ctx context.Context, m fantasy.Model, c Call) (*Result[T], error) {
 	t, err := prepare[T](m, c)
 	if err != nil {
@@ -32,6 +35,32 @@ func Generate[T any](ctx context.Context, m fantasy.Model, c Call) (*Result[T], 
 		return nil, err
 	}
 	return t.result(out), nil
+}
+
+// GenerateValue is Generate for a runtime schema: the object stays
+// JSON. Call.Schema is required, and the reply is validated against it
+// (types, required members, unknown members of closed objects, nulls)
+// before Validate runs. It never reflects on a Go type, so a program that
+// only uses GenerateValue does not link that machinery.
+func GenerateValue(ctx context.Context, m fantasy.Model, c Call) (*Result[jsontext.Value], error) {
+	if len(c.Schema) == 0 {
+		return nil, invalid("schema", errors.New("Call.Schema is required"))
+	}
+	d, err := newDriver(m, c)
+	if err != nil {
+		return nil, err
+	}
+	var obj jsontext.Value
+	d.check = func(v jsontext.Value) error { obj = slices.Clone(v); return nil }
+	out, err := d.run(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &Result[jsontext.Value]{Object: obj, Raw: out.raw, Usage: out.usage, Finish: out.finish, Info: out.info, Attempts: out.attempts, Repaired: out.repaired}, nil
+}
+
+func invalid(param string, err error) error {
+	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Param: param, Message: err.Error(), Cause: err}
 }
 
 // typed is a driver whose accepted reply decodes into T.
@@ -67,22 +96,16 @@ func prepare[T any](m fantasy.Model, c Call) (*typed[T], error) {
 }
 
 func (t *typed[T]) result(out outcome) *Result[T] {
-	return &Result[T]{Object: t.obj, Raw: out.raw, Usage: out.usage, Finish: out.finish, Info: out.info, Attempts: out.attempts}
+	return &Result[T]{Object: t.obj, Raw: out.raw, Usage: out.usage, Finish: out.finish, Info: out.info, Attempts: out.attempts, Repaired: out.repaired}
 }
 
-// GenerateValue is Generate for a runtime schema: the object stays
-// JSON. Call.Schema is required, and the reply is validated against it
-// (types, required members, unknown members of closed objects, nulls)
-// before Validate runs.
-func GenerateValue(ctx context.Context, m fantasy.Model, c Call) (*Result[jsontext.Value], error) {
-	if len(c.Schema) == 0 {
-		return nil, invalid("schema", errors.New("Call.Schema is required"))
+// decode strictly decodes one JSON value into out: members the target
+// does not have are errors, as in the agent's tool inputs.
+func decode(v jsontext.Value, out any) error {
+	if err := json.Unmarshal(v, out, json.RejectUnknownMembers(true)); err != nil {
+		return fmt.Errorf("decode: %w", err)
 	}
-	return Generate[jsontext.Value](ctx, m, c)
-}
-
-func invalid(param string, err error) error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Param: param, Message: err.Error(), Cause: err}
+	return nil
 }
 
 // driver runs the attempts of one call. Generate and Stream share it;
@@ -92,7 +115,8 @@ type driver struct {
 	c     Call
 	name  string
 	shape *shape
-	open  byte // the byte that starts a reply's JSON: '{', or '[' for an array schema
+	// tool says the schema can be a tool's input, which needs an object root.
+	tool bool
 	// check decodes a reply that passed the schema checks into the typed
 	// result.
 	check func(jsontext.Value) error
@@ -112,25 +136,79 @@ type outcome struct {
 	finish   fantasy.FinishReason
 	info     fantasy.ResponseInfo
 	attempts int
+	repaired bool
 }
+
+// maxNameLen is the longest tool name the APIs take.
+const maxNameLen = 64
 
 func newDriver(m fantasy.Model, c Call) (*driver, error) {
 	sh, err := parseShape(c.Schema)
 	if err != nil {
 		return nil, invalid("schema", err)
 	}
-	d := &driver{m: m, c: c, name: c.Name, shape: sh, open: '{'}
+	d := &driver{m: m, c: c, name: c.Name, shape: sh, tool: sh.kinds == kObject}
 	if d.name == "" {
 		d.name = "object"
 	}
-	if sh.kinds == kArray {
-		d.open = '['
-	}
-	return d, nil
+	return d, d.checkCall()
 }
 
-// errStopped ends a call whose consumer stopped listening.
-var errStopped = errors.New("object: stream consumer stopped")
+// checkCall rejects calls whose request would not mean what the caller
+// wrote, before anything is sent.
+func (d *driver) checkCall() error {
+	bad := func(param, format string, args ...any) error {
+		return invalid(param, fmt.Errorf(format, args...))
+	}
+	if d.c.Mode > ModeText {
+		return bad("mode", "Call.Mode %d is not a mode", d.c.Mode)
+	}
+	if len(d.name) > maxNameLen {
+		return bad("name", "Call.Name is longer than %d characters", maxNameLen)
+	}
+	for i := range len(d.name) {
+		if ch := d.name[i]; !('a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || '0' <= ch && ch <= '9' || ch == '_' || ch == '-') {
+			return bad("name", "Call.Name %q has a character outside letters, digits, _ and -", d.name)
+		}
+	}
+	usesTool := d.c.Mode == ModeTool || d.c.Mode == ModeAuto && d.tool
+	if d.c.Mode == ModeTool && !d.tool {
+		return bad("schema", "ModeTool needs a schema whose root is an object (type \"object\"), not %s; use ModeNative or ModeText", d.shape.kinds)
+	}
+	if usesTool {
+		for _, t := range d.c.Request.Tools {
+			if t.Name == d.name {
+				return bad("tools", "Call.Request already has a tool named %q; set Call.Name to another name", d.name)
+			}
+		}
+		if d.c.Request.ToolChoice != (fantasy.ToolChoice{}) {
+			return bad("tool_choice", "Call.Request.ToolChoice is set, but ModeTool and ModeAuto force the object tool with their own ToolChoice; clear it")
+		}
+	}
+	return nil
+}
+
+// stopped ends a call whose consumer stopped listening. It matches
+// context.Canceled.
+type stopped struct{}
+
+func (stopped) Error() string { return "object: stream closed before the call finished" }
+func (stopped) Unwrap() error { return context.Canceled }
+
+// repairFor returns the repair that applies to mode: the call's own, or
+// the mode's default; nil means replies are taken exactly as sent.
+func (d *driver) repairFor(mode Mode) RepairFunc {
+	if d.c.DisableRepair {
+		return nil
+	}
+	if d.c.Repair != nil {
+		return d.c.Repair
+	}
+	if mode != ModeNative {
+		return JSONRepair
+	}
+	return nil
+}
 
 // run makes the attempts. Its error is a *Error carrying what the
 // attempts cost.
@@ -142,8 +220,9 @@ func (d *driver) run(ctx context.Context) (out outcome, err error) {
 	budget := max(d.c.Attempts, 1)
 	failures := 0
 	var raw jsontext.Value
+	repaired := false
 	fail := func(cause error) (outcome, error) {
-		return out, &Error{Raw: raw, Cause: cause, Usage: out.usage, Finish: out.finish, Attempts: out.attempts}
+		return out, &Error{Raw: raw, Cause: cause, Usage: out.usage, Finish: out.finish, Attempts: out.attempts, Repaired: repaired}
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -156,30 +235,48 @@ func (d *driver) run(ctx context.Context) (out outcome, err error) {
 		resp, err := d.call(ctx, d.request(mode))
 		out.usage = out.usage.Add(resp.Usage)
 		out.finish, out.info = resp.Finish, resp.Info
-		raw = nil
+		raw, repaired = nil, false
 		if err != nil {
 			return fail(err)
 		}
-		switch resp.Finish {
-		case fantasy.FinishLength:
-			raw, _ = d.reply(resp, mode)
-			return fail(ErrTruncated)
-		case fantasy.FinishContentFilter:
-			raw, _ = d.reply(resp, mode)
-			return fail(reason("object: reply blocked by the content filter"))
+		var called bool
+		raw, called = d.reply(resp, mode)
+		if resp.Finish == fantasy.FinishContentFilter {
+			return fail(ErrContentFilter)
 		}
-		var found bool
-		raw, found = d.reply(resp, mode)
-		if !found && auto && mode == ModeNative {
-			// The provider answered without an object and without an
-			// error: it ignored the output format. Ask with a tool.
+		if resp.Finish == fantasy.FinishLength {
+			// Cut off by the limit: the same request would be cut off
+			// again, so no repair and no retry. What arrived whole counts.
+			if !called {
+				return fail(ErrTruncated)
+			}
+			v, kind, err := d.accept(raw)
+			switch {
+			case err == nil:
+				out.raw = v
+				return out, nil
+			case kind == failParse:
+				return fail(ErrTruncated)
+			}
+			return fail(err)
+		}
+		var cause error
+		var kind failKind
+		if called {
+			var v jsontext.Value
+			v, repaired, kind, cause = d.verify(ctx, raw, mode)
+			if cause == nil {
+				out.raw, out.repaired = v, repaired
+				return out, nil
+			}
+		} else {
+			cause = fmt.Errorf("the model did not call the %q tool", d.name)
+		}
+		if auto && mode == ModeNative && d.tool && kind == failParse {
+			// The reply is not one JSON value: the provider ignored the
+			// output format. Ask again with a tool, once, outside the budget.
 			mode, auto = ModeTool, false
 			continue
-		}
-		v, cause := d.verify(ctx, raw, found, mode)
-		if cause == nil {
-			out.raw = v
-			return out, nil
 		}
 		if failures++; failures >= budget {
 			return fail(cause)
@@ -200,7 +297,7 @@ func (d *driver) call(ctx context.Context, req *fantasy.Request) (*fantasy.Respo
 		}
 		acc.Add(ev)
 		if d.event != nil && !d.event(ev) {
-			return acc.Response(), errStopped
+			return acc.Response(), stopped{}
 		}
 	}
 	if !acc.Finished() {
@@ -232,13 +329,11 @@ func (d *driver) request(mode Mode) *fantasy.Request {
 }
 
 // reply extracts the model's answer from resp: the text, or the named
-// tool call's input. found says whether there is an object to check at
-// all: for text, whether it holds an opening bracket; for a tool, whether
-// the call was made. A reply without one is not malformed, it is missing.
-func (d *driver) reply(resp *fantasy.Response, mode Mode) (raw jsontext.Value, found bool) {
+// tool call's input. called is false only in tool mode, when the call was
+// not made.
+func (d *driver) reply(resp *fantasy.Response, mode Mode) (raw jsontext.Value, called bool) {
 	if mode != ModeTool {
-		raw = jsontext.Value(resp.Text())
-		return raw, bytes.IndexByte(raw, d.open) >= 0
+		return jsontext.Value(resp.Text()), true
 	}
 	for _, p := range resp.Message.Parts {
 		if p.Kind != fantasy.PartToolCall || p.ToolCall.Name != d.name {
@@ -256,58 +351,65 @@ func (d *driver) reply(resp *fantasy.Response, mode Mode) (raw jsontext.Value, f
 	return nil, false
 }
 
-// verify accepts raw or says why not, repairing it once when it fails.
-func (d *driver) verify(ctx context.Context, raw jsontext.Value, found bool, mode Mode) (jsontext.Value, error) {
-	if !found {
-		if mode == ModeTool {
-			return nil, fmt.Errorf("the model did not call the %q tool", d.name)
-		}
-		return nil, errors.New("the reply holds no JSON object")
+// failKind says what kind of check a reply failed: Repair may help with
+// the first two, which are about the reply's form, not its content.
+type failKind uint8
+
+const (
+	failContent failKind = iota // schema or Validate
+	failParse                   // not one JSON value of the root's kind
+	failDecode                  // valid JSON that the Go type refuses
+)
+
+// verify accepts raw or says why not, repairing it once when it failed to
+// parse or decode. repaired says the accepted value is Repair's output (or,
+// with err, that a repair was tried and the failure is the repaired
+// reply's).
+func (d *driver) verify(ctx context.Context, raw jsontext.Value, mode Mode) (v jsontext.Value, repaired bool, kind failKind, err error) {
+	v, kind, err = d.accept(raw)
+	if err == nil || kind == failContent {
+		return v, false, kind, err
 	}
-	v, err := d.accept(raw)
-	if err == nil {
-		return v, nil
-	}
-	repair := d.c.Repair
-	if repair == nil && mode != ModeNative {
-		repair = JSONRepair
-	}
-	if repair != nil {
+	if repair := d.repairFor(mode); repair != nil {
 		if fixed, ok := repair(ctx, slices.Clone(raw), err); ok {
-			v2, err2 := d.accept(fixed)
+			v2, kind2, err2 := d.accept(fixed)
 			if err2 == nil {
-				return v2, nil
+				return v2, true, failContent, nil
 			}
-			return nil, fmt.Errorf("after repair: %w", err2)
+			return nil, true, kind2, fmt.Errorf("after repair: %w", err2)
 		}
 	}
-	return nil, err
+	return nil, false, kind, err
 }
 
-// accept checks one candidate: JSON, schema, strict decode, Validate. It
-// returns the JSON value, without the whitespace around it.
-func (d *driver) accept(raw jsontext.Value) (jsontext.Value, error) {
+// accept checks one candidate: JSON of the root's kind, schema, strict
+// decode, Validate. It returns the JSON value, without the whitespace
+// around it, and what kind of check failed.
+func (d *driver) accept(raw jsontext.Value) (jsontext.Value, failKind, error) {
 	v := jsontext.Value(bytes.TrimSpace(raw))
 	if len(v) == 0 {
-		return nil, errors.New("the reply is empty")
+		return nil, failParse, errors.New("the reply is empty")
 	}
 	if !v.IsValid() {
 		c := slices.Clone(v)
 		if err := c.Compact(); err != nil {
-			return nil, fmt.Errorf("%w: %w", errNotJSON, err)
+			return nil, failParse, fmt.Errorf("%w: %w", errNotJSON, err)
 		}
-		return nil, errNotJSON
+		return nil, failParse, errNotJSON
+	}
+	if k := kindOf(v[0]); (k == kNull && !d.shape.nullable) || (k != kNull && !d.shape.kinds.accepts(k)) {
+		return nil, failParse, fmt.Errorf("the reply is %s, the schema wants %s", k, d.shape.kinds)
 	}
 	if err := d.shape.check(v); err != nil {
-		return nil, err
+		return nil, failContent, err
 	}
 	if err := d.check(v); err != nil {
-		return nil, err
+		return nil, failDecode, err
 	}
 	if d.c.Validate != nil {
 		if err := d.c.Validate(slices.Clone(v)); err != nil {
-			return nil, fmt.Errorf("validate: %w", err)
+			return nil, failContent, fmt.Errorf("validate: %w", err)
 		}
 	}
-	return slices.Clone(v), nil
+	return slices.Clone(v), failContent, nil
 }

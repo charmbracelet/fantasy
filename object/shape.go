@@ -3,12 +3,9 @@ package object
 import (
 	"bytes"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -85,22 +82,16 @@ type shape struct {
 	items    *shape
 	anyOf    []*shape
 	allOf    []*shape
-}
-
-type rawShape struct {
-	Ref        string                    `json:"$ref"`
-	Type       jsontext.Value            `json:"type"`
-	Properties map[string]jsontext.Value `json:"properties"`
-	Required   []string                  `json:"required"`
-	Items      jsontext.Value            `json:"items"`
-	Additional jsontext.Value            `json:"additionalProperties"`
-	AnyOf      []jsontext.Value          `json:"anyOf"`
-	OneOf      []jsontext.Value          `json:"oneOf"`
-	AllOf      []jsontext.Value          `json:"allOf"`
+	// single is the one alternative of an anyOf that is not just null: the
+	// shape of a nullable type, whose members and items stand for the
+	// whole.
+	single *shape
 }
 
 // shapeBuilder resolves local $refs into one shared node per target, so
-// recursive schemas become cyclic shapes.
+// recursive schemas become cyclic shapes. It reads schemas with jsontext
+// alone, so a program that never decodes into a Go type (GenerateValue)
+// does not link encoding/json/v2's reflection.
 type shapeBuilder struct {
 	root  jsontext.Value
 	memo  map[string]*shape
@@ -123,36 +114,197 @@ func (b *shapeBuilder) build(sch jsontext.Value) (*shape, error) {
 	sch = bytes.TrimSpace(sch)
 	switch string(sch) {
 	case "true":
-		return &shape{}, nil
+		return &shape{nullable: true}, nil
 	case "false":
 		return &shape{never: true}, nil
 	}
 	if b.nodes++; b.nodes > maxShapeNodes {
 		return nil, errors.New("schema too large")
 	}
-	var r rawShape
-	if err := json.Unmarshal(sch, &r); err != nil {
-		return nil, err
+	d := jsontext.NewDecoder(bytes.NewReader(sch))
+	if tok, err := d.ReadToken(); err != nil || tok.Kind() != '{' {
+		return nil, errors.New("a schema must be an object or a boolean")
 	}
-	if r.Ref != "" {
-		if s, ok := b.memo[r.Ref]; ok {
-			return s, nil
-		}
-		target, err := b.lookup(r.Ref)
+	s := &shape{}
+	var ref string
+	enum, enumNull := false, false
+	for d.PeekKind() != '}' {
+		name, err := d.ReadToken()
 		if err != nil {
 			return nil, err
 		}
-		s := &shape{}
-		b.memo[r.Ref] = s
-		t, err := b.build(target)
+		switch name.String() {
+		case "$ref":
+			t, err := d.ReadToken()
+			if err != nil || t.Kind() != '"' {
+				return nil, errors.New("$ref is not a string")
+			}
+			ref = t.String()
+		case "type":
+			v, err := d.ReadValue()
+			if err != nil {
+				return nil, err
+			}
+			s.setTypes(v)
+		case "properties":
+			err = b.properties(d, s)
+		case "required":
+			s.required, err = readNames(d)
+		case "items":
+			err = b.readOne(d, &s.items, '{', 't', 'f')
+		case "additionalProperties":
+			v, rerr := d.ReadValue()
+			if rerr != nil {
+				return nil, rerr
+			}
+			switch string(v) {
+			case "false":
+				s.closed = true
+			case "true":
+			default:
+				if v.Kind() == '{' {
+					s.extra, err = b.build(v)
+				}
+			}
+		case "anyOf", "oneOf":
+			err = b.readList(d, &s.anyOf)
+		case "allOf":
+			err = b.readList(d, &s.allOf)
+		case "enum":
+			var v jsontext.Value
+			if v, err = d.ReadValue(); err == nil {
+				enum, enumNull = true, enumHasNull(v)
+			}
+		default:
+			err = d.SkipValue()
+		}
 		if err != nil {
 			return nil, err
 		}
-		*s = *t
+	}
+	if ref != "" {
+		return b.ref(ref)
+	}
+	s.finish(enum, enumNull)
+	return s, nil
+}
+
+// ref returns the shape ref points to, shared with every other use.
+func (b *shapeBuilder) ref(ref string) (*shape, error) {
+	if s, ok := b.memo[ref]; ok {
 		return s, nil
 	}
-	s := &shape{required: r.Required}
-	for _, t := range schemaTypes(r.Type) {
+	target, err := b.lookup(ref)
+	if err != nil {
+		return nil, err
+	}
+	s := &shape{}
+	b.memo[ref] = s // before building, so a cycle finds it
+	t, err := b.build(target)
+	if err != nil {
+		return nil, err
+	}
+	*s = *t
+	return s, nil
+}
+
+// readOne reads one schema value into *dst when it starts with one of
+// kinds (an array-form items, for one, is ignored).
+func (b *shapeBuilder) readOne(d *jsontext.Decoder, dst **shape, kinds ...jsontext.Kind) error {
+	v, err := d.ReadValue()
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(kinds, v.Kind()) {
+		return nil
+	}
+	*dst, err = b.build(v)
+	return err
+}
+
+func (b *shapeBuilder) readList(d *jsontext.Decoder, dst *[]*shape) error {
+	if d.PeekKind() != '[' {
+		return d.SkipValue()
+	}
+	d.ReadToken()
+	for d.PeekKind() != ']' {
+		v, err := d.ReadValue()
+		if err != nil {
+			return err
+		}
+		c, err := b.build(v)
+		if err != nil {
+			return err
+		}
+		*dst = append(*dst, c)
+	}
+	_, err := d.ReadToken()
+	return err
+}
+
+func (b *shapeBuilder) properties(d *jsontext.Decoder, s *shape) error {
+	if d.PeekKind() != '{' {
+		return d.SkipValue()
+	}
+	d.ReadToken()
+	s.props = map[string]*shape{}
+	for d.PeekKind() != '}' {
+		t, err := d.ReadToken()
+		if err != nil {
+			return err
+		}
+		name := t.String() // before the next read voids the token
+		v, err := d.ReadValue()
+		if err != nil {
+			return err
+		}
+		if s.props[name], err = b.build(v); err != nil {
+			return err
+		}
+	}
+	_, err := d.ReadToken()
+	return err
+}
+
+// readNames reads an array of strings, skipping anything else in it.
+func readNames(d *jsontext.Decoder) ([]string, error) {
+	if d.PeekKind() != '[' {
+		return nil, d.SkipValue()
+	}
+	d.ReadToken()
+	var names []string
+	for d.PeekKind() != ']' {
+		t, err := d.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		if t.Kind() == '"' {
+			names = append(names, t.String())
+		} else if k := t.Kind(); k == '{' || k == '[' {
+			return nil, errors.New("unexpected nesting in a list of names")
+		}
+	}
+	_, err := d.ReadToken()
+	return names, err
+}
+
+func enumHasNull(v jsontext.Value) bool {
+	d := jsontext.NewDecoder(bytes.NewReader(v))
+	d.ReadToken()
+	for d.PeekKind() != ']' && d.PeekKind() != 0 {
+		if d.PeekKind() == 'n' {
+			return true
+		}
+		if d.SkipValue() != nil {
+			return false
+		}
+	}
+	return false
+}
+
+// setTypes sets the kinds a "type" value names.
+func (s *shape) setTypes(v jsontext.Value) {
+	for _, t := range schemaTypes(v) {
 		switch t {
 		case "null":
 			s.kinds |= kNull
@@ -171,57 +323,13 @@ func (b *shapeBuilder) build(sch jsontext.Value) (*shape, error) {
 			s.kinds |= kArray
 		}
 	}
-	if len(r.Properties) > 0 {
-		s.props = make(map[string]*shape, len(r.Properties))
-		for _, name := range slices.Sorted(maps.Keys(r.Properties)) {
-			c, err := b.build(r.Properties[name])
-			if err != nil {
-				return nil, err
-			}
-			s.props[name] = c
-		}
-	}
-	switch string(bytes.TrimSpace(r.Additional)) {
-	case "", "true":
-	case "false":
-		s.closed = true
-	default:
-		c, err := b.build(r.Additional)
-		if err != nil {
-			return nil, err
-		}
-		s.extra = c
-	}
-	if len(bytes.TrimSpace(r.Items)) > 0 {
-		c, err := b.build(r.Items)
-		if err != nil {
-			return nil, err
-		}
-		s.items = c
-	}
-	for _, list := range [...][]jsontext.Value{r.AnyOf, r.OneOf} {
-		for _, alt := range list {
-			c, err := b.build(alt)
-			if err != nil {
-				return nil, err
-			}
-			s.anyOf = append(s.anyOf, c)
-		}
-	}
-	for _, alt := range r.AllOf {
-		c, err := b.build(alt)
-		if err != nil {
-			return nil, err
-		}
-		s.allOf = append(s.allOf, c)
-	}
-	s.finish()
-	return s, nil
 }
 
 // finish folds the combinators into kinds and nullable: a union over
-// anyOf alternatives, and for allOf the alternatives' common kinds.
-func (s *shape) finish() {
+// anyOf alternatives, and allOf's alternatives must all allow what the
+// schema itself does. A schema that names no type allows null, as JSON
+// Schema does, unless its enum leaves null out.
+func (s *shape) finish(enum, enumNull bool) {
 	if len(s.anyOf) > 0 {
 		var u kindSet
 		nullable, constrained := false, true
@@ -236,12 +344,21 @@ func (s *shape) finish() {
 			s.kinds = u
 		}
 		s.nullable = s.nullable || nullable
-	}
-	if len(s.allOf) > 0 && !s.nullable {
-		s.nullable = true
-		for _, a := range s.allOf {
-			s.nullable = s.nullable && a.nullable
+		for _, a := range s.anyOf {
+			if a.kinds == kNull {
+				continue
+			}
+			if s.single != nil {
+				s.single = nil
+				break
+			}
+			s.single = a
 		}
+	} else if s.kinds == 0 {
+		s.nullable = !enum || enumNull
+	}
+	for _, a := range s.allOf {
+		s.nullable = s.nullable && a.nullable
 	}
 }
 
@@ -256,11 +373,7 @@ func (b *shapeBuilder) lookup(ref string) (jsontext.Value, error) {
 	cur := b.root
 	for part := range strings.SplitSeq(path, "/") {
 		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
-		var obj map[string]jsontext.Value
-		if err := json.Unmarshal(cur, &obj); err != nil {
-			return nil, fmt.Errorf("$ref %q: %w", ref, err)
-		}
-		next, ok := obj[part]
+		next, ok := member(cur, part)
 		if !ok {
 			return nil, fmt.Errorf("$ref %q not found", ref)
 		}
@@ -269,26 +382,59 @@ func (b *shapeBuilder) lookup(ref string) (jsontext.Value, error) {
 	return cur, nil
 }
 
-func schemaTypes(raw jsontext.Value) []string {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 {
-		return nil
+// member returns the value of the named member of the JSON object v.
+func member(v jsontext.Value, name string) (jsontext.Value, bool) {
+	d := jsontext.NewDecoder(bytes.NewReader(v))
+	if tok, err := d.ReadToken(); err != nil || tok.Kind() != '{' {
+		return nil, false
 	}
-	var one string
-	if json.Unmarshal(raw, &one) == nil {
-		return []string{one}
+	for d.PeekKind() != '}' {
+		t, err := d.ReadToken()
+		if err != nil {
+			return nil, false
+		}
+		if t.String() != name {
+			if d.SkipValue() != nil {
+				return nil, false
+			}
+			continue
+		}
+		val, err := d.ReadValue()
+		return slices.Clone(val), err == nil
 	}
-	var many []string
-	if json.Unmarshal(raw, &many) == nil {
-		return many
+	return nil, false
+}
+
+// schemaTypes lists the names in a "type" value: one string or an array.
+func schemaTypes(v jsontext.Value) []string {
+	d := jsontext.NewDecoder(bytes.NewReader(bytes.TrimSpace(v)))
+	var names []string
+	depth := 0
+	for {
+		t, err := d.ReadToken()
+		if err != nil {
+			return names
+		}
+		switch t.Kind() {
+		case '"':
+			names = append(names, t.String())
+		case '[':
+			depth++
+		case ']':
+			depth--
+		case '{':
+			return nil
+		}
+		if depth == 0 {
+			return names
+		}
 	}
-	return nil
 }
 
 // member returns the shape of member name, and false when the schema is
 // closed and has no such member. A nil shape allows everything.
 func (s *shape) member(name []byte) (*shape, bool) {
-	if s == nil {
+	if s = s.eff(); s == nil {
 		return nil, true
 	}
 	if c, ok := s.props[string(name)]; ok {
@@ -301,18 +447,46 @@ func (s *shape) member(name []byte) (*shape, bool) {
 }
 
 func (s *shape) elem() *shape {
-	if s == nil {
+	if s = s.eff(); s == nil {
 		return nil
 	}
 	return s.items
 }
 
-// validIntegral reports whether the JSON number tok has no fractional
-// part, as JSON Schema's "integer" requires: 1 and 1.0 and 1e2 qualify.
-func validIntegral(tok []byte) bool {
-	if !bytes.ContainsAny(tok, ".eE") {
-		return true
+// eff returns the shape whose members and items apply: a nullable type's
+// own. The chain is bounded, in case a schema is its own alternative.
+func (s *shape) eff() *shape {
+	for range 8 {
+		if s == nil || s.single == nil || s.props != nil || s.items != nil {
+			break
+		}
+		s = s.single
 	}
-	f, err := strconv.ParseFloat(string(tok), 64)
-	return err == nil && f == float64(int64(f))
+	return s
+}
+
+// validIntegral reports whether the valid JSON number tok has an integral
+// value, in any notation: 1, 1.0, 10e-1 and 1e20 all do, 1.5 and 25e-1 do
+// not. It reads the digits, so it is exact where a float would round.
+func validIntegral(tok []byte) bool {
+	tok = bytes.TrimPrefix(tok, []byte("-"))
+	mant, exp, _ := bytes.Cut(bytes.ToLower(tok), []byte("e"))
+	ip, frac, _ := bytes.Cut(mant, []byte("."))
+	e := 0
+	for _, c := range bytes.TrimPrefix(exp, []byte("+")) {
+		if c == '-' {
+			continue
+		}
+		if e < 1<<24 {
+			e = e*10 + int(c-'0')
+		}
+	}
+	if bytes.HasPrefix(exp, []byte("-")) {
+		e = -e
+	}
+	digits := append(append([]byte{}, ip...), frac...)
+	lead := len(digits) - len(bytes.TrimLeft(digits, "0"))
+	digits = bytes.TrimRight(digits[lead:], "0")
+	// Digit i of digits sits left of the decimal point when i < point.
+	return len(digits) == 0 || len(digits) <= len(ip)-lead+e
 }

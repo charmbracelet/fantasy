@@ -130,7 +130,7 @@ func (e *emitter) document(root *node, defs []*node) {
 // edge writes the schema for a reference from parent; m carries the
 // field's annotations, if the reference is a struct field.
 func (e *emitter) edge(parent *node, to edge, m *member, required bool) {
-	nullable := required && to.ptr && to.n.cyclic && to.n.scc == parent.scc
+	nullable := m != nil && to.ptr
 	if !nullable {
 		e.ref(to.n, m)
 		return

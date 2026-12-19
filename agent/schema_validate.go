@@ -30,6 +30,7 @@ type rawSchema struct {
 	Additional jsontext.Value            `json:"additionalProperties"`
 	AnyOf      []jsontext.Value          `json:"anyOf"`
 	AllOf      []jsontext.Value          `json:"allOf"`
+	Enum       []jsontext.Value          `json:"enum"`
 }
 
 func newInputSchema(sch jsontext.Value) (*inputSchema, error) {
@@ -214,9 +215,11 @@ func (s *inputSchema) checkObject(value jsontext.Value, raw rawSchema, path stri
 	return nil
 }
 
-// allowsNull reports whether sch explicitly permits null: type "null", a
-// type list including "null", or an anyOf with a null branch (or an allOf
-// whose branches all permit null). An unconstrained schema ({}) does not.
+// allowsNull reports whether sch permits null: type "null", a type list
+// including "null", an anyOf with a null branch, an allOf whose branches
+// all permit null, an enum that lists null, or, as in JSON Schema, no
+// constraint on the type at all ({}, a description alone). A type that
+// leaves null out refuses it.
 func (s *inputSchema) allowsNull(sch jsontext.Value) bool {
 	resolved, err := s.deref(sch)
 	if err != nil {
@@ -245,7 +248,15 @@ func (s *inputSchema) allowsNull(sch jsontext.Value) bool {
 		}
 		return true
 	}
-	return false
+	if len(raw.Enum) > 0 {
+		for _, v := range raw.Enum {
+			if v.Kind() == jsontext.KindNull {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 func schemaTypes(raw jsontext.Value) []string {

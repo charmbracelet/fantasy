@@ -49,6 +49,9 @@ type v1node struct {
 //     additionalProperties.
 //   - FirstName: v1 snake-cased untagged names ("first_name"), which
 //     json/v2 would never decode; v2 uses the Go name like json does.
+//   - email: a pointer field. v1 left it optional but typed it plain; v2
+//     also allows null, as anyOf [string, null], so a model may send null
+//     for an optional pointer field.
 //   - children: v1 cut recursion to {"type":"object"}; v2 uses $ref.
 //
 // v2 also adds additionalProperties:false to every struct (v1 left it
@@ -67,7 +70,7 @@ func TestV1Compat(t *testing.T) {
 		{
 			reflect.TypeFor[v1Person](),
 			`{"properties":{"address":{"properties":{"city":{"type":"string"},"street":{"type":"string"}},"required":["street","city"],"type":"object"},"age":{"type":"integer"},"any":{"type":"object"},"email":{"type":"string"},"first_name":{"type":"string"},"meta":{"properties":{"*":{"type":"integer"}},"type":"object"},"name":{"type":"string"},"payload":{"items":{"type":"integer"},"type":"array"},"tags":{"items":{"type":"string"},"type":"array"},"when":{"properties":{},"type":"object"}},"required":["name","age","tags","address","any","when","first_name"],"type":"object"}`,
-			[]string{"payload", "any", "when", "meta", "first_name"},
+			[]string{"payload", "any", "when", "meta", "first_name", "email"},
 		},
 		{
 			reflect.TypeFor[Node](),

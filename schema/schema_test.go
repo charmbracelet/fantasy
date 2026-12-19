@@ -201,10 +201,10 @@ func TestGenerate(t *testing.T) {
 				`"$defs":{"Node":` + nodeDef + `}}`,
 		},
 		{
-			"required recursive pointer",
+			"recursive pointer is optional and nullable",
 			reflect.TypeFor[Chain](),
-			`{"type":"object","properties":{"id":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/Chain"},{"type":"null"}],"description":"the rest"}},"required":["id","next"],"additionalProperties":false,` +
-				`"$defs":{"Chain":{"type":"object","properties":{"id":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/Chain"},{"type":"null"}],"description":"the rest"}},"required":["id","next"],"additionalProperties":false}}}`,
+			`{"type":"object","properties":{"id":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/Chain"},{"type":"null"}],"description":"the rest"}},"required":["id"],"additionalProperties":false,` +
+				`"$defs":{"Chain":{"type":"object","properties":{"id":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/Chain"},{"type":"null"}],"description":"the rest"}},"required":["id"],"additionalProperties":false}}}`,
 		},
 		{
 			"recursive named slice",
@@ -224,12 +224,12 @@ func TestGenerate(t *testing.T) {
 			reflect.TypeFor[Tree](),
 			`{"type":"object","properties":{` +
 				`"root":{"$ref":"#/$defs/Node"},` +
-				`"spare":{"$ref":"#/$defs/Node"},` +
+				`"spare":{"anyOf":[{"$ref":"#/$defs/Node"},{"type":"null"}]},` +
 				`"list":{"$ref":"#/$defs/LinkedA"}},` +
 				`"required":["root","list"],"additionalProperties":false,"$defs":{` +
 				`"Node":` + nodeDef + `,` +
-				`"LinkedA":{"type":"object","properties":{"next":{"$ref":"#/$defs/LinkedB"}},"additionalProperties":false},` +
-				`"LinkedB":{"type":"object","properties":{"back":{"$ref":"#/$defs/LinkedA"}},"additionalProperties":false}}}`,
+				`"LinkedA":{"type":"object","properties":{"next":{"anyOf":[{"$ref":"#/$defs/LinkedB"},{"type":"null"}]}},"additionalProperties":false},` +
+				`"LinkedB":{"type":"object","properties":{"back":{"anyOf":[{"$ref":"#/$defs/LinkedA"},{"type":"null"}]}},"additionalProperties":false}}}`,
 		},
 		{
 			"recursive under unnamed root",
@@ -273,7 +273,7 @@ func TestGenerate(t *testing.T) {
 				`"OmitE":{"type":"string"},` +
 				`"OmitZ":{"type":"integer"},` +
 				`"Str":{"type":"string"},` +
-				`"StrPtr":{"type":"string"},` +
+				`"StrPtr":{"anyOf":[{"type":"string"},{"type":"null"}]},` +
 				`"str_enum":{"type":"string","enum":["1","2"]},` +
 				`"desc":{"type":"string","description":"What it is"},` +
 				`"units":{"type":"string","enum":["celsius","fahrenheit"]},` +
@@ -290,7 +290,7 @@ func TestGenerate(t *testing.T) {
 			`{"type":"object","properties":{` +
 				`"color":{"type":"string","pattern":"^#[0-9a-f]{6}$","description":"hex color"},` +
 				`"tagged":{"type":"string","pattern":"^#[0-9a-f]{6}$","description":"brand color","enum":["#ffffff"]},` +
-				`"level":{"type":"string","enum":["low","high"]}},` +
+				`"level":{"anyOf":[{"type":"string","enum":["low","high"]},{"type":"null"}]}},` +
 				`"required":["color","tagged"],"additionalProperties":false}`,
 		},
 		{
@@ -298,7 +298,7 @@ func TestGenerate(t *testing.T) {
 			reflect.TypeFor[Methods](),
 			`{"type":"object","properties":{"raw":{},"value":{},"addr":{"type":"string"},"addr_s":{"type":"string"},"custom":{},` +
 				`"text":{"type":"object","properties":{"X":{"type":"integer"}},"required":["X"],"additionalProperties":false},` +
-				`"any":{},"enum":{"enum":["red","green"]},` +
+				`"any":{},"enum":{"anyOf":[{"enum":["red","green"]},{"type":"null"}]},` +
 				`"keys":{"type":"object","additionalProperties":{"type":"integer"}},` +
 				`"floats":{"type":"object","additionalProperties":{"type":"boolean"}},` +
 				`"times":{"type":"object","additionalProperties":{"type":"string"}}},` +

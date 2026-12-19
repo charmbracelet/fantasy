@@ -14,7 +14,8 @@
 // A reply is accepted only when it is JSON that decodes strictly: no
 // members the schema does not name, none of its required members missing,
 // no null where the schema does not allow one, then [Call.Validate]. A
-// reply that is not is repaired once ([Call.Repair]) and, when
+// reply that is not JSON, or cannot be decoded, is repaired once
+// ([Call.Repair]) and, when
 // [Call.Attempts] allows, asked for again. Whatever happens, the error
 // carries the usage of every attempt: see [Error].
 //
@@ -41,18 +42,24 @@ type Mode uint8
 
 const (
 	// ModeAuto tries ModeNative and falls back to ModeTool, once, when the
-	// native reply holds no object (see [Call.Mode]).
+	// native reply is not one JSON value of the schema's root kind: empty,
+	// prose, a code fence, cut off. That is what a provider that ignores
+	// the output format sends. A reply that is JSON but breaks the schema
+	// is a failed attempt, not a reason to fall back. With a schema whose
+	// root is not an object there is no tool to fall back to, and ModeAuto
+	// is ModeNative.
 	ModeAuto Mode = iota
 	// ModeNative sets Request.Output: the provider constrains the reply to
 	// the schema, and the object is the reply's text.
 	ModeNative
 	// ModeTool adds a tool whose input schema is the schema and forces the
 	// model to call it; the object is that call's input. It works with
-	// every API that has tools.
+	// every API that has tools, and needs a schema whose root is an object.
 	ModeTool
 	// ModeText puts the schema in the system prompt and reads the object
 	// from the reply's text. It needs nothing from the provider and
-	// trusts the model most.
+	// trusts the model most. Native and text mode take any root: an
+	// object, an array or a scalar.
 	ModeText
 )
 
@@ -88,11 +95,12 @@ func JSONRepair(_ context.Context, raw jsontext.Value, _ error) (jsontext.Value,
 	return out, true
 }
 
-// NoRepair is a RepairFunc that never repairs: it turns off the default
-// repair of ModeTool and ModeText.
-func NoRepair(context.Context, jsontext.Value, error) (jsontext.Value, bool) { return nil, false }
-
-// Call is one request for an object.
+// Call is one request for an object. A Call that cannot mean what it says
+// is refused with an ErrInvalidRequest error before anything is sent: a Mode
+// that is not one of the constants, a Name outside letters, digits, _ and -
+// (at most 64), a Request that already has a tool of that name or sets
+// ToolChoice while the mode forces its own, and ModeTool with a schema
+// whose root is not an object.
 type Call struct {
 	// Request is the template: its model, messages (images included),
 	// system prompt, tools, limits and options. Every attempt sends a
@@ -113,12 +121,19 @@ type Call struct {
 	// "object".
 	Name string
 	Mode Mode
-	// Repair fixes a failed reply. nil means the mode's default: JSONRepair
-	// for ModeTool and ModeText, none for ModeNative, whose text should
-	// already be exactly JSON. Set NoRepair to turn the default off.
+	// Repair fixes a reply that is not JSON of the root's kind or that the
+	// Go type refuses to decode, once per attempt. It is not tried for
+	// replies that break the schema or Validate: those are the model's
+	// mistakes in content, which only another attempt can fix. nil means
+	// the mode's default: JSONRepair for ModeTool and ModeText, none for
+	// ModeNative, whose text should already be exactly JSON. Set
+	// DisableRepair to take every reply exactly as sent. Result.Repaired
+	// and Error.Repaired say when it was used.
 	Repair RepairFunc
+	// DisableRepair turns off repair, including the mode's default.
+	DisableRepair bool
 	// Attempts is how many times the call may be sent when replies fail,
-	// the first included. Zero and one both mean one: no retry. Each retry
+	// the first included. Any value below one means one: no retry. Each retry
 	// resends the identical request. ModeAuto's one fallback is not an
 	// attempt of this budget, though Result.Attempts counts it.
 	Attempts int
@@ -136,21 +151,29 @@ type Result[T any] struct {
 	Raw jsontext.Value
 	// Usage is the sum over every attempt, failed ones included.
 	Usage fantasy.Usage
-	// Finish and Info are those of the accepted attempt.
+	// Finish and Info are those of the accepted attempt. A reply cut off
+	// by the token limit that is nonetheless a complete, valid object is
+	// returned, with Finish == FinishLength.
 	Finish fantasy.FinishReason
 	Info   fantasy.ResponseInfo
 	// Attempts is how many times the model was called.
 	Attempts int
+	// Repaired says Object was decoded from Repair's output, not from the
+	// model's own bytes.
+	Repaired bool
 }
 
 // ErrNoObject is wrapped by every failure of this package: the call did
 // not produce an acceptable object. [Error] says why.
 var ErrNoObject = errors.New("object: no object generated")
 
-// ErrTruncated is the Cause of a reply cut off by the token limit. Such a
-// reply is never repaired or retried: the same request would be cut off
-// again.
+// ErrTruncated is the Cause of a reply cut off by the token limit that is
+// not a complete object. Such a reply is never repaired or retried: the
+// same request would be cut off again.
 var ErrTruncated = errors.New("object: reply cut off by the token limit")
+
+// ErrContentFilter is the Cause of a reply the provider blocked.
+var ErrContentFilter = errors.New("object: reply blocked by the content filter")
 
 // reason is an error with a fixed message.
 type reason string
@@ -174,6 +197,8 @@ type Error struct {
 	Finish fantasy.FinishReason
 	// Attempts is how many times the model was called.
 	Attempts int
+	// Repaired says the last attempt's reply was repaired and still failed.
+	Repaired bool
 }
 
 func (e *Error) Error() string {

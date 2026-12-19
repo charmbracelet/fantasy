@@ -233,7 +233,8 @@ func (r *resolver) object(n *node) error {
 }
 
 func (r *resolver) member(f field) (member, error) {
-	m := member{name: f.name, required: f.required, desc: f.desc, str: f.str}
+	// A pointer field is optional: the model may omit it or send null.
+	m := member{name: f.name, required: f.required && f.typ.Kind() != reflect.Pointer, desc: f.desc, str: f.str}
 	var err error
 	if m.edge, err = r.resolve(f.typ); err != nil {
 		return m, err

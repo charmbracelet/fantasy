@@ -113,7 +113,8 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			return
 		}
 		defer resp.Body.Close()
-		s := &stream{model: req.Model, header: resp.Header, resp: resp}
+		opts := options(req, &c.Options)
+		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: opts.CaptureExtra}
 		// A streaming request answered with a plain JSON body is replayed,
 		// not framed.
 		if c.Adapter.Events != nil && !jsonw.IsJSON(resp.Header) {

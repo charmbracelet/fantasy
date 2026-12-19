@@ -64,9 +64,11 @@ func longSource() (*byteSource, int) {
 
 // runSource drives the event machine over src and reports whether it
 // finished.
-func runSource(src *byteSource) bool {
+func runSource(src *byteSource) bool { return runSourceCapture(src, false) }
+
+func runSourceCapture(src *byteSource, capture bool) bool {
 	src.i = 0
-	s := &stream{model: "m"}
+	s := &stream{model: "m", capture: capture}
 	done := false
 	s.run(src, func(e fantasy.Event, err error) bool {
 		done = done || e.Kind == fantasy.EventFinish
@@ -82,6 +84,19 @@ func BenchmarkDecode(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		if !runSource(src) {
+			b.Fatal("no finish")
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(deltas), "ns/delta")
+}
+
+// BenchmarkDecodeCaptureExtra is BenchmarkDecode with Options.CaptureExtra
+// on: the cost of copying unmodeled response members into ResponseInfo.Extra.
+func BenchmarkDecodeCaptureExtra(b *testing.B) {
+	src, deltas := longSource()
+	b.ReportAllocs()
+	for b.Loop() {
+		if !runSourceCapture(src, true) {
 			b.Fatal("no finish")
 		}
 	}

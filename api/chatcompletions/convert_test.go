@@ -316,7 +316,7 @@ func FuzzStream(f *testing.F) {
 			body.WriteString("data: " + line + "\n\n")
 		}
 		var items []item
-		for ev, err := range events(sse.NewReader(strings.NewReader(body.String())), "m", nil) {
+		for ev, err := range events(sse.NewReader(strings.NewReader(body.String())), "m", nil, false) {
 			items = append(items, item{ev, err})
 			if err != nil {
 				if fantasy.KindOf(err) == fantasy.ErrUnknown && !strings.Contains(err.Error(), "malformed") && !strings.Contains(err.Error(), "chatcompletions") {

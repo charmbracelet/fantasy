@@ -31,7 +31,7 @@ type item struct {
 
 func collect(body string) (*fantasy.Response, []item, error) {
 	var items []item
-	stream := events(sse.NewReader(strings.NewReader(body)), "m", nil)
+	stream := events(sse.NewReader(strings.NewReader(body)), "m", nil, false)
 	resp, err := fantasy.Collect(func(yield func(fantasy.Event, error) bool) {
 		for ev, err := range stream {
 			items = append(items, item{ev, err})
@@ -328,7 +328,7 @@ func TestStreamErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var first error
 			n := 0
-			for ev, err := range events(sse.NewReader(strings.NewReader(tt.body)), "m", nil) {
+			for ev, err := range events(sse.NewReader(strings.NewReader(tt.body)), "m", nil, false) {
 				if err != nil {
 					first = err
 					if tt.first && (n != 0 || ev != (fantasy.Event{})) {

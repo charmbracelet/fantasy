@@ -154,7 +154,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			return
 		}
 		defer resp.Body.Close()
-		s := newStream(req.Model, resp.Header, yield)
+		s := newStream(req.Model, resp.Header, yield, opts.CaptureExtra)
 		s.dec.Member = h.Member
 		if h.Producer != "" {
 			s.producer = h.Producer

@@ -35,8 +35,10 @@ func readBytes(d *jsontext.Decoder, scratch *[]byte) ([]byte, error) {
 }
 
 // decode reads one event payload in a single pass, keeping the members the
-// client uses. Type is left as the caller set it.
-func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
+// client uses. Type is left as the caller set it. capture is
+// Options.CaptureExtra: it copies unmodeled members into infoExtra for
+// ResponseInfo.Extra; off skips them unread.
+func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 	typ := e.Type
 	*e = StreamEvent{Type: typ}
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
@@ -63,6 +65,9 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "message":
 			e.Message, err = jsonr.String(d, s, API)
 		default:
+			if !capture {
+				return d.SkipValue() // "p" is padding against length side channels
+			}
 			if string(name) == "p" { // padding against length side channels
 				return d.SkipValue()
 			}
@@ -159,6 +164,7 @@ type eventDecoder struct {
 	bb      bytes.Buffer
 	dec     jsontext.Decoder
 	scratch []byte
+	capture bool // Options.CaptureExtra
 }
 
 func (x *eventDecoder) decode(typ string, data []byte, e *StreamEvent) error {
@@ -167,7 +173,7 @@ func (x *eventDecoder) decode(typ string, data []byte, e *StreamEvent) error {
 	x.bb = *bytes.NewBuffer(data)
 	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
 	e.Type = typ
-	if err := e.decode(&x.dec, &x.scratch); err != nil {
+	if err := e.decode(&x.dec, &x.scratch, x.capture); err != nil {
 		return err
 	}
 	// PeekKind returns 0 both at EOF and before a byte that cannot start a

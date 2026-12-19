@@ -22,10 +22,12 @@ var names = [...]string{
 // only the members the client uses; the rest are skipped.
 func (e *StreamEvent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	var scratch []byte
-	return e.decode(d, &scratch)
+	return e.decode(d, &scratch, false)
 }
 
-func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
+// capture is Options.CaptureExtra: it copies unmodeled members into
+// infoExtra for ResponseInfo.Extra; off skips them unread.
+func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 	*e = StreamEvent{}
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
@@ -36,16 +38,16 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 			i, err = jsonr.Int(d, API)
 			e.Index = int(i)
 		case "message":
-			err = e.Message.decode(d, s, false)
+			err = e.Message.decode(d, s, false, capture)
 		case "content_block":
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err == nil {
 				err = e.ContentBlock.split(v, false)
 			}
 		case "delta":
-			err = e.Delta.decode(d, s)
+			err = e.Delta.decode(d, s, capture)
 		case "usage":
-			err = e.Usage.decode(d, s, false)
+			err = e.Usage.decode(d, s, false, capture)
 		case "error":
 			err = e.Error.decode(d, s)
 		default:
@@ -57,10 +59,12 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 
 // decode reads a message. The stream (message_start) wants only the
 // header; full also reads content, stop details and unknown members.
+// capture is Options.CaptureExtra: it also copies unmodeled members into
+// infoExtra for ResponseInfo.Extra.
 // Not inlined: each inlined copy would duplicate the member closure.
 //
 //go:noinline
-func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
+func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full, capture bool) error {
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "id":
@@ -72,8 +76,24 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 		case "type":
 			r.Type, err = jsonr.Name(d, s, API, names[:])
 		case "usage":
-			err = r.Usage.decode(d, s, full)
+			err = r.Usage.decode(d, s, full, capture)
 		default:
+			if !capture {
+				if !full {
+					return d.SkipValue()
+				}
+				switch string(name) {
+				case "content":
+					err = r.Content.UnmarshalJSONFrom(d)
+				case "stop_reason":
+					r.StopReason, err = jsonr.Name(d, s, API, names[:])
+				case "stop_sequence":
+					r.StopSequence, err = jsonr.String(d, s, API)
+				default:
+					err = jsonr.Extra(d, &r.Extra, name)
+				}
+				break
+			}
 			key := string(name)
 			if !full {
 				switch key {
@@ -181,7 +201,7 @@ func (b *ContentBlock) members(d *jsontext.Decoder, s *[]byte, full bool) error 
 // Not inlined: each inlined copy would duplicate the member closure.
 //
 //go:noinline
-func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
+func (x *Delta) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
@@ -201,6 +221,9 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "stop_sequence":
 			x.StopSequence, err = jsonr.String(d, s, API)
 		default:
+			if !capture {
+				return d.SkipValue()
+			}
 			key := string(name)
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err != nil {
@@ -215,7 +238,7 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
 // Not inlined: each inlined copy would duplicate the member closure.
 //
 //go:noinline
-func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
+func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full, capture bool) error {
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "input_tokens":
@@ -227,6 +250,12 @@ func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 		case "cache_read_input_tokens":
 			u.CacheReadInputTokens, err = jsonr.Int(d, API)
 		default:
+			if !capture {
+				if !full {
+					return d.SkipValue()
+				}
+				return jsonr.Extra(d, &u.Extra, name)
+			}
 			key := string(name)
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err != nil {
@@ -249,6 +278,7 @@ type eventDecoder struct {
 	bb      bytes.Buffer
 	dec     jsontext.Decoder
 	scratch []byte
+	capture bool // Options.CaptureExtra
 }
 
 func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
@@ -256,7 +286,7 @@ func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
 	// before decode returns, so nothing outlives the SSE reader's buffer.
 	x.bb = *bytes.NewBuffer(data)
 	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
-	if err := e.decode(&x.dec, &x.scratch); err != nil {
+	if err := e.decode(&x.dec, &x.scratch, x.capture); err != nil {
 		return err
 	}
 	// PeekKind returns 0 both at EOF and before a byte that cannot start a

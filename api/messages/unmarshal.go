@@ -31,7 +31,7 @@ func readBool(d *jsontext.Decoder) (bool, error) {
 func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	*r = Response{}
 	var s []byte
-	return r.decode(d, &s, true)
+	return r.decode(d, &s, true, false)
 }
 
 // UnmarshalJSONFrom accepts a string as one text block.

@@ -32,7 +32,7 @@ var (
 // only the members the client uses.
 func (e *StreamEvent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	var s []byte
-	return e.decode(d, &s)
+	return e.decode(d, &s, false)
 }
 
 // pendingMember is a member read before the event's type: its raw value
@@ -48,7 +48,9 @@ type pendingMember struct {
 // reads, so members that arrive before type are held raw until type is
 // known; the API sends type first, which keeps that path rare. An event
 // whose (first) unhandled type is found decodes to its Type alone.
-func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
+// capture is Options.CaptureExtra: it copies unmodeled response members
+// into infoExtra for ResponseInfo.Extra; off skips them unread.
+func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 	*e = StreamEvent{}
 	var pending []pendingMember
 	typed, unknown := false, false
@@ -64,7 +66,7 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 			typed = true
 			unknown = e.Type != "" && !knownEvent(e.Type)
 			if !unknown {
-				err = e.flush(pending, s)
+				err = e.flush(pending, s, capture)
 				pending = nil
 			}
 			return err
@@ -76,7 +78,7 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 			pending = append(pending, pendingMember{string(name), append([]byte(nil), raw...)})
 			return nil
 		}
-		return e.member(d, s, string(name))
+		return e.member(d, s, string(name), capture)
 	})
 	if err != nil {
 		return err
@@ -85,14 +87,14 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 		*e = StreamEvent{Type: e.Type}
 		return nil
 	}
-	return e.flush(pending, s) // no type at all: decode what came
+	return e.flush(pending, s, capture) // no type at all: decode what came
 }
 
 // flush decodes the members held before type.
-func (e *StreamEvent) flush(pending []pendingMember, s *[]byte) error {
+func (e *StreamEvent) flush(pending []pendingMember, s *[]byte, capture bool) error {
 	for _, m := range pending {
 		sd := jsontext.NewDecoder(bytes.NewReader(m.raw), jsontext.AllowDuplicateNames(true))
-		if err := e.member(sd, s, m.name); err != nil {
+		if err := e.member(sd, s, m.name, capture); err != nil {
 			return err
 		}
 	}
@@ -100,7 +102,7 @@ func (e *StreamEvent) flush(pending []pendingMember, s *[]byte) error {
 }
 
 // member decodes the member name of an event whose type is known or absent.
-func (e *StreamEvent) member(d *jsontext.Decoder, s *[]byte, name string) (err error) {
+func (e *StreamEvent) member(d *jsontext.Decoder, s *[]byte, name string, capture bool) (err error) {
 	switch name {
 	case "delta":
 		e.Delta, err = jsonr.String(d, s, API)
@@ -117,7 +119,7 @@ func (e *StreamEvent) member(d *jsontext.Decoder, s *[]byte, name string) (err e
 	case "annotation_index":
 		e.AnnotationIndex, err = readInt(d)
 	case "response":
-		err = e.Response.decode(d, s, false)
+		err = e.Response.decode(d, s, false, capture)
 	case "error":
 		err = e.Error.decode(d, s)
 	// error events send the body flat.
@@ -171,7 +173,7 @@ func readCode(d *jsontext.Decoder, s *[]byte) (string, error) {
 // Not inlined: each inlined copy would duplicate the member closure.
 //
 //go:noinline
-func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
+func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full, capture bool) error {
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "id":
@@ -185,6 +187,16 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 		case "error":
 			err = r.Error.decode(d, s)
 		case "incomplete_details":
+			if !capture {
+				err = jsonr.Object(d, s, API, func(name []byte) (err error) {
+					if string(name) == "reason" {
+						r.IncompleteDetails.Reason, err = jsonr.String(d, s, API)
+						return err
+					}
+					return d.SkipValue()
+				})
+				break
+			}
 			var v jsontext.Value
 			v, err = d.ReadValue()
 			if err != nil {
@@ -203,6 +215,10 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 				return sub.SkipValue()
 			})
 		case "service_tier":
+			if !capture {
+				r.ServiceTier, err = jsonr.String(d, s, API)
+				break
+			}
 			var v jsontext.Value
 			v, err = d.ReadValue()
 			if err != nil {
@@ -216,6 +232,20 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 			r.ServiceTier = string(b)
 			jsonr.InfoExtraKey(&r.infoExtra, "service_tier", v)
 		default:
+			if !capture {
+				if !full {
+					return d.SkipValue()
+				}
+				switch string(name) {
+				case "object":
+					r.Object, err = jsonr.String(d, s, API)
+				case "output":
+					r.Output, err = decodeItems(d)
+				default:
+					err = jsonr.Extra(d, &r.Extra, name)
+				}
+				break
+			}
 			key := string(name) // name is invalid after the next read
 			if !full {
 				switch key {
@@ -491,7 +521,7 @@ func (p *ContentPart) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	*r = Response{}
 	var s []byte
-	return r.decode(d, &s, true)
+	return r.decode(d, &s, true, false)
 }
 
 // UnmarshalJSONFrom accepts a string, null, or an array of parts.
@@ -542,10 +572,12 @@ type eventDecoder struct {
 	bb      bytes.Buffer
 	dec     jsontext.Decoder
 	scratch []byte
+	capture bool // Options.CaptureExtra
 }
 
 // decode tries the scanner (see fast), then jsontext.
 func (x *eventDecoder) decode(data []byte, e *StreamEvent) error {
+	x.fast.capture = x.capture
 	if x.fast.event(data, e) {
 		return nil
 	}
@@ -557,7 +589,7 @@ func (x *eventDecoder) slow(data []byte, e *StreamEvent) error {
 	// decode returns.
 	x.bb = *bytes.NewBuffer(data)
 	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
-	if err := e.decode(&x.dec, &x.scratch); err != nil {
+	if err := e.decode(&x.dec, &x.scratch, x.capture); err != nil {
 		return err
 	}
 	// PeekKind returns 0 both at EOF and before a byte that cannot start a

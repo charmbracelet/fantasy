@@ -17,10 +17,11 @@ import (
 
 // events turns a chat-completions event stream into fantasy events
 // following the stream contract. model names the requested model for the
-// reasoning Producer; header is reported in EventStart.
-func events(src sse.Source, model string, header http.Header) iter.Seq2[fantasy.Event, error] {
+// reasoning Producer; header is reported in EventStart. capture is
+// Options.CaptureExtra.
+func events(src sse.Source, model string, header http.Header, capture bool) iter.Seq2[fantasy.Event, error] {
 	return func(yield func(fantasy.Event, error) bool) {
-		s := newStream(model, header, yield)
+		s := newStream(model, header, yield, capture)
 		s.run(src, nil, nil)
 	}
 }
@@ -52,6 +53,7 @@ type stream struct {
 	started bool
 	stopped bool // the consumer broke out, or an error ended the stream
 
+	capture   bool                      // Options.CaptureExtra; off costs nothing
 	extra     map[string]jsontext.Value // bounded top-level chunk members
 	parts     []*part
 	ended     int // parts[:ended] have had PartEnd
@@ -62,16 +64,19 @@ type stream struct {
 	tags      *tagSplitter // nil unless Options.ReasoningTags is set
 }
 
-func newStream(model string, header http.Header, yield func(fantasy.Event, error) bool) *stream {
+func newStream(model string, header http.Header, yield func(fantasy.Event, error) bool, capture bool) *stream {
 	s := &stream{
 		producer:  fantasy.ProducerOf(API, model),
 		header:    header,
 		yield:     yield,
+		capture:   capture,
 		text:      -1,
 		reasoning: -1,
 		tools:     tracker{latest: -1},
 	}
-	s.dec.topExtra = &s.extra
+	if capture {
+		s.dec.topExtra = &s.extra
+	}
 	return s
 }
 
@@ -171,7 +176,11 @@ func (s *stream) handle(c *Chunk) bool {
 			return true // Azure's prompt_filter_results preamble
 		}
 		s.started = true
-		if !s.emit(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: c.ID, Model: c.Model, Header: s.header, Extra: jsonr.CloneInfo(s.extra)}}) {
+		var extra map[string]jsontext.Value
+		if s.capture {
+			extra = jsonr.CloneInfo(s.extra)
+		}
+		if !s.emit(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: c.ID, Model: c.Model, Header: s.header, Extra: extra}}) {
 			return false
 		}
 	}
@@ -467,7 +476,11 @@ func (s *stream) finishStream() {
 		}
 	}
 	if s.finish != "" || trailer != nil || len(s.extra) > 0 {
-		s.fin = fantasy.ResponseInfo{FinishRaw: s.finish, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+		if s.capture {
+			s.fin = fantasy.ResponseInfo{FinishRaw: s.finish, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+		} else {
+			s.fin = fantasy.ResponseInfo{FinishRaw: s.finish, Trailer: trailer}
+		}
 		ev.Info = &s.fin
 	}
 	s.emit(ev)

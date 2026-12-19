@@ -25,6 +25,11 @@ type Options struct {
 	// There is no additionalModelResponseFieldPaths: fantasy events have
 	// no slot for the fields it returns.
 	AdditionalModelRequestFields map[string]jsontext.Value
+	// CaptureExtra copies response-level members that no typed field carries
+	// into ResponseInfo.Extra. It is off by default because every response
+	// that reports such members costs allocations to capture them; set it
+	// when the caller wants those members.
+	CaptureExtra bool
 }
 
 func (*Options) API() string { return API }

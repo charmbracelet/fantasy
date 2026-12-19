@@ -29,6 +29,11 @@ type Options struct {
 	// Tools are sent verbatim after the function declarations: built-in
 	// tools such as {"googleSearch":{}} or {"codeExecution":{}}.
 	Tools []Tool
+	// CaptureExtra copies response-level members that no typed field carries
+	// into ResponseInfo.Extra. It is off by default because every response
+	// that reports such members costs allocations to capture them; set it
+	// when the caller wants those members.
+	CaptureExtra bool
 }
 
 func (*Options) API() string { return API }

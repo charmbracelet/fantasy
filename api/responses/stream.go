@@ -46,6 +46,7 @@ type stream struct {
 
 	started  bool
 	producer string
+	capture  bool                      // Options.CaptureExtra; off costs nothing
 	extra    map[string]jsontext.Value // bounded response-level members so far
 	items    []item
 	nparts   int
@@ -65,12 +66,19 @@ func (s *stream) start(yield func(fantasy.Event, error) bool, id, model string) 
 	}
 	s.started = true
 	s.producer = fantasy.ProducerOf(API, cmp.Or(s.model, model))
-	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: id, Model: cmp.Or(model, s.model), Header: s.header, Extra: jsonr.CloneInfo(s.extra)}}, nil)
+	var extra map[string]jsontext.Value
+	if s.capture {
+		extra = jsonr.CloneInfo(s.extra)
+	}
+	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: id, Model: cmp.Or(model, s.model), Header: s.header, Extra: extra}}, nil)
 }
 
 // noteResponse merges a response object's bounded top-level members into
-// the stream's response-level Extra.
+// the stream's response-level Extra. Only with CaptureExtra.
 func (s *stream) noteResponse(r *Response) {
+	if !s.capture {
+		return
+	}
 	jsonr.MergeInfo(&s.extra, r.infoExtra, true)
 	jsonr.MergeInfo(&s.extra, r.Extra, true)
 }
@@ -364,7 +372,7 @@ func (s *stream) finish(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 // run decodes src to the end, then reports any error that stopped it.
 func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 	var (
-		dec eventDecoder
+		dec = eventDecoder{capture: s.capture}
 		ev  StreamEvent
 	)
 	ka, _ := src.(sse.Commenter)
@@ -466,6 +474,10 @@ func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
 	if raw == "" && trailer == nil && len(s.extra) == 0 {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+	if s.capture {
+		s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+	} else {
+		s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
+	}
 	return &s.fin
 }

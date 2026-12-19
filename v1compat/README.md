@@ -44,6 +44,12 @@ steps, once v2 is tagged:
    `go.mod` no longer has.
 4. Tag `v1compat/vX.Y.Z`.
 
+## Response Extra
+
+`WithMetadata` passes `ResponseInfo.Extra` through, but v1 requests cannot
+ask for it: a bridge user sees it only if they construct the v2 model with
+`CaptureExtra` set on its Options.
+
 ## Cost
 
 It requires `charm.land/fantasy` v0.48.5 (fantasy v1) and imports v1's

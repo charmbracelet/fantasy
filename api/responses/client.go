@@ -95,14 +95,15 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			return
 		}
 		defer resp.Body.Close()
-		s := &stream{model: req.Model, header: resp.Header, resp: resp}
+		opts := options(req, &c.Options)
+		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: opts.CaptureExtra}
 		// Only an event stream, or a body that opens like one (jsonw.Framing),
 		// is read as SSE; any other is one JSON reply, so a text/plain or
 		// text/html answer is quoted, not misread as an empty stream.
 		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
 		switch {
 		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:
-			r, err := decodeReply(rbody)
+			r, err := decodeReply(rbody, s.capture)
 			if err != nil {
 				yield(fantasy.Event{}, s.fail(err))
 				return
@@ -198,12 +199,14 @@ func prepareError(err error) error {
 }
 
 // decodeReply reads a whole non-streamed reply; a truncated body is
-// reported as a network error, as it usually is one.
-func decodeReply(body io.Reader) (*Response, error) {
+// reported as a network error, as it usually is one. capture is
+// Options.CaptureExtra: it adds ResponseInfo.Extra capture to the reply.
+func decodeReply(body io.Reader, capture bool) (*Response, error) {
 	h := &jsonw.Head{R: body}
 	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
 	var r Response
-	if err := r.UnmarshalJSONFrom(d); err != nil {
+	var s []byte
+	if err := r.decode(d, &s, true, capture); err != nil {
 		return nil, h.Error(API, err)
 	}
 	if _, err := d.ReadToken(); err != io.EOF {

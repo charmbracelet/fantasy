@@ -102,14 +102,15 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			return
 		}
 		defer resp.Body.Close()
-		s := newStream(req.Model, resp)
+		opts := options(req, &c.Options)
+		s := newStream(req.Model, resp, opts.CaptureExtra)
 		// Only an event stream, or a body that opens like one (jsonw.Framing),
 		// is read as SSE; any other is one JSON reply, so a text/plain or
 		// text/html answer is quoted, not misread as an empty stream.
 		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
 		switch {
 		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:
-			rs, err := decodeReplies(rbody)
+			rs, err := decodeReplies(rbody, s.capture)
 			if err != nil {
 				yield(fantasy.Event{}, s.fail(err))
 				return
@@ -201,7 +202,9 @@ func prepareError(err error) error {
 }
 
 // decodeReplies reads a JSON body: one Response, or an array of them.
-func decodeReplies(body io.Reader) ([]Response, error) {
+// capture is Options.CaptureExtra: it adds ResponseInfo.Extra capture to
+// each reply.
+func decodeReplies(body io.Reader, capture bool) ([]Response, error) {
 	h := &jsonw.Head{R: body}
 	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
 	var rs []Response
@@ -209,13 +212,15 @@ func decodeReplies(body io.Reader) ([]Response, error) {
 	if d.PeekKind() == '[' {
 		err = array(d, func() error {
 			var r Response
-			err := r.UnmarshalJSONFrom(d)
+			var s []byte
+			err := r.decode(d, &s, true, capture)
 			rs = append(rs, r)
 			return err
 		})
 	} else {
 		var r Response
-		err = r.UnmarshalJSONFrom(d)
+		var s []byte
+		err = r.decode(d, &s, true, capture)
 		rs = append(rs, r)
 	}
 	if err != nil {

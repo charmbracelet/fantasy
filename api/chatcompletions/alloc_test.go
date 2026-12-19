@@ -21,7 +21,7 @@ func TestAllocBudget(t *testing.T) {
 		var r bytes.Reader
 		got := benchfixture.AllocsPerDelta(5, spec.Deltas(), func() {
 			r.Reset(body)
-			for _, err := range events(sse.NewReader(&r), "m", nil) {
+			for _, err := range events(sse.NewReader(&r), "m", nil, false) {
 				if err != nil {
 					t.Fatal(err)
 				}

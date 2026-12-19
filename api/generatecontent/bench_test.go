@@ -104,6 +104,21 @@ func BenchmarkStreamParse(b *testing.B) {
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(spec.Deltas()), "ns/delta")
 }
 
+// BenchmarkStreamParseCaptureExtra is BenchmarkStreamParse with
+// Options.CaptureExtra on: the cost of copying unmodeled response members
+// into ResponseInfo.Extra.
+func BenchmarkStreamParseCaptureExtra(b *testing.B) {
+	spec := benchLong()
+	c := &Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
+	req := &fantasy.Request{Model: benchModel, Messages: []fantasy.Message{fantasy.User("hi")}, Options: []fantasy.Option{&Options{CaptureExtra: true}}}
+	b.SetBytes(int64(len(spec.Body())))
+	b.ReportAllocs()
+	for b.Loop() {
+		drain(b, c, req)
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(spec.Deltas()), "ns/delta")
+}
+
 // BenchmarkDecode is the decoder alone: SSE framing to fantasy events.
 func BenchmarkDecode(b *testing.B) {
 	spec := benchLong()
@@ -123,7 +138,7 @@ func BenchmarkDecode(b *testing.B) {
 // decodeAll runs the stream machine over r and reports whether it finished
 // without error.
 func decodeAll(r io.Reader) bool {
-	s := newStream(benchModel, nil)
+	s := newStream(benchModel, nil, false)
 	ok := false
 	s.run(sse.NewReader(r), func(ev fantasy.Event, err error) bool {
 		if err != nil {

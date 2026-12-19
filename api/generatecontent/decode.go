@@ -33,15 +33,16 @@ var (
 func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	*r = Response{}
 	var s []byte
-	return r.decode(d, &s, true)
+	return r.decode(d, &s, true, false)
 }
 
 // decode reads a response into r, reusing r's slices; strings equal to
 // the previous chunk's are kept rather than reallocated. full also keeps
-// the members the stream ignores.
+// the members the stream ignores. capture is Options.CaptureExtra: it
+// copies unmodeled top-level members into infoExtra for ResponseInfo.Extra.
 //
 //go:noinline
-func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
+func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full, capture bool) error {
 	cands := r.Candidates[:0]
 	r.PromptFeedback = PromptFeedback{}
 	r.UsageMetadata = UsageMetadata{}
@@ -61,6 +62,10 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 				r.usageRaw = append(r.usageRaw, v...)
 			}
 		case "modelVersion":
+			if !capture {
+				err = keep(d, s, &r.ModelVersion)
+				break
+			}
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err != nil {
 				return err
@@ -70,6 +75,10 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 		case "responseId":
 			err = keep(d, s, &r.ResponseID)
 		case "promptFeedback":
+			if !capture {
+				err = r.PromptFeedback.decode(d, s, full)
+				break
+			}
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err != nil {
 				return err
@@ -87,6 +96,12 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 			r.Error = new(Status)
 			err = r.Error.decode(d, s)
 		default:
+			if !capture {
+				if !full {
+					return d.SkipValue()
+				}
+				return jsonr.Extra(d, &r.Extra, name)
+			}
 			key := string(name)
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err != nil {
@@ -459,6 +474,7 @@ type chunkDecoder struct {
 	bb      bytes.Buffer
 	dec     jsontext.Decoder
 	scratch []byte
+	capture bool // Options.CaptureExtra
 }
 
 func (x *chunkDecoder) decode(data []byte, r *Response) error {
@@ -466,7 +482,7 @@ func (x *chunkDecoder) decode(data []byte, r *Response) error {
 	// decode returns, so nothing outlives the SSE reader's buffer.
 	x.bb = *bytes.NewBuffer(data)
 	x.dec.Reset(&x.bb, jsontext.AllowDuplicateNames(true))
-	if err := r.decode(&x.dec, &x.scratch, false); err != nil {
+	if err := r.decode(&x.dec, &x.scratch, false, x.capture); err != nil {
 		return err
 	}
 	// PeekKind returns 0 both at EOF and before a byte that cannot start a

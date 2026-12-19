@@ -3,6 +3,7 @@ package messages
 import (
 	"bytes"
 	"encoding/json/jsontext"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -38,7 +39,7 @@ func TestMessagesExtraStream(t *testing.T) {
 		`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_details":{"type":"end_turn"}},"usage":{"output_tokens":2}}`,
 		`{"type":"message_stop"}`,
 	)
-	s := &stream{model: "req-model"}
+	s := &stream{model: "req-model", capture: true}
 	r, evs, err := collectEvents(t, func(yield func(fantasy.Event, error) bool) {
 		s.run(sse.NewReader(strings.NewReader(body)), yield)
 	})
@@ -82,11 +83,11 @@ func TestMessagesExtraStream(t *testing.T) {
 // TestMessagesExtraReply: a whole reply carries the same members.
 func TestMessagesExtraReply(t *testing.T) {
 	reply := `{"id":"msg_1","model":"claude","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","container":{"id":"cntr_reply"},"service_tier":"priority","usage":{"input_tokens":1,"output_tokens":1,"service_tier":"standard"}}`
-	r, err := decodeReply(strings.NewReader(reply))
+	r, err := decodeReply(strings.NewReader(reply), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &stream{model: "req-model"}
+	s := &stream{model: "req-model", capture: true}
 	resp, _, err := collectEvents(t, func(yield func(fantasy.Event, error) bool) { s.replay(r, yield) })
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +119,92 @@ func TestMessagesNoExtra(t *testing.T) {
 	}
 	if r.Info.Extra != nil {
 		t.Fatalf("Extra invented: %v", r.Info.Extra)
+	}
+}
+
+// TestMessagesCaptureExtraOff: with CaptureExtra off (the default), a
+// response carrying unmodeled members yields no ResponseInfo.Extra and the
+// same events as the capture-on decode; the flag works from Options on the
+// request and on the client.
+func TestMessagesCaptureExtraOff(t *testing.T) {
+	stream := sseBody(
+		`{"type":"message_start","message":{"id":"msg_1","model":"claude","type":"message","role":"assistant","content":[],"container":{"id":"cntr_1"},"usage":{"input_tokens":1,"output_tokens":1,"service_tier":"standard"}}}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_details":{"type":"end_turn"}},"usage":{"output_tokens":2}}`,
+		`{"type":"message_stop"}`,
+	)
+	reply := `{"id":"msg_1","model":"claude","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","container":{"id":"cntr_2"},"service_tier":"priority","usage":{"input_tokens":1,"output_tokens":1}}`
+	for _, tc := range []struct{ name, ctype, body string }{
+		{"stream", "text/event-stream", stream},
+		{"reply", "application/json", reply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Request Options on the stream path, client Options on the reply path.
+			off := messagesEvents(t, tc.ctype, tc.body, nil, nil)
+			var on []fantasy.Event
+			if tc.name == "reply" {
+				on = messagesEvents(t, tc.ctype, tc.body, nil, &Options{CaptureExtra: true})
+			} else {
+				on = messagesEvents(t, tc.ctype, tc.body, &Options{CaptureExtra: true}, nil)
+			}
+			checkCaptureExtraOff(t, off, on)
+		})
+	}
+}
+
+func messagesEvents(t *testing.T, ctype, body string, reqOpts, clientOpts *Options) []fantasy.Event {
+	t.Helper()
+	c := client(&fake{ctype: ctype, body: body})
+	if clientOpts != nil {
+		c.Options = *clientOpts
+	}
+	req := &fantasy.Request{Model: "claude", MaxTokens: 16, Messages: []fantasy.Message{fantasy.User("hi")}}
+	if reqOpts != nil {
+		req.Options = []fantasy.Option{reqOpts}
+	}
+	var evs []fantasy.Event
+	for ev, err := range c.Stream(t.Context(), req) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+// checkCaptureExtraOff asserts that off has no Extra anywhere, on captured
+// some, and both otherwise emit identical events.
+func checkCaptureExtraOff(t *testing.T, off, on []fantasy.Event) {
+	t.Helper()
+	if len(off) != len(on) {
+		t.Fatalf("event count %d, want %d", len(off), len(on))
+	}
+	for _, ev := range off {
+		if ev.Info != nil && ev.Info.Extra != nil {
+			t.Fatalf("Extra captured with CaptureExtra off on %v: %v", ev.Kind, ev.Info.Extra)
+		}
+	}
+	captured := false
+	strip := func(evs []fantasy.Event) []fantasy.Event {
+		out := make([]fantasy.Event, len(evs))
+		for i, ev := range evs {
+			if ev.Info != nil {
+				if len(ev.Info.Extra) > 0 {
+					captured = true
+				}
+				info := *ev.Info
+				info.Extra = nil
+				ev.Info = &info
+			}
+			out[i] = ev
+		}
+		return out
+	}
+	a, b := strip(off), strip(on)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("events differ from the capture-on decode:\noff %+v\non  %+v", a, b)
+	}
+	if !captured {
+		t.Fatal("CaptureExtra on captured nothing")
 	}
 }
 

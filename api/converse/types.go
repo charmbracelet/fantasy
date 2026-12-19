@@ -309,7 +309,8 @@ type StreamEvent struct {
 	// exceptions
 	Message string `json:"message,omitzero"`
 	// infoExtra holds bounded unmodeled top-level members (metrics, trace,
-	// additionalModelResponseFields, ...) for ResponseInfo.Extra.
+	// additionalModelResponseFields, ...) for ResponseInfo.Extra, only with
+	// Options.CaptureExtra.
 	infoExtra map[string]jsontext.Value
 }
 

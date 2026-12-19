@@ -241,7 +241,8 @@ type Response struct {
 	Extra map[string]jsontext.Value `json:",embed"`
 	// infoExtra holds bounded top-level response members for
 	// ResponseInfo.Extra (promptFeedback, modelVersion and unmodeled
-	// members); it persists across a stream's reused chunks.
+	// members), only with Options.CaptureExtra; it persists across a
+	// stream's reused chunks.
 	infoExtra map[string]jsontext.Value
 }
 

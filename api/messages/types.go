@@ -201,7 +201,8 @@ type Response struct {
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 	// infoExtra holds bounded top-level message members for
-	// ResponseInfo.Extra; filled on stream and whole-reply decodes.
+	// ResponseInfo.Extra; filled only when Options.CaptureExtra is set, on
+	// stream and whole-reply decodes.
 	infoExtra map[string]jsontext.Value
 }
 
@@ -214,7 +215,7 @@ type Usage struct {
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 	// infoExtra holds bounded unmodeled usage members (service_tier,
-	// inference_geo, ...) for ResponseInfo.Extra.
+	// inference_geo, ...) for ResponseInfo.Extra, only with Options.CaptureExtra.
 	infoExtra map[string]jsontext.Value
 }
 
@@ -246,7 +247,7 @@ type Delta struct {
 	// the API sent the object.
 	Citation jsontext.Value `json:"citation,omitzero"`
 	// infoExtra holds bounded unmodeled delta members (stop_details,
-	// container, ...) for ResponseInfo.Extra.
+	// container, ...) for ResponseInfo.Extra, only with Options.CaptureExtra.
 	infoExtra map[string]jsontext.Value
 }
 

@@ -93,6 +93,19 @@ func BenchmarkParse(b *testing.B) {
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(spec.Deltas()), "ns/delta")
 }
 
+// BenchmarkParseCaptureExtra is BenchmarkParse with Options.CaptureExtra on:
+// the cost of copying unmodeled response members into ResponseInfo.Extra.
+func BenchmarkParseCaptureExtra(b *testing.B) {
+	spec := benchLong()
+	c := &Client{Transport: transport.Client{BaseURL: "http://fake/v1", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
+	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}, Options: []fantasy.Option{&Options{CaptureExtra: true}}}
+	b.ReportAllocs()
+	for b.Loop() {
+		drain(b, c.Stream(b.Context(), req))
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(spec.Deltas()), "ns/delta")
+}
+
 // BenchmarkParseCollect adds Collect, i.e. what fantasy.Generate costs.
 func BenchmarkParseCollect(b *testing.B) {
 	spec := benchLong()
@@ -127,7 +140,7 @@ func BenchmarkEvents(b *testing.B) {
 	body := spec.Body()
 	b.ReportAllocs()
 	for b.Loop() {
-		for _, err := range events(sse.NewReader(bytes.NewReader(body)), "m", nil) {
+		for _, err := range events(sse.NewReader(bytes.NewReader(body)), "m", nil, false) {
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -173,7 +186,7 @@ func BenchmarkEventsTags(b *testing.B) {
 				b.Fatal(err)
 			}
 			return true
-		})
+		}, false)
 		s.tags = newTagSplitter(tags)
 		s.run(sse.NewReader(bytes.NewReader(body)), nil, nil)
 	}

@@ -3,21 +3,24 @@ package responses
 import (
 	"bytes"
 	"encoding/json/jsontext"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/transport"
 )
 
 // replay decodes a whole reply and runs it through the stream, as the
 // non-streaming client path does.
-func replayBody(t *testing.T, body string) (*fantasy.Response, []fantasy.Event) {
+func replayBody(t *testing.T, body string, capture bool) (*fantasy.Response, []fantasy.Event) {
 	t.Helper()
-	r, err := decodeReply(strings.NewReader(body))
+	r, err := decodeReply(strings.NewReader(body), capture)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &stream{model: "m"}
+	s := &stream{model: "m", capture: capture}
 	var evs []fantasy.Event
 	var acc fantasy.Accumulator
 	var failure error
@@ -82,7 +85,7 @@ func TestFunctionCallItemID(t *testing.T) {
 // carries the item id too, and a call without one keeps ItemID empty.
 func TestFunctionCallItemIDReply(t *testing.T) {
 	body := `{"id":"resp_1","model":"m","status":"completed","output":[{"id":"fc_reply","type":"function_call","call_id":"call_2","name":"weather","arguments":"{}"}]}`
-	r, evs := replayBody(t, body)
+	r, evs := replayBody(t, body, false)
 	start, end := toolCallEvents(evs)
 	if start.ItemID != "fc_reply" || end.ItemID != "fc_reply" || end.ID != "call_2" ||
 		r.Message.ToolCalls()[0].ItemID != "fc_reply" {
@@ -121,7 +124,7 @@ func TestResponseExtraResponses(t *testing.T) {
 	huge := strings.Repeat("a", 4097)
 	created := `{"type":"response.created","response":{"id":"resp_1","model":"m","status":"in_progress","background":true,"service_tier":"flex","metadata":{"trace":"t"}}}`
 	completed := `{"type":"response.completed","response":{"id":"resp_1","model":"m","status":"completed","background":false,"service_tier":"default","incomplete_details":{"reason":"max_output_tokens","x":1},"metadata":{"trace":"u"},"huge":"` + huge + `","nulled":null}}`
-	r, evs, err := run(t, sseBody(created, completed))
+	r, evs, err := runCapture(t, sseBody(created, completed), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,12 +161,97 @@ func TestResponseExtraResponses(t *testing.T) {
 	}
 
 	reply := `{"id":"resp_1","model":"m","status":"completed","background":true,"service_tier":"priority","output":[]}`
-	rr, _ := replayBody(t, reply)
+	rr, _ := replayBody(t, reply, true)
 	if got, want := string(rr.Info.Extra["service_tier"]), `"priority"`; got != want {
 		t.Errorf("reply service_tier %s, want %s", got, want)
 	}
 	if string(rr.Info.Extra["background"]) != "true" {
 		t.Errorf("reply background %s", rr.Info.Extra["background"])
+	}
+}
+
+// TestResponsesCaptureExtraOff: with CaptureExtra off (the default), a
+// response carrying unmodeled members yields no ResponseInfo.Extra and the
+// same events as the capture-on decode; the flag works from Options on the
+// request and on the client.
+func TestResponsesCaptureExtraOff(t *testing.T) {
+	stream := sseBody(
+		`{"type":"response.created","response":{"id":"resp_1","model":"m","status":"in_progress","background":false,"service_tier":"flex","metadata":{"trace":"t"}}}`,
+		`{"type":"response.completed","response":{"id":"resp_1","model":"m","status":"completed","background":false,"service_tier":"default","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":1,"output_tokens":1}}}`,
+	)
+	reply := `{"id":"resp_1","model":"m","status":"completed","background":true,"service_tier":"priority","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`
+	for _, tc := range []struct{ name, ctype, body string }{
+		{"stream", "text/event-stream", stream},
+		{"reply", "application/json", reply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Request Options on the stream path, client Options on the reply path.
+			off := responsesEvents(t, tc.ctype, tc.body, nil, nil)
+			var on []fantasy.Event
+			if tc.name == "reply" {
+				on = responsesEvents(t, tc.ctype, tc.body, nil, &Options{CaptureExtra: true})
+			} else {
+				on = responsesEvents(t, tc.ctype, tc.body, &Options{CaptureExtra: true}, nil)
+			}
+			checkCaptureExtraOff(t, off, on)
+		})
+	}
+}
+
+func responsesEvents(t *testing.T, ctype, body string, reqOpts, clientOpts *Options) []fantasy.Event {
+	t.Helper()
+	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: fixed{body: body, ct: ctype}}}}
+	if clientOpts != nil {
+		c.Options = *clientOpts
+	}
+	req := &fantasy.Request{Model: "m", MaxTokens: 16, Messages: []fantasy.Message{fantasy.User("hi")}}
+	if reqOpts != nil {
+		req.Options = []fantasy.Option{reqOpts}
+	}
+	var evs []fantasy.Event
+	for ev, err := range c.Stream(t.Context(), req) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+// checkCaptureExtraOff asserts that off has no Extra anywhere, on captured
+// some, and both otherwise emit identical events.
+func checkCaptureExtraOff(t *testing.T, off, on []fantasy.Event) {
+	t.Helper()
+	if len(off) != len(on) {
+		t.Fatalf("event count %d, want %d", len(off), len(on))
+	}
+	for _, ev := range off {
+		if ev.Info != nil && ev.Info.Extra != nil {
+			t.Fatalf("Extra captured with CaptureExtra off on %v: %v", ev.Kind, ev.Info.Extra)
+		}
+	}
+	captured := false
+	strip := func(evs []fantasy.Event) []fantasy.Event {
+		out := make([]fantasy.Event, len(evs))
+		for i, ev := range evs {
+			if ev.Info != nil {
+				if len(ev.Info.Extra) > 0 {
+					captured = true
+				}
+				info := *ev.Info
+				info.Extra = nil
+				ev.Info = &info
+			}
+			out[i] = ev
+		}
+		return out
+	}
+	a, b := strip(off), strip(on)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("events differ from the capture-on decode:\noff %+v\non  %+v", a, b)
+	}
+	if !captured {
+		t.Fatal("CaptureExtra on captured nothing")
 	}
 }
 

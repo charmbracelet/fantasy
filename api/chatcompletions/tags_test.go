@@ -40,7 +40,7 @@ func collectTags(t *testing.T, body string, tags Tags) (*fantasy.Response, []ite
 		s := newStream("m", nil, func(ev fantasy.Event, err error) bool {
 			items = append(items, item{ev, err})
 			return yield(ev, err)
-		})
+		}, false)
 		s.tags = newTagSplitter(tp)
 		s.run(sse.NewReader(strings.NewReader(body)), nil, nil)
 	})

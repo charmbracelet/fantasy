@@ -295,7 +295,7 @@ func FuzzEncode(f *testing.F) {
 func FuzzStream(f *testing.F) {
 	responseSeeds(f, true)
 	f.Fuzz(func(t *testing.T, body []byte) {
-		s := newStream("m", nil)
+		s := newStream("m", nil, false)
 		var evs []fantasy.Event
 		var err error
 		s.run(sse.NewReader(bytes.NewReader(body)), func(e fantasy.Event, e2 error) bool {

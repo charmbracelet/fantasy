@@ -42,6 +42,7 @@ type stream struct {
 
 	started  bool
 	producer string
+	capture  bool                      // Options.CaptureExtra; off costs nothing
 	extra    map[string]jsontext.Value // bounded response-level members so far
 	blocks   []block
 	nparts   int
@@ -78,13 +79,20 @@ func (s *stream) start(yield func(fantasy.Event, error) bool, id, model string) 
 		model = s.model
 	}
 	s.producer = fantasy.ProducerOf(API, cmp.Or(s.model, model))
-	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: id, Model: model, Header: s.header, Extra: jsonr.CloneInfo(s.extra)}}, nil)
+	var extra map[string]jsontext.Value
+	if s.capture {
+		extra = jsonr.CloneInfo(s.extra)
+	}
+	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: id, Model: model, Header: s.header, Extra: extra}}, nil)
 }
 
 // noteMessage merges a message's bounded unmodeled members, and those of
 // its usage, into the stream's response-level Extra. Top-level members
-// win over usage members of the same name.
+// win over usage members of the same name. Only with CaptureExtra.
 func (s *stream) noteMessage(m *Response) {
+	if !s.capture {
+		return
+	}
 	jsonr.MergeInfo(&s.extra, m.Usage.infoExtra, true)
 	jsonr.MergeInfo(&s.extra, m.Usage.Extra, true)
 	jsonr.MergeInfo(&s.extra, m.infoExtra, true)
@@ -141,9 +149,11 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		}
 		// Input counters here are cumulative (server tools add passes), so
 		// they replace message_start's rather than being ignored.
-		jsonr.MergeInfo(&s.extra, e.Usage.infoExtra, true)
-		jsonr.MergeInfo(&s.extra, e.Usage.Extra, true)
-		jsonr.MergeInfo(&s.extra, e.Delta.infoExtra, true)
+		if s.capture {
+			jsonr.MergeInfo(&s.extra, e.Usage.infoExtra, true)
+			jsonr.MergeInfo(&s.extra, e.Usage.Extra, true)
+			jsonr.MergeInfo(&s.extra, e.Delta.infoExtra, true)
+		}
 		return s.start(yield, "", "") && s.usageEvent(yield, &e.Usage, true)
 	case EventMessageStop:
 		if !s.start(yield, "", "") {
@@ -308,7 +318,7 @@ func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool, complet
 // run decodes src to the end, then reports any error that stopped it.
 func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 	var (
-		dec eventDecoder
+		dec = eventDecoder{capture: s.capture}
 		ev  StreamEvent
 	)
 	ka, _ := src.(sse.Commenter)
@@ -375,7 +385,9 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 		return ok
 	}
 	ev.Message.ID, ev.Message.Model, ev.Message.Usage = r.ID, r.Model, r.Usage
-	ev.Message.Extra, ev.Message.infoExtra = r.Extra, r.infoExtra
+	if s.capture {
+		ev.Message.Extra, ev.Message.infoExtra = r.Extra, r.infoExtra
+	}
 	if !emit(EventMessageStart, 0) {
 		return
 	}
@@ -427,7 +439,11 @@ func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
 	if raw == "" && trailer == nil && len(s.extra) == 0 {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+	if s.capture {
+		s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+	} else {
+		s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
+	}
 	return &s.fin
 }
 

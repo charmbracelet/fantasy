@@ -3,16 +3,20 @@ package generatecontent
 import (
 	"bytes"
 	"encoding/json/jsontext"
+	"io"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/sse"
+	"charm.land/fantasy/v2/transport"
 )
 
-func runBody(t *testing.T, body string) (*fantasy.Response, []fantasy.Event, error) {
+func runBody(t *testing.T, body string, capture bool) (*fantasy.Response, []fantasy.Event, error) {
 	t.Helper()
-	s := newStream("m", nil)
+	s := newStream("m", nil, capture)
 	var evs []fantasy.Event
 	var acc fantasy.Accumulator
 	var failure error
@@ -31,13 +35,13 @@ func runBody(t *testing.T, body string) (*fantasy.Response, []fantasy.Event, err
 	return acc.Response(), evs, failure
 }
 
-func replayChunks(t *testing.T, body string) (*fantasy.Response, []fantasy.Event, error) {
+func replayChunks(t *testing.T, body string, capture bool) (*fantasy.Response, []fantasy.Event, error) {
 	t.Helper()
-	rs, err := decodeReplies(strings.NewReader(body))
+	rs, err := decodeReplies(strings.NewReader(body), capture)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := newStream("m", nil)
+	s := newStream("m", nil, capture)
 	var evs []fantasy.Event
 	var acc fantasy.Accumulator
 	var failure error
@@ -75,7 +79,7 @@ func gcCallEvents(evs []fantasy.Event) (start, end *fantasy.ToolCall) {
 // when present) on both the started and ended tool call.
 func TestGenerateContentItemID(t *testing.T) {
 	body := sseBody(`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"fc_gem","name":"add","args":{"a":1}}}]},"finishReason":"STOP"}],"modelVersion":"gemini-x","responseId":"r1"}`)
-	r, evs, err := runBody(t, body)
+	r, evs, err := runBody(t, body, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +90,7 @@ func TestGenerateContentItemID(t *testing.T) {
 
 	// Reply path.
 	reply := `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"fc_reply","name":"add","args":{}}}]},"finishReason":"STOP"}],"modelVersion":"gemini-r","responseId":"r2"}`
-	rr, revs, err := replayChunks(t, reply)
+	rr, revs, err := replayChunks(t, reply, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +102,7 @@ func TestGenerateContentItemID(t *testing.T) {
 
 func TestGenerateContentNoItemID(t *testing.T) {
 	body := sseBody(`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"add","args":{}}}]},"finishReason":"STOP"}]}`)
-	r, evs, err := runBody(t, body)
+	r, evs, err := runBody(t, body, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +124,7 @@ func TestGenerateContentNoItemID(t *testing.T) {
 func TestGenerateContentExtra(t *testing.T) {
 	huge := strings.Repeat("a", 4097)
 	chunk := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"modelVersion":"gemini-x","responseId":"r1","promptFeedback":{"safetyRatings":[{"category":"HARM","probability":"LOW"}]},"serviceTier":"standard","nulled":null,"huge":"` + huge + `"}`
-	r, evs, err := runBody(t, sseBody(chunk))
+	r, evs, err := runBody(t, sseBody(chunk), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +154,7 @@ func TestGenerateContentExtra(t *testing.T) {
 	}
 
 	reply := `{"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}],"modelVersion":"gemini-r","promptFeedback":{"safetyRatings":[]},"responseId":"r2"}`
-	rr, _, err := replayChunks(t, reply)
+	rr, _, err := replayChunks(t, reply, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +163,91 @@ func TestGenerateContentExtra(t *testing.T) {
 	}
 	if got, want := string(rr.Info.Extra["promptFeedback"]), `{"safetyRatings":[]}`; got != want {
 		t.Errorf("reply promptFeedback %s, want %s", got, want)
+	}
+}
+
+// TestGenerateContentCaptureExtraOff: with CaptureExtra off (the default),
+// a response carrying unmodeled members yields no ResponseInfo.Extra and
+// the same events as the capture-on decode; the flag works from Options on
+// the request and on the client.
+func TestGenerateContentCaptureExtraOff(t *testing.T) {
+	stream := sseBody(`{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2},"modelVersion":"gemini-x","promptFeedback":{"safetyRatings":[{"category":"HARM","probability":"LOW"}]},"serviceTier":"standard"}`)
+	reply := `{"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2},"modelVersion":"gemini-r","promptFeedback":{"safetyRatings":[]}}`
+	for _, tc := range []struct{ name, ctype, body string }{
+		{"stream", "text/event-stream", stream},
+		{"reply", "application/json", reply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Request Options on the stream path, client Options on the reply path.
+			off := generateContentEvents(t, tc.ctype, tc.body, nil, nil)
+			var on []fantasy.Event
+			if tc.name == "reply" {
+				on = generateContentEvents(t, tc.ctype, tc.body, nil, &Options{CaptureExtra: true})
+			} else {
+				on = generateContentEvents(t, tc.ctype, tc.body, &Options{CaptureExtra: true}, nil)
+			}
+			checkCaptureExtraOff(t, off, on)
+		})
+	}
+}
+
+func generateContentEvents(t *testing.T, ctype, body string, reqOpts, clientOpts *Options) []fantasy.Event {
+	t.Helper()
+	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: fantasyRT(func(r *http.Request) (*http.Response, error) {
+		r.Body.Close()
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {ctype}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}}}
+	if clientOpts != nil {
+		c.Options = *clientOpts
+	}
+	req := &fantasy.Request{Model: "gemini-x", Messages: []fantasy.Message{fantasy.User("hi")}}
+	if reqOpts != nil {
+		req.Options = []fantasy.Option{reqOpts}
+	}
+	var evs []fantasy.Event
+	for ev, err := range c.Stream(t.Context(), req) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+// checkCaptureExtraOff asserts that off has no Extra anywhere, on captured
+// some, and both otherwise emit identical events.
+func checkCaptureExtraOff(t *testing.T, off, on []fantasy.Event) {
+	t.Helper()
+	if len(off) != len(on) {
+		t.Fatalf("event count %d, want %d", len(off), len(on))
+	}
+	for _, ev := range off {
+		if ev.Info != nil && ev.Info.Extra != nil {
+			t.Fatalf("Extra captured with CaptureExtra off on %v: %v", ev.Kind, ev.Info.Extra)
+		}
+	}
+	captured := false
+	strip := func(evs []fantasy.Event) []fantasy.Event {
+		out := make([]fantasy.Event, len(evs))
+		for i, ev := range evs {
+			if ev.Info != nil {
+				if len(ev.Info.Extra) > 0 {
+					captured = true
+				}
+				info := *ev.Info
+				info.Extra = nil
+				ev.Info = &info
+			}
+			out[i] = ev
+		}
+		return out
+	}
+	a, b := strip(off), strip(on)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("events differ from the capture-on decode:\noff %+v\non  %+v", a, b)
+	}
+	if !captured {
+		t.Fatal("CaptureExtra on captured nothing")
 	}
 }
 

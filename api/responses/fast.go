@@ -27,6 +27,7 @@ type fast struct {
 	i       int
 	depth   int
 	bad     bool
+	capture bool // Options.CaptureExtra; off skips unmodeled members unread
 	scratch []byte
 
 	// The last ids and model: every lifecycle event repeats the
@@ -114,6 +115,16 @@ func (f *fast) response(r *Response) {
 		case "error":
 			f.errorBody(&r.Error)
 		case "incomplete_details":
+			if !f.capture {
+				for k, ok := f.first(); ok; k, ok = f.next() {
+					if string(k) == "reason" {
+						r.IncompleteDetails.Reason = f.text()
+					} else {
+						f.skip()
+					}
+				}
+				break
+			}
 			f.peek()
 			start := f.i
 			for k, ok := f.first(); ok; k, ok = f.next() {
@@ -127,6 +138,10 @@ func (f *fast) response(r *Response) {
 				jsonr.InfoExtraKey(&r.infoExtra, "incomplete_details", f.b[start:f.i])
 			}
 		case "service_tier":
+			if !f.capture {
+				r.ServiceTier = f.text()
+				break
+			}
 			f.peek()
 			start := f.i
 			r.ServiceTier = f.text()
@@ -136,6 +151,10 @@ func (f *fast) response(r *Response) {
 		case "object", "output":
 			f.skip()
 		default:
+			if !f.capture {
+				f.skip()
+				break
+			}
 			f.peek()
 			start := f.i
 			f.skip()

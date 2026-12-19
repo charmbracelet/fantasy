@@ -97,7 +97,8 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, err)
 			return
 		}
-		s := &stream{model: req.Model, header: resp.Header, resp: resp}
+		opts := options(req, &c.Options)
+		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: opts.CaptureExtra}
 		defer resp.Body.Close()
 		// Only an event stream, or a body that opens like one (jsonw.Framing),
 		// is read as SSE; any other is one JSON reply, so a text/plain or
@@ -105,7 +106,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
 		switch {
 		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:
-			r, err := decodeReply(rbody)
+			r, err := decodeReply(rbody, s.capture)
 			if err != nil {
 				yield(fantasy.Event{}, s.fail(err))
 				return
@@ -206,12 +207,14 @@ func prepareError(err error) error {
 
 // decodeReply reads a whole non-streamed reply. Anything after the one
 // value is a malformed response; failures inside it are reported as
-// network errors, as a truncated body usually is.
-func decodeReply(body io.Reader) (*Response, error) {
+// network errors, as a truncated body usually is. capture is
+// Options.CaptureExtra: it adds ResponseInfo.Extra capture to the reply.
+func decodeReply(body io.Reader, capture bool) (*Response, error) {
 	h := &jsonw.Head{R: body}
 	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
 	var r Response
-	if err := r.UnmarshalJSONFrom(d); err != nil {
+	var s []byte
+	if err := r.decode(d, &s, true, capture); err != nil {
 		return nil, h.Error(API, err)
 	}
 	if _, err := d.ReadToken(); err != io.EOF {

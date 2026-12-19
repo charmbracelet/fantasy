@@ -37,6 +37,11 @@ type Options struct {
 	// Tools are sent verbatim after the request's tools: server tools such
 	// as {"type":"web_search_20250305","name":"web_search"}.
 	Tools []Tool
+	// CaptureExtra copies response-level members that no typed field carries
+	// into ResponseInfo.Extra. It is off by default because every response
+	// that reports such members costs allocations to capture them; set it
+	// when the caller wants those members.
+	CaptureExtra bool
 }
 
 func (*Options) API() string { return API }

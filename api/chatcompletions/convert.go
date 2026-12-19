@@ -49,6 +49,11 @@ type Options struct {
 	// User sets user, the end-user id some servers use for abuse
 	// monitoring and caching.
 	User string
+	// CaptureExtra copies response-level members that no typed field carries
+	// into ResponseInfo.Extra. It is off by default because every response
+	// that reports such members costs allocations to capture them; set it
+	// when the caller wants those members.
+	CaptureExtra bool
 }
 
 // API implements fantasy.Option.

@@ -36,6 +36,7 @@ type stream struct {
 
 	started  bool
 	producer string
+	capture  bool                      // Options.CaptureExtra; off costs nothing
 	extra    map[string]jsontext.Value // bounded response-level members so far
 	blocks   []block
 	nparts   int
@@ -82,7 +83,10 @@ func (s *stream) start(yield func(fantasy.Event, error) bool) bool {
 	}
 	s.started = true
 	s.producer = fantasy.ProducerOf(API, s.model)
-	info := &fantasy.ResponseInfo{Model: s.model, Header: s.header, Extra: jsonr.CloneInfo(s.extra)}
+	info := &fantasy.ResponseInfo{Model: s.model, Header: s.header}
+	if s.capture {
+		info.Extra = jsonr.CloneInfo(s.extra)
+	}
 	if s.header != nil {
 		info.ID = transport.RequestID(s.header)
 	}
@@ -91,7 +95,9 @@ func (s *stream) start(yield func(fantasy.Event, error) bool) bool {
 
 // handle processes one event and reports whether to keep going.
 func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) bool {
-	jsonr.MergeInfo(&s.extra, e.infoExtra, true)
+	if s.capture {
+		jsonr.MergeInfo(&s.extra, e.infoExtra, true)
+	}
 	if !s.start(yield) {
 		return false
 	}
@@ -304,7 +310,7 @@ func (s *stream) finish(yield func(fantasy.Event, error) bool) {
 // run decodes src to the end, then finishes or reports what stopped it.
 func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 	var (
-		dec eventDecoder
+		dec = eventDecoder{capture: s.capture}
 		ev  StreamEvent
 	)
 	ka, _ := src.(sse.Commenter)
@@ -366,7 +372,9 @@ func (s *stream) fail(err error) error {
 // replay feeds a non-streaming response through the stream machinery so
 // both paths emit identical events.
 func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
-	jsonr.MergeInfo(&s.extra, r.Extra, true)
+	if s.capture {
+		jsonr.MergeInfo(&s.extra, r.Extra, true)
+	}
 	var ev StreamEvent
 	emit := func(typ string, i int) bool {
 		ev.Type, ev.ContentBlockIndex = typ, i
@@ -425,6 +433,10 @@ func (s *stream) finishInfo(raw, msg string) *fantasy.ResponseInfo {
 	if raw == "" && msg == "" && trailer == nil && len(s.extra) == 0 {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+	if s.capture {
+		s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+	} else {
+		s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer}
+	}
 	return &s.fin
 }

@@ -55,7 +55,9 @@ func WithPrepare(f func(*v2.Request, v1.Call)) Option { return func(l *lm) { l.p
 // WithMetadata calls f after each response that finished, before v1 sees
 // the Finish part or Generate returns, with what v1 has no place for: the
 // response id and headers (Prism's model header), the raw finish reason,
-// and Usage.CostUSD. Streams that fail do not call it. Calls may overlap, so
+// ResponseInfo.Extra and Usage.CostUSD. v1 requests cannot ask for Extra: a
+// bridge user sees it only if they construct the v2 model with
+// CaptureExtra set. Streams that fail do not call it. Calls may overlap, so
 // f must be safe for concurrent use; to attribute a response to a request,
 // carry the identity through the context in WithPrepare's closure.
 func WithMetadata(f func(info v2.ResponseInfo, usage v2.Usage)) Option {

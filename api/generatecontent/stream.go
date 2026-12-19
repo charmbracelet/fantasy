@@ -59,6 +59,7 @@ type stream struct {
 
 	started  bool
 	producer string
+	capture  bool                      // Options.CaptureExtra; off costs nothing
 	extra    map[string]jsontext.Value // bounded response-level members so far
 	nparts   int
 
@@ -81,8 +82,8 @@ type stream struct {
 	err       error
 }
 
-func newStream(model string, resp *http.Response) *stream {
-	s := &stream{model: model, open: -1, resp: resp}
+func newStream(model string, resp *http.Response, capture bool) *stream {
+	s := &stream{model: model, open: -1, resp: resp, capture: capture}
 	if resp != nil {
 		s.header = resp.Header
 	}
@@ -100,7 +101,9 @@ func (s *stream) chunk(r *Response, yield func(fantasy.Event, error) bool) bool 
 			Message: cmp.Or(r.PromptFeedback.BlockReasonMessage, "prompt blocked: "+b)}
 		return false
 	}
-	jsonr.MergeInfo(&s.extra, r.infoExtra, true)
+	if s.capture {
+		jsonr.MergeInfo(&s.extra, r.infoExtra, true)
+	}
 	if !s.start(r, yield) {
 		return false
 	}
@@ -135,7 +138,11 @@ func (s *stream) start(r *Response, yield func(fantasy.Event, error) bool) bool 
 	s.started = true
 	model := cmp.Or(r.ModelVersion, s.model)
 	s.producer = fantasy.ProducerOf(API, cmp.Or(s.model, model))
-	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: r.ResponseID, Model: model, Header: s.header, Extra: jsonr.CloneInfo(s.extra)}}, nil)
+	var extra map[string]jsontext.Value
+	if s.capture {
+		extra = jsonr.CloneInfo(s.extra)
+	}
+	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: r.ResponseID, Model: model, Header: s.header, Extra: extra}}, nil)
 }
 
 func (s *stream) part(p *Part, yield func(fantasy.Event, error) bool) bool {
@@ -351,7 +358,7 @@ func (s *stream) end(yield func(fantasy.Event, error) bool) {
 // run decodes src to the end, then finishes or reports what stopped it.
 func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 	var (
-		dec chunkDecoder
+		dec = chunkDecoder{capture: s.capture}
 		r   Response
 	)
 	ka, _ := src.(sse.Commenter)
@@ -425,6 +432,10 @@ func (s *stream) finishInfo(raw, msg string) *fantasy.ResponseInfo {
 	if raw == "" && msg == "" && trailer == nil && len(s.extra) == 0 {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+	if s.capture {
+		s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
+	} else {
+		s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer}
+	}
 	return &s.fin
 }

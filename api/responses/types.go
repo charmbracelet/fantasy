@@ -226,7 +226,8 @@ type Response struct {
 	Extra map[string]jsontext.Value `json:",embed"`
 	// infoExtra holds the bounded top-level response members for
 	// ResponseInfo.Extra, including service_tier and incomplete_details as
-	// sent; it is filled on both the stream and whole-reply paths.
+	// sent; it is filled only when Options.CaptureExtra is set, on both the
+	// stream and whole-reply paths.
 	infoExtra map[string]jsontext.Value
 }
 

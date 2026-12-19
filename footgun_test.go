@@ -244,3 +244,40 @@ func TestRequestValidate(t *testing.T) {
 		}
 	}
 }
+
+// TestKindOfHardened: a malformed error chain cannot hang KindOf, and a
+// canceled call hidden under an unknown wrapper is still reported as one.
+func TestKindOfHardened(t *testing.T) {
+	self := &Error{Kind: ErrUnknown}
+	self.Cause = self
+	if KindOf(self) != ErrUnknown {
+		t.Fatal("self-referential error reported a kind")
+	}
+	a := &Error{Kind: ErrUnknown}
+	b := &Error{Kind: ErrUnknown, Cause: a}
+	a.Cause = b
+	if KindOf(a) != ErrUnknown {
+		t.Fatal("cyclic error reported a kind")
+	}
+
+	wrapped := &Error{Kind: ErrUnknown, Cause: context.Canceled}
+	if KindOf(wrapped) != ErrCanceled {
+		t.Fatalf("canceled under an unknown wrapper: %v", KindOf(wrapped))
+	}
+}
+
+// TestSetOptionDoesNotWriteIntoSharedSlice: two requests sharing one
+// Options slice do not see each other's replacements.
+func TestSetOptionDoesNotWriteIntoSharedSlice(t *testing.T) {
+	first := &optsA{n: 1}
+	r1 := &Request{Options: []Option{first}}
+	r2 := &Request{Options: r1.Options}
+	r1.SetOption(&optsA{n: 2})
+	got, _ := OptionFor[*optsA](r2)
+	if got != first || got.n != 1 {
+		t.Fatalf("shared slice was written: %+v", got)
+	}
+	if got, _ := OptionFor[*optsA](r1); got.n != 2 {
+		t.Fatalf("SetOption did not replace: %+v", got)
+	}
+}

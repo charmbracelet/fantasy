@@ -2,7 +2,6 @@ package fantasy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -111,32 +110,82 @@ func (e *Error) Retryable() bool {
 // first *Error in the chain that has one is reported, so the wrapper does
 // not hide a rate limit or a canceled call.
 func KindOf(err error) ErrorKind {
-	if e, ok := kindError(err); ok {
-		return e.Kind
+	var kind ErrorKind = ErrUnknown
+	var known bool
+	var canceled bool
+	eachError(err, func(e error) bool {
+		switch x := e.(type) {
+		case *Error:
+			if x.Kind != ErrUnknown {
+				kind, known = x.Kind, true
+			}
+		case ErrorKind:
+			kind, known = x, true
+		case error:
+			if x == context.Canceled || x == context.DeadlineExceeded {
+				canceled = true
+			}
+		}
+		return known
+	})
+	if known {
+		return kind
 	}
-	if k, ok := errors.AsType[ErrorKind](err); ok {
-		return k
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if canceled {
 		return ErrCanceled
 	}
-	return ErrUnknown
+	return kind
+}
+
+// maxChain bounds how far an error chain is walked; a real one is a
+// handful of links.
+const maxChain = 64
+
+// eachError calls fn on every error in err's chain, nearest first, until fn
+// returns true. A chain that loops back on itself is cut off after
+// maxChain errors, unlike errors.Is, which does not terminate on one.
+func eachError(err error, fn func(error) bool) {
+	queue := make([]error, 0, 4)
+	queue = append(queue, err)
+	for n := 0; len(queue) > 0 && n < maxChain; n++ {
+		e := queue[0]
+		queue = queue[1:]
+		if e == nil {
+			continue
+		}
+		if fn(e) {
+			return
+		}
+		switch x := e.(type) {
+		case interface{ Unwrap() error }:
+			queue = append(queue, x.Unwrap())
+		case interface{ Unwrap() []error }:
+			queue = append(queue, x.Unwrap()...)
+		}
+	}
 }
 
 // kindError returns the first *Error in err's chain whose Kind is not
 // ErrUnknown. When every *Error is unknown it returns the outermost one,
-// and it reports false when there is none at all.
+// and it reports false when there is none at all. Like KindOf it
+// terminates on a chain that loops.
 func kindError(err error) (*Error, bool) {
-	e, ok := errors.AsType[*Error](err)
-	if !ok {
-		return nil, false
-	}
-	for e.Kind == ErrUnknown && e.Cause != nil {
-		c, ok := errors.AsType[*Error](e.Cause)
+	var outer, found *Error
+	eachError(err, func(e error) bool {
+		x, ok := e.(*Error)
 		if !ok {
-			break
+			return false
 		}
-		e = c
+		if outer == nil {
+			outer = x
+		}
+		if x.Kind != ErrUnknown {
+			found = x
+		}
+		return found != nil
+	})
+	if found != nil {
+		return found, true
 	}
-	return e, true
+	return outer, outer != nil
 }

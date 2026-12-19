@@ -153,10 +153,14 @@ func hasGoMod(dir string) bool {
 // links the caching code itself: about 0.45 KiB of type data for the
 // Request.EncodeCache field and its methods' names, and each encoder's
 // hook (the acquire, a func-type compare, two branches).
+//
+// KindOf walks error chains itself, so a malformed chain cannot
+// hang it; that costs core a little under 1 KiB, which every client
+// links.
 var budgets = map[string]int64{
-	"core":             32 << 10,  // measured 30 KiB
+	"core":             36 << 10,  // measured 32 KiB after KindOf's own chain walk
 	"chatcompletions":  328 << 10, // measured 319 KiB with adapter hooks and the inlined peek
-	"messages":         304 << 10, // measured 296 KiB
+	"messages":         308 << 10, // measured 304 KiB
 	"bedrock":          336 << 10, // messages + eventstream + adapter; measured 325 KiB
 	"bedrock-chat":     336 << 10, // chatcompletions + NewChatCompletions; measured 328 KiB, raised from 320 after the footgun fixes
 	"converse":         336 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB
@@ -165,7 +169,7 @@ var budgets = map[string]int64{
 	"vertex-gemini":    352 << 10, // generatecontent + adapter; measured 344 KiB, raised from 344 with generatecontent
 	"vertex-anthropic": 320 << 10, // messages + adapter; measured 312 KiB, raised from 312 after the footgun fixes
 	"azure":            336 << 10, // chatcompletions + URL parsing; measured 328 KiB, raised from 328 for request-target validation
-	"openrouter":       360 << 10, // chatcompletions + gateway codec + options; measured 352 KiB
+	"openrouter":       364 << 10, // chatcompletions + gateway codec + options; measured 360 KiB
 	"vercel":           360 << 10, // as openrouter; measured 351 KiB
 	"hyper":            336 << 10, // chatcompletions + adapter + Prism; measured 329 KiB, raised from 328 after the footgun fixes
 }

@@ -281,11 +281,14 @@ func (r *Request) SetOption(o Option) {
 		r.Options = append(r.Options, o)
 		return
 	}
-	r.Options[first] = o
-	// Drop later duplicates an append may have left behind.
-	out := r.Options[:first+1]
-	for _, e := range r.Options[first+1:] {
-		if reflect.TypeOf(e) != t {
+	// Write into a fresh slice: r.Options may share its backing array
+	// with another request. Later duplicates an append left behind are
+	// dropped.
+	out := make([]Option, 0, len(r.Options))
+	for i, e := range r.Options {
+		if i == first {
+			out = append(out, o)
+		} else if reflect.TypeOf(e) != t {
 			out = append(out, e)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -168,6 +169,12 @@ func TestWireRoundTrip(t *testing.T) {
 	}
 }
 
+// isIntKind reports an integer kind, the one place the scanner enforces
+// types (TestScannerIntegers).
+func isIntKind(k reflect.Kind) bool {
+	return k >= reflect.Int && k <= reflect.Uintptr
+}
+
 var lenient = []jsontext.Options{jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)}
 
 // chunkView strips methods so json.Unmarshal decodes reflectively, giving
@@ -198,17 +205,50 @@ func FuzzChunkDecoder(f *testing.F) {
 		if (herr == nil) != (herr2 == nil) {
 			t.Fatalf("decode not repeatable: %v vs %v", herr, herr2)
 		}
-		// Syntax: for a top-level object, the scanner accepts exactly what
-		// jsontext does (the decoder never rejects valid JSON for its types).
-		if bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{")) && !errors.Is(herr, errDepth) {
-			if valid := jsontext.Value(data).IsValid(lenient...); valid != (herr == nil) {
-				t.Fatalf("scanner err=%v, jsontext valid=%v for %q", herr, valid, data)
-			}
+		// Syntax, one direction: the scanner never accepts what jsontext
+		// finds malformed. The other direction cannot be judged by validity
+		// alone, since the scanner also enforces types ({"usage":
+		// {"prompt_tokens":{}}} is valid JSON and not an integer); the
+		// reflective decode below, with the same options, is the oracle
+		// for that.
+		if herr == nil && bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{")) && !jsontext.Value(data).IsValid(lenient...) {
+			t.Fatalf("scanner accepted what jsontext finds malformed: %q", data)
 		}
 		var ref chunkView
 		rerr := json.Unmarshal(data, &ref, lenient...)
-		if herr != nil || rerr != nil {
-			return // types differ (e.g. a string index); compare values only when both decode
+		// Both directions, with the scanner's documented exceptions.
+		//
+		//  - Past maxDepth (deliberately a tenth of jsontext's cap) the
+		//    scanner fails with errDepth; see TestDepthLimitIsIntentional.
+		//  - A top-level value that is not an object is errNotObject: the
+		//    stream skips such frames, and the reference reads null as a
+		//    zero Chunk.
+		//  - A value of the wrong kind for a string, float, object or array
+		//    field reads as that field's zero value, or is skipped (see
+		//    scanner.str, firstElem, usageValue): a keepalive-grade server
+		//    quirk is not worth losing a stream over. The reference rejects
+		//    these with a json.SemanticError; so a hand decoder that accepts
+		//    what the reference rejects must be explained by exactly that.
+		//    A syntax error, or a mismatch on an integer field, is never
+		//    excused: a string "index" read as 0 would merge choices.
+		//
+		// The reverse is never excused: what the reference decodes, the
+		// scanner decodes.
+		if errors.Is(herr, errDepth) || errors.Is(herr, errNotObject) {
+			return
+		}
+		if herr != nil && rerr == nil {
+			t.Fatalf("hand err=%v, but the reference decodes %q", herr, data)
+		}
+		if herr == nil && rerr != nil {
+			var se *json.SemanticError
+			if !errors.As(rerr, &se) || se.GoType == nil || isIntKind(se.GoType.Kind()) {
+				t.Fatalf("hand accepts what the reference rejects (%v), not excused by a non-integer type mismatch: %q", rerr, data)
+			}
+			return
+		}
+		if herr != nil {
+			return
 		}
 		// Unknown members keep their names, repaired like jsontext's.
 		var dx ChunkDecoder

@@ -155,24 +155,33 @@ func hasGoMod(dir string) bool {
 // Request.EncodeCache field and its methods' names, and each encoder's
 // hook (the acquire, a func-type compare, two branches).
 //
+// The SSE/JSON framing fixes (an own line reader in sse for CR endings,
+// BOM and non-EOF errors, which core links, +2 KiB; content-type framing
+// with a sniffed missing type, a quoting reply decoder and error-body
+// detection in each client, +5-9 KiB; measured per binary below, parent
+// to now, in KiB: messages 305 to 314, responses 342 to 349,
+// generatecontent 341 to 349, converse 334 to 338, chatcompletions 328 to
+// 334) raised every budget that no longer held, by the smallest 4 or 8
+// KiB step over the new measurement.
+//
 // KindOf walks error chains itself, so a malformed chain cannot
 // hang it; that costs core a little under 1 KiB, which every client
 // links.
 var budgets = map[string]int64{
 	"core":             36 << 10,  // measured 32 KiB after KindOf's own chain walk
-	"chatcompletions":  336 << 10, // measured 328 KiB; raised for request-target checks and the system-part hook copy
-	"messages":         308 << 10, // measured 307 KiB (304 before integral floats and the thinking tool-choice check)
-	"bedrock":          344 << 10, // messages + eventstream + adapter; measured 336 KiB, raised for the nil-auth region guard
-	"bedrock-chat":     336 << 10, // chatcompletions + NewChatCompletions; measured 328 KiB, raised from 320 after the footgun fixes
-	"converse":         344 << 10, // converse + eventstream + bedrock.NewConverse; measured 338 KiB, raised from 336 for family-gated fields, malformed finish text and integral floats
-	"generatecontent":  352 << 10, // measured 344 KiB; headroom for runner-to-runner build variance
-	"responses":        352 << 10, // measured 348 KiB with fast.go (308 without); 344 before skipping unhandled events and integral floats, 348 before order-independent skipping (members before type are held raw)
-	"vertex-gemini":    360 << 10, // generatecontent + adapter; measured 352 KiB, with the same headroom
-	"vertex-anthropic": 320 << 10, // messages + adapter; measured 316 KiB, raised from 312 after the footgun fixes
-	"azure":            336 << 10, // chatcompletions + URL parsing; measured 328 KiB, raised from 328 for request-target validation
-	"openrouter":       364 << 10, // chatcompletions + gateway codec + options; measured 360 KiB
-	"vercel":           368 << 10, // as openrouter; measured 360 KiB
-	"hyper":            336 << 10, // chatcompletions + adapter + Prism; measured 329 KiB, raised from 328 after the footgun fixes
+	"chatcompletions":  344 << 10, // measured 336 KiB; 8 KiB headroom for the framing and chunk-validation changes
+	"messages":         320 << 10, // measured 304 KiB; 308 to 320 for SSE fixes (now 314)
+	"bedrock":          352 << 10, // messages + eventstream + adapter; measured 336 KiB, raised for the nil-auth region guard; 344 to 352 for SSE fixes (now 344)
+	"bedrock-chat":     344 << 10, // chatcompletions + NewChatCompletions; measured 328 KiB, raised from 320 after the footgun fixes; 336 to 344 for SSE fixes (now 336)
+	"converse":         344 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB; 336 to 344 for SSE fixes (now 338)
+	"generatecontent":  356 << 10, // measured 336 KiB; raised from 336 for EncodeCache's hook (see above); 344 to 356 for SSE fixes (now 349)
+	"responses":        364 << 10, // measured 356 KiB; headroom for the same
+	"vertex-gemini":    364 << 10, // generatecontent + adapter; measured 344 KiB, raised from 344 with generatecontent; 352 to 364 for SSE fixes (now 357)
+	"vertex-anthropic": 328 << 10, // messages + adapter; measured 312 KiB, raised from 312 after the footgun fixes; 320 to 328 for SSE fixes (now 323)
+	"azure":            344 << 10, // chatcompletions + URL parsing; measured 328 KiB, raised from 328 for request-target validation; 336 to 344 for SSE fixes (now 338)
+	"openrouter":       372 << 10, // chatcompletions + gateway codec + options; measured 360 KiB; 364 to 372 for SSE fixes (now 367)
+	"vercel":           372 << 10, // as openrouter; measured 360 KiB; 368 to 372 for the sniffing Framing and the tool_calls/error checks (now 368)
+	"hyper":            344 << 10, // chatcompletions + adapter + Prism; measured 329 KiB, raised from 328 after the footgun fixes; 336 to 344 for SSE fixes (now 337)
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

@@ -99,9 +99,13 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		s := &stream{model: req.Model, header: resp.Header, resp: resp}
 		defer resp.Body.Close()
+		// Only an event stream is read as SSE; any other body is one JSON
+		// reply, so a text/plain or text/html answer is quoted, not
+		// misread as an empty stream.
+		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
 		switch {
-		case jsonw.IsJSON(resp.Header):
-			r, err := decodeReply(resp.Body)
+		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:
+			r, err := decodeReply(rbody)
 			if err != nil {
 				yield(fantasy.Event{}, s.fail(err))
 				return
@@ -115,7 +119,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			}
 			s.run(src, yield)
 		default:
-			src := sse.NewReader(resp.Body)
+			src := sse.NewReader(rbody)
 			src.Comments = true
 			s.run(src, yield)
 		}
@@ -204,10 +208,11 @@ func prepareError(err error) error {
 // value is a malformed response; failures inside it are reported as
 // network errors, as a truncated body usually is.
 func decodeReply(body io.Reader) (*Response, error) {
-	d := jsontext.NewDecoder(body)
+	h := &jsonw.Head{R: body}
+	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
 	var r Response
 	if err := r.UnmarshalJSONFrom(d); err != nil {
-		return nil, transport.NetError(API, err)
+		return nil, h.Error(API, err)
 	}
 	if _, err := d.ReadToken(); err != io.EOF {
 		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: errTrailing}

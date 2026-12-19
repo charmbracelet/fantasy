@@ -159,10 +159,31 @@ func FuzzResponse(f *testing.F) {
 	responseSeeds(f, false)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var ref refResponse
-		if json.Unmarshal(data, &ref) != nil {
-			return // the hand decoder may be more lenient (duplicate names, URL-safe base64)
-		}
 		var got Response
+		var dec chunkDecoder
+		if refErr := json.Unmarshal(data, &ref); refErr != nil {
+			// Both directions: what the reference rejects, the hand
+			// decoder rejects too. The documented leniencies are URL-safe
+			// base64 (signatures and blobs) and, in stream mode, duplicate
+			// names; each is excused only when it is the reference's
+			// reason to reject.
+			gotErr := json.Unmarshal(data, &got)
+			var r Response
+			streamErr := dec.decode(data, &r)
+			if streamErr == nil {
+				_, streamErr = parseUsage(r.usageRaw) // usage is checked after the chunk
+			}
+			base64 := strings.Contains(refErr.Error(), "base64")
+			var dup refResponse
+			dupOK := json.Unmarshal(data, &dup, jsontext.AllowDuplicateNames(true)) == nil
+			if gotErr == nil && !base64 {
+				t.Fatalf("reference rejects (%v), hand decoder accepts\n%s", refErr, data)
+			}
+			if streamErr == nil && !base64 && !dupOK {
+				t.Fatalf("reference rejects (%v), stream decoder accepts\n%s", refErr, data)
+			}
+			return
+		}
 		if err := json.Unmarshal(data, &got); err != nil {
 			t.Fatalf("reflective ok, hand decoder failed: %v\n%s", err, data)
 		}
@@ -171,7 +192,6 @@ func FuzzResponse(f *testing.F) {
 		}
 		// Stream mode, twice over one reused Response, keeps the same
 		// candidates, usage and feedback reason.
-		var dec chunkDecoder
 		var r Response
 		for range 2 {
 			if err := dec.decode(data, &r); err != nil {

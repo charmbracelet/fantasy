@@ -2,6 +2,7 @@ package converse
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"reflect"
 	"testing"
@@ -34,7 +35,18 @@ func FuzzStreamEvent(f *testing.F) {
 		var got StreamEvent
 		err := dec.decode(EventContentBlockDelta, data, &got)
 		if refErr != nil {
-			return // the hand decoder may be more lenient (duplicate names)
+			// Both directions: the hand decoder must reject what the
+			// reference rejects, except duplicate names, which it takes
+			// (AllowDuplicateNames).
+			var dup StreamEvent
+			dupErr := json.Unmarshal(data, &dup, jsontext.AllowDuplicateNames(true))
+			if dupErr == nil && err != nil {
+				t.Fatalf("reference ok with duplicate names allowed, hand decoder failed: %v\n%s", err, data)
+			}
+			if dupErr != nil && err == nil {
+				t.Fatalf("reference rejects (%v), hand decoder accepts\n%s", refErr, data)
+			}
+			return
 		}
 		if err != nil {
 			t.Fatalf("reflective ok, hand decoder failed: %v\n%s", err, data)

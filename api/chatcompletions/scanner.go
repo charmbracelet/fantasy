@@ -34,8 +34,9 @@ type scanner struct {
 }
 
 var (
-	errSyntax = errors.New("chatcompletions: malformed JSON")
-	errDepth  = errors.New("chatcompletions: JSON nested too deeply")
+	errSyntax  = errors.New("chatcompletions: malformed JSON")
+	errDepth   = errors.New("chatcompletions: JSON nested too deeply")
+	errInteger = errors.New("chatcompletions: expected an integer")
 )
 
 // maxDepth bounds nesting so hostile input cannot grow the stack without
@@ -447,30 +448,51 @@ func (s *scanner) scalar() string {
 	return ""
 }
 
-// int reads an integer. A fraction is truncated; exponents, overflow and
-// non-numbers read as 0 (token counts and indexes never need them).
+// int reads an int64, or null as 0. Anything else (a string, a fraction,
+// an exponent, a value past int64) fails the scan, as it does in a
+// reflective decode: reading "index":"1" as 0 would merge choice 1 into
+// choice 0 without a word. Servers are not known to send these.
 func (s *scanner) int() int64 {
-	if c := s.peek(); c != '-' && (c < '0' || c > '9') {
+	c := s.peek()
+	if c == 'n' {
 		s.skip()
 		return 0
 	}
+	if c != '-' && (c < '0' || c > '9') {
+		s.skip()
+		s.fail(errInteger)
+		return 0
+	}
 	raw := s.number()
-	neg := len(raw) > 0 && raw[0] == '-'
+	if s.err != nil {
+		return 0
+	}
+	neg := raw[0] == '-'
 	if neg {
 		raw = raw[1:]
 	}
-	var n int64
-	for i, c := range raw {
-		if c == '.' && bytes.IndexAny(raw[i:], "eE") < 0 {
-			break
-		}
-		if c < '0' || c > '9' || i >= 18 {
+	if len(raw) > 19 { // no leading zeros, so 20 digits is past uint64
+		s.fail(errInteger)
+		return 0
+	}
+	var n uint64
+	for _, c := range raw {
+		if c < '0' || c > '9' { // '.', 'e', 'E'
+			s.fail(errInteger)
 			return 0
 		}
-		n = n*10 + int64(c-'0')
+		n = n*10 + uint64(c-'0')
 	}
 	if neg {
-		n = -n
+		if n > 1<<63 {
+			s.fail(errInteger)
+			return 0
+		}
+		return -int64(n)
 	}
-	return n
+	if n > 1<<63-1 {
+		s.fail(errInteger)
+		return 0
+	}
+	return int64(n)
 }

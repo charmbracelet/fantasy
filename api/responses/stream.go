@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
 	"net/http"
@@ -350,8 +351,11 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 			continue
 		}
 		data := src.Data()
-		if len(data) == 0 || string(data) == "[DONE]" { // Bedrock ends with [DONE]
-			continue
+		if len(data) == 0 || data[0] != '{' {
+			// Bedrock ends with [DONE]; servers pad it with whitespace.
+			if t := bytes.TrimSpace(data); len(t) == 0 || string(t) == "[DONE]" {
+				continue
+			}
 		}
 		if err := dec.decode(data, &ev); err != nil {
 			s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed stream event", Body: clone(data), Cause: err}
@@ -391,6 +395,12 @@ func (s *stream) fail(err error) error {
 
 // replay feeds a whole response through the stream machinery.
 func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
+	// An error body served with a 200 or a content type that hid it
+	// would otherwise replay as an empty response.
+	if r.Error != (ErrorBody{}) && len(r.Output) == 0 && r.Status != "failed" {
+		yield(fantasy.Event{}, s.fail(streamError(&r.Error, nil)))
+		return
+	}
 	ok := s.start(yield, r.ID, r.Model)
 	for i := range r.Output {
 		if !ok {

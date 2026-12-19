@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
 	"net/http"
@@ -332,6 +333,10 @@ func (s *stream) fail(err error) error {
 // replay feeds a non-streaming response through the stream machinery so
 // both paths emit identical events.
 func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
+	if fe := replyError(r); fe != nil {
+		yield(fantasy.Event{}, s.fail(fe))
+		return
+	}
 	var ev StreamEvent
 	emit := func(typ string, i int) bool {
 		ev.Type, ev.Index = typ, i
@@ -394,4 +399,18 @@ func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
 	}
 	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
 	return &s.fin
+}
+
+// replyError reports an error body that came with a 200 status or a
+// content type that hid it, {"type":"error","error":{...}}, which would
+// otherwise replay as an empty message.
+func replyError(r *Response) *fantasy.Error {
+	raw, ok := r.Extra["error"]
+	if !ok || r.Type != "error" && (r.ID != "" || len(r.Content) > 0) {
+		return nil
+	}
+	var d ErrorDetail
+	var scratch []byte
+	_ = d.decode(jsontext.NewDecoder(bytes.NewReader(raw)), &scratch)
+	return streamError(&d)
 }

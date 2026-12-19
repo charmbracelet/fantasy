@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 
 	"charm.land/fantasy/v2/internal/jsonr"
 )
@@ -440,7 +441,10 @@ func (x *chunkDecoder) decode(data []byte, r *Response) error {
 	if err := r.decode(&x.dec, &x.scratch, false); err != nil {
 		return err
 	}
-	if x.dec.PeekKind() != 0 {
+	// PeekKind returns 0 both at EOF and before a byte that cannot start a
+	// token (x, }, ~, NUL), so it alone would let trailing garbage
+	// through. Only io.EOF from the next token means the value was it all.
+	if _, err := x.dec.ReadToken(); err != io.EOF {
 		return errTrailing
 	}
 	return nil

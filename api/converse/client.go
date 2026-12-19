@@ -1,6 +1,7 @@
 package converse
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -124,9 +125,26 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			s.run(src, yield)
 			return
 		}
-		r, err := decodeReply(resp.Body)
+		// Bounded like an SSE event, and kept whole so an error body can be
+		// handed to Adapter.Error as it would be with a failing status.
+		b, err := io.ReadAll(io.LimitReader(resp.Body, sse.DefaultMaxEvent+1))
+		if err != nil {
+			yield(fantasy.Event{}, s.fail(transport.NetError(API, err)))
+			return
+		}
+		if len(b) > sse.DefaultMaxEvent {
+			yield(fantasy.Event{}, s.fail(&fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "reply exceeds the size limit", Cause: sse.ErrTooLarge}))
+			return
+		}
+		r, err := decodeReply(bytes.NewReader(b))
 		if err != nil {
 			yield(fantasy.Event{}, s.fail(err))
+			return
+		}
+		if isErrorReply(r) {
+			// Bedrock's error shape: {"message", "__type"}, with the
+			// exception name possibly in a header instead.
+			yield(fantasy.Event{}, s.fail(c.httpError(&transport.StatusError{Status: resp.StatusCode, Header: resp.Header, Body: b})))
 			return
 		}
 		s.replay(r, yield)
@@ -210,13 +228,26 @@ func statusError(se *transport.StatusError) *fantasy.Error {
 }
 
 func decodeReply(body io.Reader) (*Response, error) {
-	d := jsontext.NewDecoder(body, jsontext.AllowDuplicateNames(true))
+	h := &jsonw.Head{R: body}
+	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
 	var r Response
 	if err := r.UnmarshalJSONFrom(d); err != nil {
-		return nil, transport.NetError(API, err)
+		return nil, h.Error(API, err)
 	}
 	if _, err := d.ReadToken(); err != io.EOF {
 		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: errTrailing}
 	}
 	return &r, nil
+}
+
+// isErrorReply reports a body that is an error, not a message: it has no
+// output and no stop reason, only the "message" (or "Message") member
+// Bedrock's errors carry.
+func isErrorReply(r *Response) bool {
+	if len(r.Output.Message.Content) > 0 || r.StopReason != "" {
+		return false
+	}
+	_, a := r.Extra["message"]
+	_, b := r.Extra["Message"]
+	return a || b
 }

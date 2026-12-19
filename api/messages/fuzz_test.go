@@ -150,7 +150,19 @@ func FuzzStreamEvent(f *testing.F) {
 		var got StreamEvent
 		err := dec.decode(data, &got)
 		if refErr != nil {
-			return // the hand decoder may be more lenient (duplicate names)
+			// Both directions: the hand decoder must reject what the
+			// reference rejects. Its one documented leniency is duplicate
+			// names (AllowDuplicateNames), so what the reference accepts
+			// with them allowed is the most the hand decoder may accept.
+			var dup refEvent
+			dupErr := json.Unmarshal(data, &dup, jsontext.AllowDuplicateNames(true), json.RejectUnknownMembers(false))
+			if dupErr == nil && err != nil {
+				t.Fatalf("reference ok with duplicate names allowed, hand decoder failed: %v\n%s", err, data)
+			}
+			if dupErr != nil && err == nil {
+				t.Fatalf("reference rejects (%v), hand decoder accepts\n%s", refErr, data)
+			}
+			return
 		}
 		if err != nil {
 			t.Fatalf("reflective ok, hand decoder failed: %v\n%s", err, data)

@@ -2,7 +2,6 @@
 package sse
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"io"
@@ -39,8 +38,13 @@ type Reader struct {
 
 	comment  bool
 	overflow bool
+	skipLF   bool // a \r ended the last line; swallow a \n that follows
+	started  bool // the first line has been returned (BOM check done)
 	max      int
-	r        *bufio.Reader
+	src      io.Reader
+	buf      []byte
+	r, w     int // unread bytes are buf[r:w]
+	rerr     error
 	event    []byte
 	data     []byte
 	long     []byte
@@ -49,7 +53,7 @@ type Reader struct {
 
 // NewReader returns a Reader over r.
 func NewReader(r io.Reader) *Reader {
-	return &Reader{r: bufio.NewReaderSize(r, 4<<10), max: DefaultMaxEvent}
+	return &Reader{src: r, buf: make([]byte, 4<<10), max: DefaultMaxEvent}
 }
 
 // Event is the current event's name, empty for unnamed events.
@@ -89,7 +93,21 @@ func (s *Reader) Next() bool {
 		line, err := s.readLine()
 		if err != nil {
 			s.err = err
-			return hasData // flush a final unterminated event
+			if s.overflow {
+				return false
+			}
+			if errors.Is(err, io.EOF) {
+				// The spec drops an event the stream ends in the middle of.
+				// This deliberately dispatches it instead: servers do end
+				// with "data: [DONE]" and no blank line, and a clean EOF
+				// means the peer finished writing.
+				return hasData
+			}
+			// A transport error (reset, truncated body) is not an end:
+			// the partial event may be cut anywhere, so it is dropped and
+			// Err reports the failure for the caller to classify.
+			s.event, s.data = s.event[:0], s.data[:0]
+			return false
 		}
 		if len(line) == 0 {
 			if hasData {
@@ -132,31 +150,109 @@ func (s *Reader) Next() bool {
 	}
 }
 
-// readLine returns one line without its \n or \r\n.
+// readLine returns one line without its terminator: \n, \r\n or a lone
+// \r, as the spec requires. The line is valid until the next call. A
+// non-EOF read error discards the partial line and is returned; at EOF an
+// unterminated last line is still returned, and the next call reports EOF.
 func (s *Reader) readLine() ([]byte, error) {
-	line, err := s.r.ReadSlice('\n')
-	if err == bufio.ErrBufferFull {
-		s.long = append(s.long[:0], line...)
-		for err == bufio.ErrBufferFull {
-			line, err = s.r.ReadSlice('\n')
-			s.long = append(s.long, line...)
+	s.long = s.long[:0]
+	if s.skipLF {
+		// The previous line ended in a \r that was the last buffered
+		// byte; a \n right after it belongs to that terminator. Looking
+		// now rather than then keeps the previous event from waiting on
+		// the next read.
+		if s.r == s.w {
+			s.r, s.w = 0, 0
+		}
+		for s.r == s.w && s.rerr == nil {
+			s.fill()
+		}
+		if s.r < s.w && s.buf[s.r] == '\n' {
+			s.r++
+		}
+		s.skipLF = false
+	}
+	from := s.r
+	for {
+		if i := indexEOL(s.buf[from:s.w]); i >= 0 {
+			i += from
+			line := s.buf[s.r:i]
+			if s.buf[i] == '\r' && i+1 == s.w {
+				s.skipLF = true
+			} else if s.buf[i] == '\r' && s.buf[i+1] == '\n' {
+				i++
+			}
+			s.r = i + 1
+			if len(s.long) > 0 {
+				s.long = append(s.long, line...)
+				line = s.long
+				if len(line) > s.max {
+					s.overflow = true
+					return nil, io.EOF
+				}
+			}
+			return s.first(line), nil
+		}
+		if s.rerr != nil {
+			if !errors.Is(s.rerr, io.EOF) || s.r == s.w && len(s.long) == 0 {
+				s.r, s.w = 0, 0
+				return nil, s.rerr
+			}
+			line := append(s.long, s.buf[s.r:s.w]...)
+			s.long, s.r, s.w = line, 0, 0
+			return s.first(line), nil
+		}
+		if s.r == 0 && s.w == len(s.buf) {
+			s.long = append(s.long, s.buf...)
 			if len(s.long) > s.max {
 				s.overflow = true
 				return nil, io.EOF
 			}
+			s.w = 0
+		} else if s.r > 0 {
+			s.w = copy(s.buf, s.buf[s.r:s.w])
+			s.r = 0
 		}
-		line = s.long
+		from = s.w
+		s.fill()
 	}
-	if len(line) == 0 && err != nil {
-		return nil, err
+}
+
+// first strips a UTF-8 byte order mark from the stream's first line.
+func (s *Reader) first(line []byte) []byte {
+	if !s.started {
+		s.started = true
+		line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
 	}
-	if n := len(line); n > 0 && line[n-1] == '\n' {
-		line = line[:n-1]
+	return line
+}
+
+// fill reads more into the buffer, recording a read error in rerr.
+func (s *Reader) fill() {
+	for range 100 {
+		n, err := s.src.Read(s.buf[s.w:])
+		s.w += n
+		if err != nil {
+			s.rerr = err
+			return
+		}
+		if n > 0 {
+			return
+		}
 	}
-	if n := len(line); n > 0 && line[n-1] == '\r' {
-		line = line[:n-1]
+	s.rerr = io.ErrNoProgress
+}
+
+// indexEOL finds the first \n or \r.
+func indexEOL(b []byte) int {
+	i := bytes.IndexByte(b, '\n')
+	if i >= 0 {
+		b = b[:i]
 	}
-	return line, nil
+	if j := bytes.IndexByte(b, '\r'); j >= 0 {
+		return j
+	}
+	return i
 }
 
 // Writer writes SSE events, flushing after each one when w supports it.

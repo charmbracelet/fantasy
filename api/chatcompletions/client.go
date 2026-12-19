@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -159,19 +160,30 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			s.producer = h.Producer
 		}
 		s.tags = newTagSplitter(opts.ReasoningTags)
-		// Some servers ignore stream:true and send one JSON reply.
+		// Some servers ignore stream:true and send one JSON reply. The
+		// content type decides: only an event stream is read as SSE, so a
+		// text/plain or text/html body is quoted rather than misread as an
+		// empty stream.
 		var src sse.Source
 		var reply []byte
+		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
 		switch {
-		case jsonw.IsJSON(resp.Header):
+		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:
 			// Bounded like an SSE event: a server that answers with an
 			// endless body is rejected, not buffered.
-			if reply, err = io.ReadAll(io.LimitReader(resp.Body, sse.DefaultMaxEvent+1)); err != nil {
+			if reply, err = io.ReadAll(io.LimitReader(rbody, sse.DefaultMaxEvent+1)); err != nil {
 				s.fail(netError(err))
 				return
 			}
 			if len(reply) > sse.DefaultMaxEvent {
 				s.fail(&fantasy.Error{Kind: fantasy.ErrTransient, API: API, Message: "reply exceeds the size limit", Cause: sse.ErrTooLarge})
+				return
+			}
+			// run skips anything that is not an object, as it does for
+			// stream keepalives; for a whole reply that would swallow an
+			// HTML page, so name it here.
+			if t := bytes.TrimSpace(reply); len(t) == 0 || t[0] != '{' {
+				s.fail(jsonw.NotJSON(API, jsonw.Snippet(reply)))
 				return
 			}
 		case c.Adapter.Events != nil:
@@ -181,7 +193,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 				return
 			}
 		default:
-			r := sse.NewReader(resp.Body)
+			r := sse.NewReader(rbody)
 			r.Comments = true // keepalives
 			src = r
 		}

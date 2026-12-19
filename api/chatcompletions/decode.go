@@ -47,7 +47,13 @@ func (d *ChunkDecoder) Decode(data []byte, c *Chunk) error {
 }
 
 // UnmarshalJSONFrom decodes c with the hand-written scanner, keeping
-// unknown members in Extra.
+// unknown members in Extra. The scanner takes duplicate member names and
+// invalid UTF-8, as the stream does; dec validates the value first, under
+// the caller's options, so pass jsontext.AllowDuplicateNames(true) and
+// jsontext.AllowInvalidUTF8(true) to json.Unmarshal to accept the same
+// bytes. A decoder's options cannot be changed from inside a method, and
+// loosening them silently would make Unmarshal the one decoder here that
+// ignores the caller's.
 func (c *Chunk) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	raw, err := dec.ReadValue()
 	if err != nil {
@@ -81,7 +87,9 @@ func (d *ChunkDecoder) chunk(c *Chunk) error {
 		case "created":
 			c.Created = s.int()
 		case "choices":
-			choices = d.choices(choices)
+			// A repeated member replaces the first, as json does with
+			// duplicate names allowed.
+			choices = d.choices(choices[:0])
 		case "usage":
 			c.Usage = d.usageValue()
 		case "error":
@@ -154,7 +162,7 @@ func (d *ChunkDecoder) delta(dl *Delta, prevRole string) {
 		case "refusal":
 			dl.Refusal = s.str("")
 		case "tool_calls":
-			dl.ToolCalls = d.toolCalls(dl.ToolCalls)
+			dl.ToolCalls = d.toolCalls(dl.ToolCalls[:0]) // a repeat replaces
 		default:
 			d.extra(dl, &dl.Extra, k)
 		}

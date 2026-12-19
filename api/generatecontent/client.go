@@ -103,9 +103,13 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		defer resp.Body.Close()
 		s := newStream(req.Model, resp)
+		// Only an event stream is read as SSE; any other body is one JSON
+		// reply, so a text/plain or text/html answer is quoted, not
+		// misread as an empty stream.
+		rbody, stream := jsonw.Framing(resp.Header, resp.Body, c.Adapter.Events == nil)
 		switch {
-		case jsonw.IsJSON(resp.Header):
-			rs, err := decodeReplies(resp.Body)
+		case jsonw.IsJSON(resp.Header) || !stream && c.Adapter.Events == nil:
+			rs, err := decodeReplies(rbody)
 			if err != nil {
 				yield(fantasy.Event{}, s.fail(err))
 				return
@@ -119,7 +123,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			}
 			s.run(src, yield)
 		default:
-			src := sse.NewReader(resp.Body)
+			src := sse.NewReader(rbody)
 			src.Comments = true
 			s.run(src, yield)
 		}
@@ -198,7 +202,8 @@ func prepareError(err error) error {
 
 // decodeReplies reads a JSON body: one Response, or an array of them.
 func decodeReplies(body io.Reader) ([]Response, error) {
-	d := jsontext.NewDecoder(body, jsontext.AllowDuplicateNames(true))
+	h := &jsonw.Head{R: body}
+	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
 	var rs []Response
 	var err error
 	if d.PeekKind() == '[' {
@@ -214,7 +219,7 @@ func decodeReplies(body io.Reader) ([]Response, error) {
 		rs = append(rs, r)
 	}
 	if err != nil {
-		return nil, transport.NetError(API, err)
+		return nil, h.Error(API, err)
 	}
 	if _, err := d.ReadToken(); err != io.EOF {
 		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: errTrailing}

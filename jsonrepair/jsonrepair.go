@@ -820,6 +820,17 @@ func (p *parser) parseObject() (any, error) {
 	return obj, nil
 }
 
+// quoteClosesStringAt reports whether the quote at offset is followed by a
+// delimiter or the end of input, so it can close the string. Quotes inside a
+// value are followed by more content and must not terminate it.
+func (p *parser) quoteClosesStringAt(offset int) bool {
+	ch, ok := p.getCharAt(offset)
+	if !ok {
+		return true
+	}
+	return unicode.IsSpace(ch) || ch == ',' || ch == '}' || ch == ']' || ch == ':'
+}
+
 func (p *parser) parseString() (any, error) {
 	missingQuotes := false
 	doubledQuotes := false
@@ -918,6 +929,13 @@ func (p *parser) parseString() (any, error) {
 	}
 
 	stringAcc := []rune{}
+	// A quote reached as an escape sequence (\") is string content. The empty-string
+	// heuristics below otherwise drop a string whose only character is that quote.
+	escapedQuoteContent := false
+	// A backslash written to stringAcc has not finished an escape until the next source
+	// character is read. Content backslashes (from "\\") end an escape and must not make a
+	// following closing quote look escaped.
+	pendingEscape := false
 	char, ok = p.getCharAt(0)
 	unmatchedDelimiter := false
 	for ok && char != rdelim {
@@ -1010,14 +1028,16 @@ func (p *parser) parseString() (any, error) {
 		}
 		stringAcc = append(stringAcc, char)
 		p.index++
+		pendingEscape = char == '\\'
 		char, ok = p.getCharAt(0)
 		if !ok {
-			if p.streamStable && len(stringAcc) > 0 && stringAcc[len(stringAcc)-1] == '\\' {
+			if p.streamStable && pendingEscape {
 				stringAcc = stringAcc[:len(stringAcc)-1]
 			}
 			break
 		}
-		if len(stringAcc) > 0 && stringAcc[len(stringAcc)-1] == '\\' {
+		if pendingEscape {
+			pendingEscape = false
 			p.log("Found a stray escape sequence, normalizing it")
 			if char == rdelim || char == 't' || char == 'n' || char == 'r' || char == 'b' || char == 'f' || char == '/' || char == '\\' {
 				stringAcc = stringAcc[:len(stringAcc)-1]
@@ -1026,10 +1046,16 @@ func (p *parser) parseString() (any, error) {
 					stringAcc = append(stringAcc, replacement)
 				} else {
 					stringAcc = append(stringAcc, char)
+					if char == rdelim {
+						escapedQuoteContent = true
+					}
 				}
 				p.index++
 				char, ok = p.getCharAt(0)
-				for ok && len(stringAcc) > 0 && stringAcc[len(stringAcc)-1] == '\\' && (char == rdelim || char == '\\') {
+				// A quote right after a decoded backslash that cannot close the value is
+				// content the model over-escaped; drop the backslash and keep the quote.
+				if char == rdelim && !p.quoteClosesStringAt(1) && len(stringAcc) > 0 &&
+					stringAcc[len(stringAcc)-1] == '\\' {
 					stringAcc = append(stringAcc[:len(stringAcc)-1], char)
 					p.index++
 					char, ok = p.getCharAt(0)
@@ -1083,7 +1109,7 @@ func (p *parser) parseString() (any, error) {
 				break
 			}
 		}
-		if char == rdelim && (len(stringAcc) == 0 || stringAcc[len(stringAcc)-1] != '\\') {
+		if char == rdelim && !pendingEscape {
 			if doubledQuotes {
 				if next, ok := p.getCharAt(1); ok && next == rdelim {
 					p.log("While parsing a string, we found a doubled quote, ignoring it")
@@ -1280,7 +1306,7 @@ func (p *parser) parseString() (any, error) {
 			return "", nil
 		}
 	}
-	if len(stringAcc) == 1 && stringAcc[0] == rdelim {
+	if len(stringAcc) == 1 && stringAcc[0] == rdelim && !escapedQuoteContent {
 		return "", nil
 	}
 	if p.context.empty && missingQuotes {

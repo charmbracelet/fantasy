@@ -222,7 +222,15 @@ func (s *inputSchema) checkObject(value jsontext.Value, raw rawSchema, path stri
 // list including it, or an anyOf with such a branch. An unconstrained
 // schema permits null but does not name it.
 func (s *inputSchema) namesNull(sch jsontext.Value) bool {
-	if len(bytes.TrimSpace(sch)) == 0 {
+	return s.nullNamed(sch, 0)
+}
+
+// maxSchemaDepth bounds schema recursion. Schemas come from Go types and
+// cannot loop, but a hand-written one passed through a hook could.
+const maxSchemaDepth = 64
+
+func (s *inputSchema) nullNamed(sch jsontext.Value, depth int) bool {
+	if depth > maxSchemaDepth || len(bytes.TrimSpace(sch)) == 0 {
 		return false
 	}
 	resolved, err := s.deref(sch)
@@ -237,7 +245,7 @@ func (s *inputSchema) namesNull(sch jsontext.Value) bool {
 		return true
 	}
 	for _, alt := range raw.AnyOf {
-		if s.namesNull(alt) {
+		if s.nullNamed(alt, depth+1) {
 			return true
 		}
 	}
@@ -250,6 +258,13 @@ func (s *inputSchema) namesNull(sch jsontext.Value) bool {
 // constraint on the type at all ({}, a description alone). A type that
 // leaves null out refuses it.
 func (s *inputSchema) allowsNull(sch jsontext.Value) bool {
+	return s.nullAllowed(sch, 0)
+}
+
+func (s *inputSchema) nullAllowed(sch jsontext.Value, depth int) bool {
+	if depth > maxSchemaDepth {
+		return false
+	}
 	resolved, err := s.deref(sch)
 	if err != nil {
 		return false
@@ -263,7 +278,7 @@ func (s *inputSchema) allowsNull(sch jsontext.Value) bool {
 	}
 	if len(raw.AnyOf) > 0 {
 		for _, alt := range raw.AnyOf {
-			if s.allowsNull(alt) {
+			if s.nullAllowed(alt, depth+1) {
 				return true
 			}
 		}
@@ -271,7 +286,7 @@ func (s *inputSchema) allowsNull(sch jsontext.Value) bool {
 	}
 	if len(raw.AllOf) > 0 {
 		for _, alt := range raw.AllOf {
-			if !s.allowsNull(alt) {
+			if !s.nullAllowed(alt, depth+1) {
 				return false
 			}
 		}

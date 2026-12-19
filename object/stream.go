@@ -86,8 +86,8 @@ func (s *StreamResult[T]) start() {
 	runtime.AddCleanup(s, func(st *streamState[T]) {
 		if !st.done {
 			st.done = true
-			// Not on the cleanup goroutine, which a blocked or panicking
-			// teardown would stall or crash.
+			// Off the cleanup goroutine, which every finalizer shares: a
+			// teardown that blocks would stall it.
 			go st.stop()
 		}
 	}, st)

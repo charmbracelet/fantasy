@@ -107,7 +107,8 @@ func TestGenerateResponse(t *testing.T) {
 				{
 					FinishReasonPtr: &finishReason,
 					Message: &model.ResponseMessage{
-						Content: "calling weather",
+						Reasoning: "Check the forecast before answering.",
+						Content:   "calling weather",
 						ToolCalls: []model.ResponseToolCall{
 							{
 								ID: "call-1",
@@ -143,6 +144,16 @@ func TestGenerateResponse(t *testing.T) {
 	}
 	if got, want := response.Content.Text(), "calling weather"; got != want {
 		t.Errorf("Content.Text: got %q, want %q", got, want)
+	}
+	if got, want := response.Content.ReasoningText(), "Check the forecast before answering."; got != want {
+		t.Errorf("Content.ReasoningText: got %q, want %q", got, want)
+	}
+	var contentTypes []fantasy.ContentType
+	for _, part := range response.Content {
+		contentTypes = append(contentTypes, part.GetType())
+	}
+	if want := []fantasy.ContentType{fantasy.ContentTypeReasoning, fantasy.ContentTypeText, fantasy.ContentTypeToolCall}; !reflect.DeepEqual(contentTypes, want) {
+		t.Errorf("content types: got %v, want %v", contentTypes, want)
 	}
 	toolCalls := response.Content.ToolCalls()
 	if len(toolCalls) != 1 {
@@ -181,6 +192,46 @@ func TestGenerateResponse(t *testing.T) {
 	}
 	if got, want := metadata.DraftAcceptedTokens, int64(6); got != want {
 		t.Errorf("ProviderMetadata.DraftAcceptedTokens: got %d, want %d", got, want)
+	}
+}
+
+func TestGenerateReasoning(t *testing.T) {
+	tests := []struct {
+		name      string
+		reasoning string
+		text      string
+		wantParts int
+	}{
+		{name: "reasoning and answer", reasoning: "Compare the alternatives.", text: "Choose B.", wantParts: 2},
+		{name: "reasoning only", reasoning: "Need more time to compare.", wantParts: 1},
+		{name: "no reasoning", text: "Choose B.", wantParts: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			finishReason := model.FinishReasonStop
+			lm := newLanguageModel("model", Name, &fakeChatModel{chatResponse: model.ChatResponse{
+				Choices: []model.Choice{{
+					FinishReasonPtr: &finishReason,
+					Message:         &model.ResponseMessage{Reasoning: tt.reasoning, Content: tt.text},
+				}},
+			}})
+			response, err := lm.Generate(t.Context(), fantasy.Call{})
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			if got := response.Content.ReasoningText(); got != tt.reasoning {
+				t.Errorf("Content.ReasoningText: got %q, want %q", got, tt.reasoning)
+			}
+			if got := response.Content.Text(); got != tt.text {
+				t.Errorf("Content.Text: got %q, want %q", got, tt.text)
+			}
+			if got := len(response.Content); got != tt.wantParts {
+				t.Errorf("content parts: got %d, want %d", got, tt.wantParts)
+			}
+			if got := response.FinishReason; got != fantasy.FinishReasonStop {
+				t.Errorf("FinishReason: got %q, want %q", got, fantasy.FinishReasonStop)
+			}
+		})
 	}
 }
 

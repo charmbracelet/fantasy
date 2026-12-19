@@ -117,12 +117,15 @@ func reply(key string, n int, req *fantasy.Request) Turn {
 func TestConformanceRejectsTargets(t *testing.T) {
 	newModel := func(string, http.RoundTripper) fantasy.Model { return &Fake{} }
 	empty := t.TempDir()
+	// The wording of a missing directory is the operating system's.
+	_, statErr := os.Stat("testdata/casettes-typo")
+	missingDir := statErr.Error()
 	for want, tg := range map[string]Target{
 		"unknown scenario \"web_search\"": {New: newModel, Direct: true, Skip: map[string]string{"web_search": "gone"}},
 		"Target.New is nil":               {Direct: true},
 		"exactly one of Target.Dir":       {New: newModel},
 		"exactly one of Target.Dir ":      {New: newModel, Direct: true, Dir: empty},
-		"no such file or directory":       {New: newModel, Dir: "testdata/casettes-typo"},
+		missingDir:                        {New: newModel, Dir: "testdata/casettes-typo"},
 		"no cassettes in":                 {New: newModel, Dir: empty},
 	} {
 		rec := &tb{TB: t}

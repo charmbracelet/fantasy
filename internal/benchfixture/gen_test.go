@@ -241,7 +241,8 @@ func loadFiles(t *testing.T, globs []string, frames bool) []cassetteFile {
 				t.Fatalf("%s: %v", p, err)
 			}
 			rel, _ := filepath.Rel(cassettes, p)
-			cf := cassetteFile{path: rel}
+			// Slash-separated so recorded.json is identical on Windows.
+			cf := cassetteFile{path: filepath.ToSlash(rel)}
 			for _, in := range is {
 				if in.Response.Code != 200 {
 					continue

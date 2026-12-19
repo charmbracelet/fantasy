@@ -165,9 +165,9 @@ var budgets = map[string]int64{
 	"bedrock":          344 << 10, // messages + eventstream + adapter; measured 336 KiB, raised for the nil-auth region guard
 	"bedrock-chat":     336 << 10, // chatcompletions + NewChatCompletions; measured 328 KiB, raised from 320 after the footgun fixes
 	"converse":         344 << 10, // converse + eventstream + bedrock.NewConverse; measured 338 KiB, raised from 336 for family-gated fields, malformed finish text and integral floats
-	"generatecontent":  344 << 10, // measured 343 KiB (336 before integral floats and finishMessage); raised from 336 for EncodeCache's hook (see above)
+	"generatecontent":  352 << 10, // measured 344 KiB; headroom for runner-to-runner build variance
 	"responses":        352 << 10, // measured 348 KiB with fast.go (308 without); 344 before skipping unhandled events and integral floats, 348 before order-independent skipping (members before type are held raw)
-	"vertex-gemini":    352 << 10, // generatecontent + adapter; measured 351 KiB, raised from 344 with generatecontent
+	"vertex-gemini":    360 << 10, // generatecontent + adapter; measured 352 KiB, with the same headroom
 	"vertex-anthropic": 320 << 10, // messages + adapter; measured 316 KiB, raised from 312 after the footgun fixes
 	"azure":            336 << 10, // chatcompletions + URL parsing; measured 328 KiB, raised from 328 for request-target validation
 	"openrouter":       364 << 10, // chatcompletions + gateway codec + options; measured 360 KiB

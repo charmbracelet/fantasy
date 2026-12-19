@@ -1,0 +1,4 @@
+# Keep LF line endings everywhere so gofmt (and the CI format check)
+# sees the same bytes on every platform.
+* text=auto eol=lf
+*.png binary

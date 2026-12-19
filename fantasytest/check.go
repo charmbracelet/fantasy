@@ -37,7 +37,8 @@ func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
 //     a gateway passing several formats through, ProducerOf(api+"/"+
 //     format, model). model is the requested model, or when that is
 //     empty the one EventStart reports. Provider parts have a Type and
-//     valid JSON Data. EventUsage carries Usage.
+//     valid JSON Data. EventUsage carries Usage. Annotations, on text
+//     parts, have a Type, valid JSON Raw and this model's Producer.
 //  7. EventFinish is last and appears once, after every part has ended.
 //  8. An error ends the stream: nothing follows it, and no EventFinish
 //     precedes it. Errors are *fantasy.Error.
@@ -221,6 +222,19 @@ func (c *contract) partEnd(ev fantasy.Event, p *openPart) {
 		}
 		if !c.producedHere(pv.Producer) {
 			c.fail("provider part producer %q, want %q", pv.Producer, fantasy.ProducerOf(c.api, c.model))
+		}
+	}
+	if len(part.Annotations) > 0 {
+		if part.Kind != fantasy.PartText {
+			c.fail("%v part %d carries annotations; only text parts do", part.Kind, ev.Index)
+		}
+		for i, a := range part.Annotations {
+			if a.Type == "" || !a.Raw.IsValid() {
+				c.fail("annotation %d of part %d is incomplete: %+v", i, ev.Index, a)
+			}
+			if !c.producedHere(a.Producer) {
+				c.fail("annotation %d of part %d producer %q, want %q", i, ev.Index, a.Producer, fantasy.ProducerOf(c.api, c.model))
+			}
 		}
 	}
 }

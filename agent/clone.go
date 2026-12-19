@@ -7,8 +7,8 @@ import (
 )
 
 // clonePart returns a deep copy of p: its pointed-to Reasoning, File,
-// ToolCall, ToolResult and Provider values (with their byte slices) and
-// Cache are copied too.
+// ToolCall, ToolResult and Provider values (with their byte slices),
+// Cache and Annotations (with their Raw bytes) are copied too.
 func clonePart(p fantasy.Part) fantasy.Part {
 	if p.Cache != nil {
 		c := *p.Cache
@@ -37,6 +37,13 @@ func clonePart(p fantasy.Part) fantasy.Part {
 		pr := *p.Provider
 		pr.Data = slices.Clone(pr.Data)
 		p.Provider = &pr
+	}
+	if p.Annotations != nil {
+		// Raw bytes included: State and the events own separate copies.
+		p.Annotations = slices.Clone(p.Annotations)
+		for i := range p.Annotations {
+			p.Annotations[i].Raw = slices.Clone(p.Annotations[i].Raw)
+		}
 	}
 	return p
 }

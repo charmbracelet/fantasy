@@ -63,11 +63,13 @@ func equalContent(a, b *Content) bool {
 func equalPart(a, b *ContentPart) bool {
 	return a.Type == b.Type && a.Text == b.Text && a.Refusal == b.Refusal && a.ImageURL == b.ImageURL &&
 		a.Detail == b.Detail && a.FileID == b.FileID && a.FileData == b.FileData &&
-		a.FileURL == b.FileURL && a.Filename == b.Filename && enccache.Extra(a.Extra, b.Extra)
+		a.FileURL == b.FileURL && a.Filename == b.Filename && enccache.Bytes(a.Annotations, b.Annotations) &&
+		enccache.Extra(a.Extra, b.Extra)
 }
 
 func clonePart(p *ContentPart) ContentPart {
 	c := *p
+	c.Annotations = enccache.CloneBytes(p.Annotations)
 	c.Extra = enccache.CloneExtra(p.Extra)
 	return c
 }

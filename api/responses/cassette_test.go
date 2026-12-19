@@ -30,6 +30,8 @@ type wireItem struct {
 		Type    string `json:"type"`
 		Text    string `json:"text"`
 		Refusal string `json:"refusal"`
+		// Annotations are an output_text part's, as recorded.
+		Annotations []jsontext.Value `json:"annotations"`
 	} `json:"content"`
 	Summary []struct {
 		Text string `json:"text"`
@@ -71,6 +73,10 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 	t.Helper()
 	var r wireResponse
 	var raws []jsontext.Value
+	// A text part's annotations are read from the final output items (the
+	// JSON reply's output, or output_item.done): the decoder takes a done
+	// item's over the annotation.added events it saw, so those are the
+	// expectation here.
 	if !in.IsStream() {
 		if err := json.Unmarshal(in.ResponseBody(), &r); err != nil {
 			t.Fatal(err)
@@ -99,6 +105,8 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 			case "response.output_item.done":
 				done[ev.OutputIndex] = ev.Item
 				n = max(n, ev.OutputIndex+1)
+			case "response.output_text.annotation.added":
+				// Checked against the done item by the decoder; nothing to expect.
 			case "response.completed", "response.incomplete":
 				id, model := r.ID, r.Model
 				r = ev.Response
@@ -119,10 +127,16 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 		switch it.Type {
 		case "message":
 			var text string
+			var as []jsontext.Value
 			for _, c := range it.Content {
 				text += c.Text + c.Refusal
+				as = append(as, c.Annotations...)
 			}
-			e.parts = append(e.parts, fantasy.TextPart(text))
+			p := fantasy.TextPart(text)
+			for _, a := range as {
+				p.Annotations = append(p.Annotations, wantAnnotation(t, a, producer))
+			}
+			e.parts = append(e.parts, p)
 		case "reasoning":
 			var sums []string
 			for _, s := range it.Summary {
@@ -152,6 +166,31 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 	e.usage = fantasy.Usage{InputTokens: u.InputTokens, CacheReadTokens: u.InputTokensDetails.CachedTokens,
 		OutputTokens: u.OutputTokens, ReasoningTokens: u.OutputTokensDetails.ReasoningTokens}
 	return e
+}
+
+// wantAnnotation is a recorded annotation as fantasy.Annotation must
+// report it: type, location, URL and title typed, the recorded bytes as
+// Raw. Written from the API's shapes, not from the decoder.
+func wantAnnotation(t *testing.T, raw jsontext.Value, producer string) fantasy.Annotation {
+	t.Helper()
+	var a struct {
+		Type       string `json:"type"`
+		URL        string `json:"url"`
+		Title      string `json:"title"`
+		StartIndex *int   `json:"start_index"`
+		EndIndex   *int   `json:"end_index"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		t.Fatal(err)
+	}
+	want := fantasy.Annotation{Producer: producer, Type: a.Type, URL: a.URL, Title: a.Title, Start: -1, End: -1, Raw: raw}
+	if a.StartIndex != nil {
+		want.Start = *a.StartIndex
+	}
+	if a.EndIndex != nil {
+		want.End = *a.EndIndex
+	}
+	return want
 }
 
 func compare(t *testing.T, got *fantasy.Response, want expected) {

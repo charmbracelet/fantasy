@@ -39,7 +39,23 @@ func TestConformance(t *testing.T) {
 		ReportsCache:  true,
 		CheckRequests: wirecheck.Anthropic,
 		Reasoning:     fantasytest.ReasoningSigned,
+		// The opt-in citations scenario replays citations.json, whose
+		// responses are the web search stream recorded for v1 as
+		// testdata/cassettes/TestAnthropicWebSearch/stream.json (Anthropic
+		// sent no citations for the v2 web_search recording); its requests
+		// are what this client sends for the scenario.
+		OptIn:     []string{fantasytest.ScenarioCitations},
+		WebSearch: webSearch,
 	})
+}
+
+// webSearch adds Anthropic's server-side web search to req, which makes
+// the model cite web sources.
+func webSearch(req *fantasy.Request) {
+	req.SetOption(&messages.Options{Tools: []messages.Tool{{
+		Type: "web_search_20250305", Name: "web_search",
+		Extra: map[string]jsontext.Value{"max_uses": jsontext.Value("1")},
+	}}})
 }
 
 // bodies keeps each request body before the recorder or replayer.

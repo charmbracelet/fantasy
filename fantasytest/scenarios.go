@@ -24,6 +24,9 @@ type scenario struct {
 	// skip, when set, says why tg cannot run the scenario. It is checked
 	// before anything records or replays, so a skip needs no cassette.
 	skip func(tg *Target) string
+	// optIn marks a scenario outside the default set, which Conformance
+	// runs only for a Target that lists it in OptIn.
+	optIn bool
 }
 
 func needsReasoning(tg *Target) string {
@@ -31,6 +34,11 @@ func needsReasoning(tg *Target) string {
 		return "the model does not return reasoning (Target.Reasoning is ReasoningNone)"
 	}
 	return ""
+}
+
+// optInScenarios are the checks added after the default set was fixed.
+func optInScenarios() []scenario {
+	return []scenario{{ScenarioCitations, citationsScenario, nil, true}}
 }
 
 func needsUnknownModel(tg *Target) string {
@@ -44,20 +52,20 @@ func needsUnknownModel(tg *Target) string {
 // numbers so assertions do not depend on the model's phrasing.
 func scenarios() []scenario {
 	return []scenario{
-		{ScenarioText, textScenario, nil},
-		{ScenarioStreaming, streamingScenario, nil},
-		{ScenarioTool, toolScenario, nil},
-		{ScenarioParallelTools, parallelToolsScenario, nil},
-		{ScenarioThinkingTool, thinkingToolScenario, needsReasoning},
-		{ScenarioThinkingPersist, thinkingPersistScenario, needsReasoning},
-		{ScenarioCache, cacheScenario, nil},
-		{ScenarioImage, imageScenario, nil},
-		{ScenarioStructuredOutput, structuredOutputScenario, nil},
-		{ScenarioStopSequences, stopScenario, nil},
-		{ScenarioMaxTokens, maxTokensScenario, nil},
-		{ScenarioMaxTokensTool, maxTokensToolScenario, nil},
-		{ScenarioErrorAuth, authErrorScenario, nil},
-		{ScenarioErrorUnknownModel, unknownModelScenario, needsUnknownModel},
+		{ScenarioText, textScenario, nil, false},
+		{ScenarioStreaming, streamingScenario, nil, false},
+		{ScenarioTool, toolScenario, nil, false},
+		{ScenarioParallelTools, parallelToolsScenario, nil, false},
+		{ScenarioThinkingTool, thinkingToolScenario, needsReasoning, false},
+		{ScenarioThinkingPersist, thinkingPersistScenario, needsReasoning, false},
+		{ScenarioCache, cacheScenario, nil, false},
+		{ScenarioImage, imageScenario, nil, false},
+		{ScenarioStructuredOutput, structuredOutputScenario, nil, false},
+		{ScenarioStopSequences, stopScenario, nil, false},
+		{ScenarioMaxTokens, maxTokensScenario, nil, false},
+		{ScenarioMaxTokensTool, maxTokensToolScenario, nil, false},
+		{ScenarioErrorAuth, authErrorScenario, nil, false},
+		{ScenarioErrorUnknownModel, unknownModelScenario, needsUnknownModel, false},
 	}
 }
 
@@ -569,4 +577,116 @@ func carriesReasoning(msgs, want []fantasy.Message) bool {
 		}
 	}
 	return true
+}
+
+// citationsScenario asks a web-searching model one question that needs a
+// source, and checks that the reply's text part carries annotations the
+// model made, and that the history built from it goes back without them.
+func citationsScenario(e *env) {
+	if e.Target.WebSearch == nil {
+		e.T.Skip("Target.WebSearch is not set")
+	}
+	req := e.Request(512, fantasy.User("Use web search once to find the current population of Tokyo. Answer in one sentence and cite your source."))
+	e.Target.WebSearch(&req)
+	r := e.generate(&req)
+	var want []fantasy.Annotation
+	for _, p := range r.Message.Parts {
+		want = append(want, p.Annotations...)
+	}
+	if len(want) == 0 {
+		e.T.Fatalf("no annotations on the reply: %+v", r.Message)
+	}
+	producer := fantasy.ProducerOf(e.Target.API, req.Model)
+	for i, a := range want {
+		if a.From(e.Target.API, req.Model) {
+			continue
+		}
+		e.T.Errorf("annotation %d producer %q, want %q", i, a.Producer, producer)
+	}
+	// Each annotation's typed fields agree with its Raw object, read with
+	// a JSON package rather than the decoder that filled them.
+	for i, a := range want {
+		if a.Type == "" || !a.Raw.IsValid() {
+			e.T.Errorf("annotation %d is incomplete: %+v", i, a)
+			continue
+		}
+		var raw struct {
+			Type  string `json:"type"`
+			URL   string `json:"url"`
+			Title string `json:"title"`
+		}
+		if err := json.Unmarshal(a.Raw, &raw); err != nil {
+			e.T.Errorf("annotation %d Raw %s is not an object: %v", i, a.Raw, err)
+			continue
+		}
+		if raw.Type != a.Type || raw.URL != a.URL || raw.Title != "" && raw.Title != a.Title {
+			e.T.Errorf("annotation %d typed %+v differs from Raw %s", i, a, a.Raw)
+		}
+	}
+
+	// The reply goes back in the history with its annotations, at the
+	// fantasy level, and never on the wire.
+	history := append([]fantasy.Message{req.Messages[0], r.Message}, fantasy.User("Thanks. Which city was that? Reply with one word."))
+	follow := e.Request(64, history...)
+	e.generate(&follow)
+	reqs := e.Requests()
+	if len(reqs) < 2 {
+		e.T.Fatalf("%d requests, want a follow-up", len(reqs))
+	}
+	if !carriesAnnotations(reqs[len(reqs)-1].Messages, want) {
+		e.T.Errorf("the follow-up request does not hold the reply's annotations")
+	}
+	if w := e.wire("annotations are not sent"); len(w) >= 2 {
+		for i, b := range w {
+			if names := memberNames(b, "citations", "annotations"); len(names) > 0 {
+				e.T.Errorf("request %d carries %v", i, names)
+			}
+		}
+	}
+}
+
+// carriesAnnotations reports whether msgs hold every annotation of want,
+// unchanged.
+func carriesAnnotations(msgs []fantasy.Message, want []fantasy.Annotation) bool {
+	var have []fantasy.Annotation
+	for _, m := range msgs {
+		for _, p := range m.Parts {
+			have = append(have, p.Annotations...)
+		}
+	}
+	for _, a := range want {
+		if !slices.ContainsFunc(have, func(b fantasy.Annotation) bool { return reflect.DeepEqual(a, b) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// memberNames decodes body as JSON and returns which of names it finds as
+// an object member, at any depth; a body that is not JSON is returned as
+// itself, so a caller fails rather than passes silently.
+func memberNames(body []byte, names ...string) []string {
+	var v any
+	if err := json.Unmarshal(body, &v); err != nil {
+		return []string{"a body that is not JSON: " + err.Error()}
+	}
+	var found []string
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, x := range v {
+				if slices.Contains(names, k) {
+					found = append(found, k)
+				}
+				walk(x)
+			}
+		case []any:
+			for _, x := range v {
+				walk(x)
+			}
+		}
+	}
+	walk(v)
+	return found
 }

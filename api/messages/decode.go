@@ -149,6 +149,10 @@ func (b *ContentBlock) members(d *jsontext.Decoder, s *[]byte, full bool) error 
 			b.ID, err = jsonr.String(d, s, API)
 		case "name":
 			b.Name, err = jsonr.String(d, s, API)
+		case "citations":
+			// Kept in both passes, so a stream's content_block_start and a
+			// whole reply carry a text block's citations the same way.
+			err = jsonr.Extra(d, &b.Extra, name)
 		default:
 			if !full {
 				return d.SkipValue()
@@ -173,6 +177,8 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
 			x.Thinking, err = jsonr.String(d, s, API)
 		case "signature":
 			x.Signature, err = jsonr.String(d, s, API)
+		case "citation":
+			x.Citation, err = jsonr.Raw(d)
 		case "partial_json":
 			x.PartialJSON, err = jsonr.String(d, s, API)
 		case "stop_reason":

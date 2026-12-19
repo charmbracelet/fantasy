@@ -23,8 +23,11 @@ type block struct {
 	text []byte // text, thinking or tool input JSON
 	sig  []byte
 	data string
-	raw  []byte // provider blocks: the block as content_block_start sent it
-	typ  string
+	// cites are a text block's citations as they arrive, in order: those
+	// of content_block_start, then one per citations_delta.
+	cites []jsontext.Value
+	raw   []byte // provider blocks: the block as content_block_start sent it
+	typ   string
 }
 
 // stream turns wire events into fantasy events. It is shared by the SSE
@@ -170,6 +173,7 @@ func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) boo
 	case BlockText:
 		p.Kind = fantasy.PartText
 		b.text = jsonr.AppendGrow(b.text, cb.Text)
+		b.cites = citations(cb.Extra["citations"])
 	case BlockThinking:
 		p.Kind = fantasy.PartReasoning
 		b.text = jsonr.AppendGrow(b.text, cb.Thinking)
@@ -217,6 +221,13 @@ func (s *stream) blockDelta(e *StreamEvent, yield func(fantasy.Event, error) boo
 	case d.Type == DeltaSignature && b.kind == fantasy.PartReasoning:
 		b.sig = append(b.sig, d.Signature...)
 		return true
+	case d.Type == DeltaCitations && b.kind == fantasy.PartText:
+		// Reported with the part at its end, once all its text is known.
+		// A null citation adds nothing.
+		if k := d.Citation.Kind(); k != 0 && k != 'n' {
+			b.cites = append(b.cites, d.Citation)
+		}
+		return true
 	case d.Type == DeltaInputJSON && b.kind == fantasy.PartProvider:
 		b.text = jsonr.AppendGrow(b.text, d.PartialJSON)
 		return true
@@ -245,6 +256,7 @@ func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool, complet
 	switch b.kind {
 	case fantasy.PartText:
 		p.Text = string(b.text)
+		p.Annotations = annotations(b.cites, s.producer)
 	case fantasy.PartReasoning:
 		r := &fantasy.Reasoning{Text: string(b.text), Producer: s.producer}
 		if len(b.sig) > 0 {
@@ -274,7 +286,7 @@ func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool, complet
 		}
 		p.Provider = &fantasy.Provider{Producer: s.producer, Type: b.typ, Data: data}
 	}
-	b.text, b.sig, b.raw = nil, nil, nil // ownership moved to the part
+	b.text, b.sig, b.raw, b.cites = nil, nil, nil, nil // ownership moved to the part
 	return yield(fantasy.Event{Kind: fantasy.EventPartEnd, Index: b.part, Part: p}, nil)
 }
 
@@ -353,7 +365,9 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 	}
 	for i := range r.Content {
 		cb := &r.Content[i]
-		ev.ContentBlock = ContentBlock{Type: cb.Type, ID: cb.ID, Name: cb.Name, Data: cb.Data, Signature: cb.Signature, Raw: cb.Raw}
+		// Extra carries a text block's citations, as a stream's
+		// content_block_start does.
+		ev.ContentBlock = ContentBlock{Type: cb.Type, ID: cb.ID, Name: cb.Name, Data: cb.Data, Signature: cb.Signature, Raw: cb.Raw, Extra: cb.Extra}
 		if !emit(EventContentBlockStart, i) {
 			return
 		}

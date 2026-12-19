@@ -45,6 +45,8 @@ const (
 	DeltaThinking  = "thinking_delta"
 	DeltaSignature = "signature_delta"
 	DeltaInputJSON = "input_json_delta"
+	// DeltaCitations adds delta.citation to the citations of a text block.
+	DeltaCitations = "citations_delta"
 )
 
 // Request is the body of POST /v1/messages. Its JSON encoding is
@@ -117,6 +119,8 @@ type ContentBlock struct {
 	// Extra holds unmodeled members of a modeled block (citations, caller):
 	// A key naming a modeled member replaces it; a nil or empty value
 	// deletes it, modeled members included; JSON null is sent as null.
+	// The citations of a text block are kept here, as the API sent the
+	// array, in whole replies and in content_block_start alike.
 	Extra map[string]jsontext.Value `json:",embed"`
 	// Raw is the whole block when Type is not modeled (server_tool_use,
 	// web_search_tool_result, computer use, ...); see opaque.
@@ -230,6 +234,10 @@ type Delta struct {
 	PartialJSON  string `json:"partial_json,omitzero"`
 	StopReason   string `json:"stop_reason,omitzero"`
 	StopSequence string `json:"stop_sequence,omitzero"`
+
+	// Citation is the citation a citations_delta adds to its block, as
+	// the API sent the object.
+	Citation jsontext.Value `json:"citation,omitzero"`
 }
 
 // ErrorResponse is the body of a failed request.

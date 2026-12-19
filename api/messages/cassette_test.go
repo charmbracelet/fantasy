@@ -44,6 +44,8 @@ type wireBlock struct {
 	Name      string         `json:"name"`
 	Input     jsontext.Value `json:"input"`
 	Raw       jsontext.Value `json:"-"`
+	// Citations are a text block's, each as recorded (replies only).
+	Citations []jsontext.Value `json:"citations"`
 }
 
 // parseBlock decodes a recorded block and keeps its JSON.
@@ -56,12 +58,66 @@ func parseBlock(t *testing.T, v jsontext.Value) wireBlock {
 	return b
 }
 
+// wantAnnotation is a recorded citation as fantasy.Annotation must
+// report it: the portable members typed under their recorded names, the
+// recorded bytes as Raw, and no location for a web search result. It is
+// written from the API's documented shapes, not from the decoder.
+func wantAnnotation(t *testing.T, raw jsontext.Value, producer string) fantasy.Annotation {
+	t.Helper()
+	var c struct {
+		Type          string `json:"type"`
+		URL           string `json:"url"`
+		Title         string `json:"title"`
+		DocumentTitle string `json:"document_title"`
+		CitedText     string `json:"cited_text"`
+	}
+	var m map[string]jsontext.Value
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	a := fantasy.Annotation{Producer: producer, Type: c.Type, URL: c.URL, CitedText: c.CitedText, Start: -1, End: -1, Raw: raw}
+	if c.Title != "" {
+		a.Title = c.Title
+	} else {
+		a.Title = c.DocumentTitle
+	}
+	at := func(name string) (int, bool) {
+		v, ok := m[name]
+		if !ok {
+			return 0, false
+		}
+		var n int
+		if err := json.Unmarshal(v, &n); err != nil {
+			t.Fatalf("citation %s is %s: %v", name, v, err)
+		}
+		return n, true
+	}
+	for _, s := range []string{"start_char_index", "start_char", "start_page_number", "start_block_index"} {
+		if n, ok := at(s); ok {
+			a.Start = n
+		}
+	}
+	for _, s := range []string{"end_char_index", "end_char", "end_page_number", "end_block_index"} {
+		if n, ok := at(s); ok {
+			a.End = n
+		}
+	}
+	return a
+}
+
 func toParts(t *testing.T, blocks []wireBlock, producer string) []fantasy.Part {
 	var parts []fantasy.Part
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
-			parts = append(parts, fantasy.TextPart(b.Text))
+			p := fantasy.TextPart(b.Text)
+			for _, c := range b.Citations {
+				p.Annotations = append(p.Annotations, wantAnnotation(t, c, producer))
+			}
+			parts = append(parts, p)
 		case "thinking":
 			parts = append(parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: b.Thinking, Signature: []byte(b.Signature), Producer: producer}})
 		case "redacted_thinking":
@@ -120,6 +176,8 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 					Signature   string `json:"signature"`
 					PartialJSON string `json:"partial_json"`
 					StopReason  string `json:"stop_reason"`
+					// Citation is what a citations_delta adds to its block.
+					Citation jsontext.Value `json:"citation"`
 				} `json:"delta"`
 				Usage wireUsage `json:"usage"`
 			}
@@ -131,6 +189,7 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 				e.id, e.model = ev.Message.ID, ev.Message.Model
 				u.In, u.CW, u.CR = ev.Message.Usage.In, ev.Message.Usage.CW, ev.Message.Usage.CR
 			case "content_block_start":
+				// A text block may open with citations already on it.
 				blocks = append(blocks, parseBlock(t, ev.ContentBlock))
 				inputs[ev.Index] = &strings.Builder{}
 			case "content_block_delta":
@@ -139,6 +198,10 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 				b.Thinking += ev.Delta.Thinking
 				b.Signature += ev.Delta.Signature
 				inputs[ev.Index].WriteString(ev.Delta.PartialJSON)
+				// A null citation adds nothing, as the stream does.
+				if k := ev.Delta.Citation.Kind(); k != 0 && k != 'n' {
+					b.Citations = append(b.Citations, ev.Delta.Citation)
+				}
 			case "message_delta":
 				// message_delta usage is cumulative; with server tools its
 				// input count covers every sampling pass, not just the first.

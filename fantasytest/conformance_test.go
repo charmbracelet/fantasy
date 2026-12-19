@@ -30,7 +30,22 @@ func TestConformanceFake(t *testing.T) {
 		Reasoning:    ReasoningSigned,
 		ReportsCache: true,
 		UnknownModel: UnknownModel{Model: "fake-nope", Kind: fantasy.ErrNotFound},
+		// The opt-in citations scenario: the Fake marks the request the
+		// way a WebSearch hook adds an API's search tool.
+		OptIn:     []string{ScenarioCitations},
+		WebSearch: func(req *fantasy.Request) { req.SetOption(fakeSearch{}) },
 	})
+}
+
+// fakeSearch is what the Fake's WebSearch hook adds, where a real target
+// adds its API's search tool.
+type fakeSearch struct{}
+
+func (fakeSearch) API() string { return "fake" }
+
+func hasSearch(req *fantasy.Request) bool {
+	_, ok := fantasy.OptionFor[fakeSearch](req)
+	return ok
 }
 
 func numbers(s string) []int {
@@ -62,6 +77,12 @@ func reply(key string, n int, req *fantasy.Request) Turn {
 		return Turn{Err: &fantasy.Error{Kind: fantasy.ErrAuth, API: "fake", Status: 401, Message: "invalid key"}}
 	case req.Model == "fake-nope":
 		return Turn{Err: &fantasy.Error{Kind: fantasy.ErrNotFound, API: "fake", Status: 404, Message: "no such model"}}
+	case hasSearch(req) && n == 0:
+		// A cited answer: the Fake fills the Producer in at PartEnd.
+		return Turn{Parts: []fantasy.Part{{Kind: fantasy.PartText, Text: "Tokyo has about 14 million residents [1].", Annotations: []fantasy.Annotation{{
+			Type: "url_citation", URL: "https://example.com/tokyo", Title: "Tokyo population", Start: 27, End: 39,
+			Raw: jsontext.Value(`{"type":"url_citation","url":"https://example.com/tokyo","title":"Tokyo population","start_index":27,"end_index":39}`),
+		}}}}, Usage: usage}
 	case last.Role == fantasy.RoleTool:
 		var results []string
 		for _, p := range last.Parts {
@@ -122,6 +143,7 @@ func TestConformanceRejectsTargets(t *testing.T) {
 	missingDir := statErr.Error()
 	for want, tg := range map[string]Target{
 		"unknown scenario \"web_search\"": {New: newModel, Direct: true, Skip: map[string]string{"web_search": "gone"}},
+		"unknown scenario \"nope\"":       {New: newModel, Direct: true, OptIn: []string{"nope"}},
 		"Target.New is nil":               {Direct: true},
 		"exactly one of Target.Dir":       {New: newModel},
 		"exactly one of Target.Dir ":      {New: newModel, Direct: true, Dir: empty},
@@ -152,6 +174,9 @@ func TestConformancePreconditionsNeedNoCassette(t *testing.T) {
 	for _, sc := range scenarios() {
 		if sc.skip == nil {
 			skip[sc.name] = "not under test"
+		}
+		if sc.optIn {
+			t.Fatalf("the default set has an opt-in scenario, %s", sc.name)
 		}
 	}
 	if len(skip) != len(scenarios())-3 {

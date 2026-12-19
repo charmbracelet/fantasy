@@ -20,6 +20,16 @@ func TestSanitize(t *testing.T) {
 	redacted := Part{Kind: PartReasoning, Reasoning: &Reasoning{Encrypted: []byte("e"), Producer: "chatcompletions:x"}}
 	textOnly := Part{Kind: PartReasoning, Reasoning: &Reasoning{Text: "t", Producer: "chatcompletions:x"}}
 	asst := func(parts ...Part) Message { return Message{Role: RoleAssistant, Parts: parts} }
+	// annotated is a text part citing with both APIs' shapes, one of them
+	// the producer Sanitize is told to keep only.
+	annotated := func() Part {
+		p := TextPart("x")
+		p.Annotations = []Annotation{
+			{Producer: "messages:claude-a", Type: "char_location", Title: "T", CitedText: "c", Start: 1, End: 2, Raw: []byte(`{"type":"char_location"}`)},
+			{Producer: "responses:gpt", Type: "url_citation", URL: "https://example.com", Start: 3, End: 4, Raw: []byte(`{"type":"url_citation","url":"https://example.com"}`)},
+		}
+		return p
+	}
 
 	for _, tc := range []struct {
 		name       string
@@ -50,6 +60,12 @@ func TestSanitize(t *testing.T) {
 		{"text-only foreign untouched", "messages", "claude-a",
 			[]Message{asst(textOnly)},
 			[]Message{asst(textOnly)}},
+		{"annotations kept whatever their producer", "messages", "claude-a",
+			[]Message{asst(annotated())},
+			[]Message{asst(annotated())}},
+		{"annotations kept when the reasoning is stripped", "messages", "claude-b",
+			[]Message{User("q"), asst(signed(own), annotated())},
+			[]Message{User("q"), asst(stripped(own), annotated())}},
 		{"nil", "messages", "claude-a", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

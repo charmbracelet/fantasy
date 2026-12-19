@@ -26,11 +26,12 @@ type item struct {
 	id      string // item id: rs_, fc_, msg_
 	callID  string
 	name    string
-	typ     string // provider item type
-	enc     string // encrypted_content from output_item.added
-	raw     []byte // provider item as added
-	text    []byte // text, reasoning or arguments so far
-	summary int    // reasoning summary parts seen
+	typ     string           // provider item type
+	enc     string           // encrypted_content from output_item.added
+	raw     []byte           // provider item as added
+	text    []byte           // text, reasoning or arguments so far
+	summary int              // reasoning summary parts seen
+	annots  []jsontext.Value // text part's annotations, as annotation.added sent them
 }
 
 // stream turns wire events into fantasy events. The non-streaming path
@@ -84,6 +85,13 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		return s.delta(e, fantasy.PartReasoning, yield)
 	case EventArgumentsDelta:
 		return s.delta(e, fantasy.PartToolCall, yield)
+	case EventAnnotationAdded:
+		// Reported with the text part at its end; the final item is
+		// consulted there too. A null annotation adds nothing.
+		if b := s.open(e.OutputIndex, fantasy.PartText); b != nil && e.Annotation.Kind() != 0 && e.Annotation.Kind() != 'n' {
+			b.annots = append(b.annots, e.Annotation)
+		}
+		return true
 	case EventSummaryPartAdded:
 		// Summary parts are paragraphs of one reasoning part.
 		if b := s.open(e.OutputIndex, fantasy.PartReasoning); b != nil {
@@ -217,6 +225,13 @@ func (s *stream) itemDone(i int, it *Item, complete bool, yield func(fantasy.Eve
 	switch b.kind {
 	case fantasy.PartText:
 		p.Text = string(b.text)
+		// As with text, the final item is the source of truth; the
+		// annotation.added events stand in for a cut-off item.
+		annots := b.annots
+		if final, carried := partAnnotations(it.Content.Parts); carried {
+			annots = final
+		}
+		p.Annotations = toAnnotations(annots, s.producer)
 	case fantasy.PartReasoning:
 		r := &fantasy.Reasoning{Text: string(b.text), Producer: s.producer}
 		if id := cmp.Or(it.ID, b.id); id != "" {
@@ -246,7 +261,7 @@ func (s *stream) itemDone(i int, it *Item, complete bool, yield func(fantasy.Eve
 		}
 		p.Provider = &fantasy.Provider{Producer: s.producer, Type: b.typ, Data: data}
 	}
-	b.text, b.raw = nil, nil // ownership moved to the part
+	b.text, b.raw, b.annots = nil, nil, nil // ownership moved to the part
 	return yield(fantasy.Event{Kind: fantasy.EventPartEnd, Index: b.part, Part: p}, nil)
 }
 

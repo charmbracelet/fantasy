@@ -14,7 +14,7 @@ import (
 // types first since they are checked in order.
 var names = [...]string{
 	EventTextDelta, EventSummaryTextDelta, EventArgumentsDelta, EventReasoningTextDelta, EventRefusalDelta,
-	EventItemAdded, EventItemDone, EventContentPartAdded, EventContentPartDone, EventTextDone,
+	EventItemAdded, EventItemDone, EventContentPartAdded, EventContentPartDone, EventTextDone, EventAnnotationAdded,
 	EventSummaryPartAdded, EventSummaryPartDone, EventSummaryTextDone, EventReasoningTextDone,
 	EventArgumentsDone, EventRefusalDone, EventCreated, EventInProgress, EventQueued,
 	EventCompleted, EventIncomplete, EventFailed, EventError,
@@ -112,6 +112,10 @@ func (e *StreamEvent) member(d *jsontext.Decoder, s *[]byte, name string) (err e
 		e.SummaryIndex, err = readInt(d)
 	case "item":
 		err = e.Item.decodeValue(d, false)
+	case "annotation":
+		e.Annotation, err = jsonr.Raw(d)
+	case "annotation_index":
+		e.AnnotationIndex, err = readInt(d)
 	case "response":
 		err = e.Response.decode(d, s, false)
 	case "error":
@@ -133,7 +137,7 @@ func (e *StreamEvent) member(d *jsontext.Decoder, s *[]byte, name string) (err e
 // first; a table, not a switch, which compiled to 3 KiB more code.
 var handled = [...]string{
 	EventTextDelta, EventArgumentsDelta, EventSummaryTextDelta, EventReasoningTextDelta, EventRefusalDelta,
-	EventItemAdded, EventItemDone, EventSummaryPartAdded,
+	EventItemAdded, EventItemDone, EventAnnotationAdded, EventSummaryPartAdded,
 	EventCreated, EventInProgress, EventQueued, EventCompleted, EventIncomplete, EventFailed, EventError,
 }
 
@@ -433,6 +437,10 @@ func (p *ContentPart) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 			p.FileURL, err = jsonr.String(d, s, API)
 		case "filename":
 			p.Filename, err = jsonr.String(d, s, API)
+		case "annotations":
+			// Read in every pass, so a done item's and a whole reply's
+			// annotations are the same bytes.
+			p.Annotations, err = jsonr.Raw(d)
 		default:
 			if !full {
 				return d.SkipValue()

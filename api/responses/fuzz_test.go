@@ -109,16 +109,18 @@ func FuzzStream(f *testing.F) {
 // for the hand-written decoders.
 type (
 	refPart struct {
-		Type     string                    `json:"type"`
-		Text     string                    `json:"text,omitzero"`
-		Refusal  string                    `json:"refusal,omitzero"`
-		ImageURL string                    `json:"image_url,omitzero"`
-		Detail   string                    `json:"detail,omitzero"`
-		FileID   string                    `json:"file_id,omitzero"`
-		FileData string                    `json:"file_data,omitzero"`
-		FileURL  string                    `json:"file_url,omitzero"`
-		Filename string                    `json:"filename,omitzero"`
-		Extra    map[string]jsontext.Value `json:",embed"`
+		Type     string `json:"type"`
+		Text     string `json:"text,omitzero"`
+		Refusal  string `json:"refusal,omitzero"`
+		ImageURL string `json:"image_url,omitzero"`
+		Detail   string `json:"detail,omitzero"`
+		FileID   string `json:"file_id,omitzero"`
+		FileData string `json:"file_data,omitzero"`
+		FileURL  string `json:"file_url,omitzero"`
+		Filename string `json:"filename,omitzero"`
+		// Annotations is where the hand decoder keeps a part's annotations.
+		Annotations jsontext.Value            `json:"annotations,omitzero"`
+		Extra       map[string]jsontext.Value `json:",embed"`
 	}
 	refItem struct {
 		Type             string                    `json:"type,omitzero"`
@@ -141,7 +143,10 @@ type (
 		SummaryIndex int            `json:"summary_index"`
 		Delta        string         `json:"delta"`
 		Item         jsontext.Value `json:"item"`
-		Response     struct {
+		// Annotation is output_text.annotation.added's, as sent.
+		Annotation      jsontext.Value `json:"annotation"`
+		AnnotationIndex int            `json:"annotation_index"`
+		Response        struct {
 			ID                string            `json:"id"`
 			Model             string            `json:"model"`
 			Status            string            `json:"status"`
@@ -269,6 +274,11 @@ func eventSeeds(f *testing.F) {
 		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"h\u00e9\n","logprobs":[{"token":"x"}]}`,
 		`{"type":"response.output_item.done","item":{"type":"message","content":"s","x":null}}`,
 		`{"type":"response.output_item.added","item":null}`,
+		`{"type":"response.output_text.annotation.added","output_index":1,"content_index":0,"annotation_index":0,"item_id":"msg_1","annotation":{"type":"url_citation","end_index":333,"start_index":239,"title":"東京都の統計","url":"https://www.toukei.metro.tokyo.lg.jp/index.htm?utm_source=openai"}}`,
+		`{"type":"response.output_text.annotation.added","annotation":{"type":"file_citation","file_id":"file-abc123","filename":"report.pdf","index":3,"start_index":10,"end_index":20},"output_index":0}`,
+		`{"annotation":null,"type":"response.output_text.annotation.added","annotation_index":0,"output_index":0}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"t","annotations":[{"type":"url_citation","start_index":0,"end_index":1,"url":"https://example.com","title":"T"}]},{"type":"output_text","text":"u","annotations":null},{"type":"output_text","text":"v","annotations":[]}]}}`,
+		`{"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"t","annotations":[{"type":"container_file_citation","container_id":"c","file_id":"f","start_index":0,"end_index":5}]}}`,
 	} {
 		f.Add([]byte(s))
 	}
@@ -314,7 +324,8 @@ func FuzzStreamEvent(f *testing.F) {
 		if err := dec.decode(data, &got); err != nil {
 			t.Fatalf("reflective ok, hand decoder failed: %v\n%s", err, data)
 		}
-		g := refEvent{Type: got.Type, OutputIndex: got.OutputIndex, ContentIndex: got.ContentIndex, SummaryIndex: got.SummaryIndex, Delta: got.Delta}
+		g := refEvent{Type: got.Type, OutputIndex: got.OutputIndex, ContentIndex: got.ContentIndex, SummaryIndex: got.SummaryIndex, Delta: got.Delta,
+			Annotation: got.Annotation, AnnotationIndex: got.AnnotationIndex}
 		r := got.Response
 		g.Response.ID, g.Response.Model, g.Response.Status, g.Response.Usage = r.ID, r.Model, r.Status, r.Usage
 		g.Response.Error, g.Response.IncompleteDetails, g.Response.ServiceTier = r.Error, r.IncompleteDetails, r.ServiceTier

@@ -170,14 +170,14 @@ func hasGoMod(dir string) bool {
 var budgets = map[string]int64{
 	"core":             36 << 10,  // measured 32 KiB after KindOf's own chain walk
 	"chatcompletions":  344 << 10, // measured 336 KiB; 8 KiB headroom for the framing and chunk-validation changes
-	"messages":         320 << 10, // measured 304 KiB; 308 to 320 for SSE fixes (now 314)
-	"bedrock":          352 << 10, // messages + eventstream + adapter; measured 336 KiB, raised for the nil-auth region guard; 344 to 352 for SSE fixes (now 344)
+	"messages":         332 << 10, // measured 323 KiB with citations
+	"bedrock":          364 << 10, // messages + eventstream + adapter; measured 354 KiB with citations
 	"bedrock-chat":     344 << 10, // chatcompletions + NewChatCompletions; measured 328 KiB, raised from 320 after the footgun fixes; 336 to 344 for SSE fixes (now 336)
 	"converse":         344 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB; 336 to 344 for SSE fixes (now 338)
 	"generatecontent":  356 << 10, // measured 336 KiB; raised from 336 for EncodeCache's hook (see above); 344 to 356 for SSE fixes (now 349)
-	"responses":        364 << 10, // measured 356 KiB; headroom for the same
+	"responses":        372 << 10, // measured 365 KiB with citations; headroom
 	"vertex-gemini":    364 << 10, // generatecontent + adapter; measured 344 KiB, raised from 344 with generatecontent; 352 to 364 for SSE fixes (now 357)
-	"vertex-anthropic": 328 << 10, // messages + adapter; measured 312 KiB, raised from 312 after the footgun fixes; 320 to 328 for SSE fixes (now 323)
+	"vertex-anthropic": 340 << 10, // messages + adapter; measured 332 KiB with citations
 	"azure":            344 << 10, // chatcompletions + URL parsing; measured 328 KiB, raised from 328 for request-target validation; 336 to 344 for SSE fixes (now 338)
 	"openrouter":       372 << 10, // chatcompletions + gateway codec + options; measured 360 KiB; 364 to 372 for SSE fixes (now 367)
 	"vercel":           372 << 10, // as openrouter; measured 360 KiB; 368 to 372 for the sniffing Framing and the tool_calls/error checks (now 368)

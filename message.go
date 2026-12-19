@@ -139,6 +139,11 @@ type Part struct {
 	// Cache marks the end of a cacheable prefix. APIs without explicit
 	// cache breakpoints ignore it.
 	Cache *CacheHint `json:"cache,omitzero"`
+	// Annotations cite the sources of a text part's claims, in the
+	// provider's order. Only text parts carry them, and only when the
+	// model was asked to cite. A stream reports them on the text part's
+	// EventPartEnd, along with its final text.
+	Annotations []Annotation `json:"annotations,omitzero"`
 }
 
 // TextPart returns a text part.
@@ -170,7 +175,8 @@ type Reasoning struct {
 	Producer string `json:"producer,omitzero"`
 }
 
-// ProducerOf returns the Producer value for reasoning from api and model.
+// ProducerOf returns the Producer value for reasoning and annotations
+// from api and model. Apps may append "#tag" (instance, credential).
 func ProducerOf(api, model string) string { return api + ":" + model }
 
 // From reports whether r was produced by api and, unless model is empty,
@@ -221,6 +227,49 @@ type Provider struct {
 	Type     string         `json:"type"`
 	Data     jsontext.Value `json:"data"`
 }
+
+// Annotation says where a text part's claim came from: a passage of a
+// document or a web search result (Anthropic's citations on text blocks),
+// or a URL or file (the Responses API's annotations on output text).
+//
+// Typed fields are the portable subset every provider's shape has in
+// common; Raw holds everything else. Annotations are output for the user:
+// requests never carry them, whatever their Producer, and Sanitize keeps
+// them.
+type Annotation struct {
+	// Producer identifies the API and model that made the annotation, the
+	// same value as the Reasoning of that response (see ProducerOf).
+	Producer string `json:"producer,omitzero"`
+	// Type is the provider's own type string: char_location, page_location,
+	// content_block_location and web_search_result_location (Anthropic);
+	// url_citation, file_citation and container_file_citation (Responses).
+	Type string `json:"type,omitzero"`
+	// URL is the cited web page, when the type has one.
+	URL string `json:"url,omitzero"`
+	// Title is the title the provider gave the source: a web page's, or a
+	// cited document's (document_title). File names stay in Raw.
+	Title string `json:"title,omitzero"`
+	// CitedText is the passage the provider quoted from the source, as it
+	// sent it. OpenAI's annotations do not carry one.
+	CitedText string `json:"cited_text,omitzero"`
+	// Start and End are the provider's location, in the unit Type names:
+	// character offsets into the cited document (char_location), 1-based
+	// page numbers with End exclusive (page_location), block indexes
+	// (content_block_location), or character offsets into the annotated
+	// text (Responses). Which document, and other locations such as a
+	// search result's, are in Raw. Both are -1 when the provider gives no
+	// location: a web search result, or a cut-off stream.
+	Start int `json:"start"`
+	End   int `json:"end"`
+	// Raw is the provider's annotation object, exactly as sent; fantasy
+	// stores it and never re-marshals it. The typed fields are copies of
+	// its members; anything they do not cover is read from here.
+	Raw jsontext.Value `json:"raw,omitzero"`
+}
+
+// From reports whether a was made by api and, unless model is empty, that
+// model. A "#tag" suffix on Producer is ignored.
+func (a *Annotation) From(api, model string) bool { return producedBy(a.Producer, api, model) }
 
 // CacheHint marks a cache breakpoint. A zero TTL means the API default.
 // In JSON the TTL is a duration string, {"ttl":"1h0m0s"}, under both

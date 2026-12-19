@@ -159,6 +159,13 @@ func clonePart(p Part) Part {
 		v.Data = slices.Clone(v.Data)
 		p.Provider = &v
 	}
+	if p.Annotations != nil {
+		// Raw bytes included: editing one of the copy leaves r alone.
+		p.Annotations = slices.Clone(p.Annotations)
+		for i := range p.Annotations {
+			p.Annotations[i].Raw = slices.Clone(p.Annotations[i].Raw)
+		}
+	}
 	p.Cache = clonePtr(p.Cache)
 	return p
 }

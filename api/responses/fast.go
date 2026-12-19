@@ -74,6 +74,10 @@ func (f *fast) event(data []byte, e *StreamEvent) bool {
 			e.SummaryIndex = int(f.int())
 		case "item":
 			f.item(&e.Item)
+		case "annotation":
+			e.Annotation = f.value()
+		case "annotation_index":
+			e.AnnotationIndex = int(f.int())
 		case "response":
 			f.response(&e.Response)
 		case "error":
@@ -301,6 +305,8 @@ func (f *fast) parts() []ContentPart {
 				p.FileURL = f.text()
 			case "filename":
 				p.Filename = f.text()
+			case "annotations":
+				p.Annotations = f.value()
 			default:
 				f.skip()
 			}
@@ -308,6 +314,19 @@ func (f *fast) parts() []ContentPart {
 		parts = append(parts, p)
 	}
 	return parts
+}
+
+// value reads any JSON value as its exact bytes, a copy, as
+// jsontext.Decoder.ReadValue returns them: no leading or trailing
+// whitespace, everything inside as sent.
+func (f *fast) value() jsontext.Value {
+	f.peek()
+	start := f.i
+	f.skip()
+	if f.bad {
+		return nil
+	}
+	return bytes.Clone(f.b[start:f.i])
 }
 
 // peek skips whitespace and returns the next byte, 0 at the end. The

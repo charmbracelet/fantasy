@@ -114,6 +114,11 @@ func TestFastAccepts(t *testing.T) {
 		`{"item":{"type":"reasoning","summary":[],"encrypted_content":"e","id":"rs"}}`,
 		`{"item":{"type":"function_call","output":[{"type":"input_text"}],"summary":null,"call_id":"c","name":"n","arguments":"{}"}}`,
 		`{"item":{"role":"user","content":null}}`,
+		// Citations: an annotation event, and annotations on a part of an item.
+		`{"type":"response.output_text.annotation.added","output_index":3,"content_index":0,"annotation_index":1,"annotation":{"type":"url_citation","end_index":333,"start_index":239,"title":"東京都の統計","url":"https://example.com/?a=1&b=2"}}`,
+		`{"type":"response.output_text.annotation.added","annotation":null,"annotation_index":0,"output_index":0}`,
+		`{"item":{"type":"message","content":[null,{"type":"output_text","text":"t","annotations":[{"type":"file_citation","file_id":"f","start_index":1.0,"end_index":2},{"type":"new_citation","title":"t","q":[1,2]},{"type":"x","start_index":null}]},{"type":"output_text","text":"u","annotations":[]},{"type":"output_text","text":"v","annotations":null}]}}`,
+		`{"item":{"type":"message","content":[{"type":"output_text","text":"t","annotations":"s"}]}}`,
 	} {
 		if !checkFast(t, []byte(in)) {
 			t.Errorf("fast path declined %s", in)

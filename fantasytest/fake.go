@@ -25,11 +25,13 @@ type Turn struct {
 	// and provider parts without a Producer get fantasy.ProducerOf(API,
 	// model), tool calls without an ID get "call-<turn>-<part>" (1-based),
 	// tool calls without Input get {}, and a call marked Invalid whose
-	// Input is not a JSON string gets its raw Input as one. A part it
+	// Input is not a JSON string gets its raw Input as one. Annotations
+	// on a text part get a missing Producer the same way. A part it
 	// cannot make valid (no kind, a tool call without a Name or with
 	// invalid JSON input, a provider part without a Type or valid Data,
-	// a foreign Producer) fails the call with ErrInvalidRequest naming
-	// the turn and part.
+	// annotations on a part that is not text or with no Type or invalid
+	// JSON Raw, a foreign Producer) fails the call with ErrInvalidRequest
+	// naming the turn and part.
 	Parts []fantasy.Part
 	// Usage is reported in an EventUsage when it is not zero.
 	Usage fantasy.Usage
@@ -206,6 +208,24 @@ func (t *Turn) events(api, model string, n int) ([]fantasy.Event, *fantasy.Error
 		evs = append(evs, fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: &start})
 		for _, d := range halves(text) {
 			evs = append(evs, fantasy.Event{Kind: kind, Index: i, Delta: d})
+		}
+		if len(p.Annotations) > 0 {
+			if p.Kind != fantasy.PartText {
+				return nil, bad("only text parts carry annotations")
+			}
+			end.Annotations = slices.Clone(p.Annotations)
+			for j := range end.Annotations {
+				a := &end.Annotations[j]
+				if a.Producer == "" {
+					a.Producer = producer
+				}
+				if !ours(a.Producer) {
+					return nil, bad("annotation %d Producer %q is not %q", j, a.Producer, producer)
+				}
+				if a.Type == "" || !a.Raw.IsValid() {
+					return nil, bad("annotation %d needs a Type and valid JSON Raw", j)
+				}
+			}
 		}
 		evs = append(evs, fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: &end})
 	}

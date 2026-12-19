@@ -42,18 +42,21 @@ const (
 
 // Stream event types.
 const (
-	EventCreated            = "response.created"
-	EventInProgress         = "response.in_progress"
-	EventQueued             = "response.queued"
-	EventCompleted          = "response.completed"
-	EventIncomplete         = "response.incomplete"
-	EventFailed             = "response.failed"
-	EventItemAdded          = "response.output_item.added"
-	EventItemDone           = "response.output_item.done"
-	EventContentPartAdded   = "response.content_part.added"
-	EventContentPartDone    = "response.content_part.done"
-	EventTextDelta          = "response.output_text.delta"
-	EventTextDone           = "response.output_text.done"
+	EventCreated          = "response.created"
+	EventInProgress       = "response.in_progress"
+	EventQueued           = "response.queued"
+	EventCompleted        = "response.completed"
+	EventIncomplete       = "response.incomplete"
+	EventFailed           = "response.failed"
+	EventItemAdded        = "response.output_item.added"
+	EventItemDone         = "response.output_item.done"
+	EventContentPartAdded = "response.content_part.added"
+	EventContentPartDone  = "response.content_part.done"
+	EventTextDelta        = "response.output_text.delta"
+	EventTextDone         = "response.output_text.done"
+	// EventAnnotationAdded carries Annotation: a url_citation, file_citation
+	// or container_file_citation for the text part ContentIndex.
+	EventAnnotationAdded    = "response.output_text.annotation.added"
 	EventRefusalDelta       = "response.refusal.delta"
 	EventRefusalDone        = "response.refusal.done"
 	EventArgumentsDelta     = "response.function_call_arguments.delta"
@@ -160,6 +163,9 @@ type ContentPart struct {
 	FileData string `json:"file_data,omitzero"`
 	FileURL  string `json:"file_url,omitzero"`
 	Filename string `json:"filename,omitzero"`
+	// Annotations are an output_text part's, as the API sent the array
+	// (replies only: request encoding never writes them).
+	Annotations jsontext.Value `json:"annotations,omitzero"`
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }
@@ -259,6 +265,10 @@ type StreamEvent struct {
 	Delta        string
 	Item         Item     // output_item.added, output_item.done
 	Response     Response // lifecycle events; Output is not decoded
+	// Annotation is output_text.annotation.added's, for AnnotationIndex
+	// of content part ContentIndex, as the API sent the object.
+	Annotation      jsontext.Value
+	AnnotationIndex int
 	// Error is the error event's body, sent flat or nested under "error".
 	Error ErrorBody
 }

@@ -32,6 +32,12 @@ const (
 	ScenarioMaxTokensTool     = "max_tokens_tool"
 	ScenarioErrorAuth         = "error_auth"
 	ScenarioErrorUnknownModel = "error_unknown_model"
+
+	// ScenarioCitations is opt-in: Conformance runs it only for a Target
+	// that lists it in OptIn, since it needs Target.WebSearch and a model
+	// that cites its sources. Scenarios added after v2's fixed set are
+	// opt-in the same way.
+	ScenarioCitations = "citations"
 )
 
 // Target is a Model under conformance test, with what the scenarios need
@@ -82,6 +88,13 @@ type Target struct {
 	CheckRequests func(t *testing.T, scenario string, bodies [][]byte)
 	// Skip maps scenario names to why they do not apply to the target.
 	Skip map[string]string
+	// OptIn names scenarios outside the default set (ScenarioCitations)
+	// to run as well. The default set is fixed, so a Target that passes
+	// today keeps passing.
+	OptIn []string
+	// WebSearch adds the API's own web search tool to a request, for
+	// ScenarioCitations. Nil skips that scenario.
+	WebSearch func(req *fantasy.Request)
 }
 
 // UnknownModel names a model an API does not serve and the kind of error
@@ -123,9 +136,12 @@ const (
 // them; plain go test replays them, in parallel.
 func Conformance(t *testing.T, tg Target) {
 	t.Helper()
-	scs := scenarios()
+	scs := append(scenarios(), optInScenarios()...)
 	validate(t, &tg, scs)
 	for _, sc := range scs {
+		if sc.optIn && !slices.Contains(tg.OptIn, sc.name) {
+			continue
+		}
 		t.Run(sc.name, func(t *testing.T) {
 			if why, ok := tg.Skip[sc.name]; ok {
 				t.Skip(why)
@@ -154,9 +170,17 @@ func Conformance(t *testing.T, tg Target) {
 // misspelled skip, no cassettes, or an unstated choice of live calls.
 func validate(t testing.TB, tg *Target, scs []scenario) {
 	t.Helper()
+	known := func(name string) bool {
+		return slices.ContainsFunc(scs, func(sc scenario) bool { return sc.name == name })
+	}
 	for name := range tg.Skip {
-		if !slices.ContainsFunc(scs, func(sc scenario) bool { return sc.name == name }) {
+		if !known(name) {
 			t.Fatalf("fantasytest: Target.Skip names unknown scenario %q", name)
+		}
+	}
+	for _, name := range tg.OptIn {
+		if !known(name) {
+			t.Fatalf("fantasytest: Target.OptIn names unknown scenario %q", name)
 		}
 	}
 	switch {

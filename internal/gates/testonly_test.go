@@ -19,10 +19,13 @@ var testSupport = [...]string{
 	"charm.land/fantasy/v2/internal/wirecheck",
 }
 
-// harnesses are nested modules that are tools, not libraries: the
-// benchmark runner drives testing.Benchmark on purpose. They may import
-// testing but still not the test-support packages.
-var harnesses = [...]string{"benchmarks"}
+// harnesses are nested modules that may depend on testing but still not
+// on the test-support packages: the benchmark runner drives
+// testing.Benchmark on purpose, and v1compat links fantasy v1's provider
+// packages (for their reasoning metadata types), one of which,
+// google.golang.org/genai, imports testing. Only programs that link v1 and
+// v1compat are affected; the core and every other module stay clean.
+var harnesses = [...]string{"benchmarks", "v1compat"}
 
 // TestTestSupportStaysInTests checks, in the core module and every
 // nested one, that no production package depends, even indirectly, on

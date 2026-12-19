@@ -2,10 +2,12 @@ package v1compat
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"strings"
 
 	v1 "charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/providers/google"
+	"charm.land/fantasy/providers/openai"
 	v2 "charm.land/fantasy/v2"
 )
 
@@ -18,35 +20,21 @@ import (
 // use, so type assertions keep working, and map back as reasoning
 // produced for the current model:
 //
-//	anthropic.reasoning_metadata        Signature, RedactedData <-> Signature, Encrypted (messages)
-//	google.reasoning_metadata           Signature (base64), ToolID <-> Signature, ID     (generatecontent)
-//	openai.responses.reasoning_metadata ItemID, EncryptedContent <-> ID, Encrypted       (responses)
+//	anthropic.ReasoningOptionMetadata        Signature, RedactedData <-> Signature, Encrypted (messages)
+//	google.ReasoningMetadata                 Signature (base64), ToolID <-> Signature        (generatecontent)
+//	openai.ResponsesReasoningMetadata        ItemID, EncryptedContent <-> ID, Encrypted      (responses)
+//
+// Metadata of more than one provider on one part resolves in that order.
+// Google's ToolID is the id of the call a signature precedes, as in v1;
+// v2 has no such field, so it does not come back.
 //
 // Lossy: OpenAI's Summary list is one text; reasoning of other APIs (chat
 // completions, gateways, converse) has no v1 type and, without the
-// carrier, returns as chat-completions reasoning text. Typed values are
-// built through v1's registry, so they exist only if the program links
-// the provider package.
+// carrier, returns as chat-completions reasoning text.
 const (
 	carrierKey  = "v1compat"
 	carrierType = "v1compat.part"
 )
-
-var reasoningTypes = map[string]struct{ key, typ string }{ // v2 API -> v1 key and type id
-	"messages":        {"anthropic", "anthropic.reasoning_metadata"},
-	"generatecontent": {"google", "google.reasoning_metadata"},
-	"responses":       {"openai", "openai.responses.reasoning_metadata"},
-}
-
-// rmeta is the union of the three metadata types' fields.
-type rmeta struct {
-	Signature    string   `json:"signature,omitzero"`
-	RedactedData string   `json:"redacted_data,omitzero"`
-	ToolID       string   `json:"tool_id,omitzero"`
-	ItemID       string   `json:"item_id,omitzero"`
-	Encrypted    *string  `json:"encrypted_content,omitzero"`
-	Summary      []string `json:"summary,omitzero"`
-}
 
 // carrier holds the v2 part a v1 content came from.
 type carrier struct{ P v2.Part }
@@ -57,6 +45,11 @@ func (c carrier) MarshalJSON() ([]byte, error) { return v1.MarshalProviderType(c
 
 func (c *carrier) UnmarshalJSON(b []byte) error { return v1.UnmarshalProviderType(b, &c.P) }
 
+// init registers the carrier with v1's provider registry. v1 decodes
+// ProviderMetadata by type id and fails on one it does not know, so
+// without this a v1 message holding a carrier could not be read back from
+// JSON. The no-init rule belongs to the v2 core; this module links v1,
+// whose providers all register this way.
 func init() {
 	v1.RegisterProviderType(carrierType, func(b []byte) (v1.ProviderOptionsData, error) {
 		var c carrier
@@ -64,60 +57,34 @@ func init() {
 	})
 }
 
-// payload returns the data of the option of type typ under any key.
-func payload(opts map[string]v1.ProviderOptionsData, typ string) (json.RawMessage, bool) {
-	for _, o := range opts {
-		if o == nil {
-			continue
-		}
-		b, err := json.Marshal(o)
-		var e struct {
-			Type string
-			Data json.RawMessage
-		}
-		if err == nil && json.Unmarshal(b, &e) == nil && e.Type == typ {
-			return e.Data, true
-		}
-	}
-	return nil, false
-}
-
-// cacheIn is the cache hint of v1 options: Anthropic's cache_control,
-// which every v1 provider that caches reads.
-func cacheIn(opts map[string]v1.ProviderOptionsData) *v2.CacheHint {
-	if _, ok := payload(opts, "anthropic.cache_control_options"); ok {
+// cacheIn is the cache hint of v1 options. v1's providers read one kind,
+// Anthropic's cache control under the "anthropic" key, and only when it
+// names a type.
+func cacheIn(opts v1.ProviderOptions) *v2.CacheHint {
+	if c, ok := opts[anthropic.Name].(*anthropic.ProviderCacheControlOptions); ok && c != nil && c.CacheControl.Type != "" {
 		return &v2.CacheHint{}
 	}
 	return nil
 }
 
-// reasoningIn converts v1 reasoning that has no carrier, producing it for
-// model since v1 replayed it to whichever model came next.
-func reasoningIn(text string, opts map[string]v1.ProviderOptionsData, model string) v2.Part {
-	r := &v2.Reasoning{Text: text, Producer: v2.ProducerOf("chatcompletions", model)}
-	for api, t := range reasoningTypes {
-		b, ok := payload(opts, t.typ)
-		if !ok {
-			continue
-		}
-		var m rmeta
-		if json.Unmarshal(b, &m) != nil {
-			continue
-		}
-		r.Producer = v2.ProducerOf(api, model)
-		switch api {
-		case "messages":
-			r.Signature, r.Encrypted = nonEmpty(m.Signature), nonEmpty(m.RedactedData)
-		case "generatecontent":
-			r.Signature, _ = base64.StdEncoding.DecodeString(m.Signature)
-			r.ID = m.ToolID
-		case "responses":
-			r.ID = m.ItemID
-			if m.Encrypted != nil {
-				r.Encrypted = nonEmpty(*m.Encrypted)
-			}
+// reasoning converts v1 reasoning that has no carrier, producing it for
+// the current model since v1 replayed it to whichever model came next.
+func (c *conv) reasoning(text string, opts v1.ProviderOptions) v2.Part {
+	r := &v2.Reasoning{Text: text}
+	api := "chatcompletions"
+	if m, ok := opts[anthropic.Name].(*anthropic.ReasoningOptionMetadata); ok && m != nil {
+		api, r.Signature, r.Encrypted = "messages", nonEmpty(m.Signature), nonEmpty(m.RedactedData)
+	} else if m, ok := opts[google.Name].(*google.ReasoningMetadata); ok && m != nil {
+		api = "generatecontent"
+		r.Signature, _ = base64.StdEncoding.DecodeString(m.Signature)
+	} else if m, ok := opts[openai.Name].(*openai.ResponsesReasoningMetadata); ok && m != nil {
+		api, r.ID = "responses", m.ItemID
+		if m.EncryptedContent != nil {
+			r.Encrypted = nonEmpty(*m.EncryptedContent)
 		}
 	}
+	r.Producer = v2.ProducerOf(api, c.model)
+	c.typed = append(c.typed, r)
 	return v2.Part{Kind: v2.PartReasoning, Reasoning: r}
 }
 
@@ -128,38 +95,29 @@ func nonEmpty(s string) []byte {
 	return []byte(s)
 }
 
-// metaOut is the v1 metadata of a reasoning or provider part.
-func metaOut(p *v2.Part) v1.ProviderMetadata {
+// metaOut is the v1 metadata of a reasoning or provider part; toolID is
+// the call a Gemini signature belongs to.
+func metaOut(p *v2.Part, toolID string) v1.ProviderMetadata {
 	meta := v1.ProviderMetadata{carrierKey: &carrier{*p}}
 	if p.Kind != v2.PartReasoning {
 		return meta
 	}
 	r := p.Reasoning
 	api, _, _ := strings.Cut(r.Producer, ":")
-	t, ok := reasoningTypes[api]
-	if !ok {
-		return meta
-	}
-	var m rmeta
 	switch api {
 	case "messages":
-		m = rmeta{Signature: string(r.Signature), RedactedData: string(r.Encrypted)}
+		if len(r.Signature)+len(r.Encrypted) > 0 {
+			meta[anthropic.Name] = &anthropic.ReasoningOptionMetadata{Signature: string(r.Signature), RedactedData: string(r.Encrypted)}
+		}
 	case "generatecontent":
-		m = rmeta{Signature: base64.StdEncoding.EncodeToString(r.Signature), ToolID: r.ID}
+		meta[google.Name] = &google.ReasoningMetadata{Signature: base64.StdEncoding.EncodeToString(r.Signature), ToolID: toolID}
 	case "responses":
-		m = rmeta{ItemID: r.ID, Summary: []string{r.Text}}
+		m := &openai.ResponsesReasoningMetadata{ItemID: r.ID, Summary: []string{r.Text}}
 		if len(r.Encrypted) > 0 {
 			e := string(r.Encrypted)
-			m.Encrypted = &e
+			m.EncryptedContent = &e
 		}
-	}
-	data, _ := json.Marshal(m)
-	env, _ := json.Marshal(struct {
-		Type string          `json:"type"`
-		Data json.RawMessage `json:"data"`
-	}{t.typ, data})
-	if typed, err := v1.UnmarshalProviderMetadata(map[string]json.RawMessage{t.key: env}); err == nil {
-		meta[t.key] = typed[t.key]
+		meta[openai.Name] = m
 	}
 	return meta
 }

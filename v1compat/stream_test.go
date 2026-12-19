@@ -2,14 +2,20 @@ package v1compat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
+	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	v1 "charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	v2 "charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/fantasytest"
@@ -26,11 +32,20 @@ type norm struct {
 	Executed              bool
 	Finish                v1.FinishReason
 	Usage                 v1.Usage
+	Meta                  string // typed reasoning metadata, without the carrier
 }
 
 func normalize(parts []v1.StreamPart) (out []norm) {
 	for _, p := range parts {
-		n := norm{p.Type, p.ID, p.ToolCallName, p.ToolCallInput, p.Delta, p.ProviderExecuted, p.FinishReason, p.Usage}
+		n := norm{Type: p.Type, ID: p.ID, Name: p.ToolCallName, Input: p.ToolCallInput, Text: p.Delta, Executed: p.ProviderExecuted, Finish: p.FinishReason, Usage: p.Usage}
+		if strings.HasPrefix(string(p.Type), "reasoning") {
+			meta := maps.Clone(p.ProviderMetadata)
+			delete(meta, carrierKey)
+			if len(meta) > 0 {
+				b, _ := json.Marshal(meta)
+				n.Meta = string(b)
+			}
+		}
 		switch p.Type {
 		case v1.StreamPartTypeKeepalive, v1.StreamPartTypeWarnings:
 			continue
@@ -48,6 +63,137 @@ func normalize(parts []v1.StreamPart) (out []norm) {
 		out = append(out, n)
 	}
 	return out
+}
+
+// canon renames what two correct implementations choose differently: the
+// ids of blocks and tool calls (v1's Gemini uses UUIDs and its own block
+// counter, the bridge the part index and call_N), by order of first
+// appearance, with the tool ids inside signature metadata; and tool
+// arguments, whose JSON text v1 re-marshals (sorted, compact) where v2
+// keeps the model's own bytes.
+func canon(parts []norm) []norm {
+	ids := map[string]string{}
+	rename := func(id, prefix string) string {
+		if _, ok := ids[id]; !ok {
+			ids[id] = prefix + strconv.Itoa(len(ids))
+		}
+		return ids[id]
+	}
+	var toolIDs []string
+	for _, p := range parts {
+		if strings.HasPrefix(string(p.Type), "tool_") && !slices.Contains(toolIDs, p.ID) {
+			toolIDs = append(toolIDs, p.ID)
+		}
+	}
+	out := slices.Clone(parts)
+	for i := range out {
+		p := &out[i]
+		if p.Type == v1.StreamPartTypeFinish {
+			continue
+		}
+		if slices.Contains(toolIDs, p.ID) {
+			p.ID = rename(p.ID, "tool")
+		} else {
+			p.ID = rename(p.ID, "block")
+		}
+		for _, id := range toolIDs {
+			p.Meta = strings.ReplaceAll(p.Meta, id, "TOOL")
+		}
+		p.Input, p.Text = compactJSON(p.Input), compactJSON(p.Text)
+		if p.Type == v1.StreamPartTypeToolInputDelta {
+			p.Text = compactJSON(p.Text)
+		}
+	}
+	return out
+}
+
+func compactJSON(s string) string {
+	var v any
+	if json.Unmarshal([]byte(s), &v) != nil {
+		return s
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// The differences from v1 that are correct, each asserted to still occur
+// (see TestStreamOrderMatchesV1) so the list cannot outlive them:
+const (
+	dTrailingSig = "gemini: a signature on trailing text becomes its own reasoning block (v1 loses it)"
+	dSplitSig    = "gemini: thinking text and its signature are two reasoning blocks (v1 merges them)"
+	dRespMeta    = "responses: metadata only on reasoning_end (v1 repeats it on start and delta)"
+	dRespNewline = "responses: no leading newline on the first summary delta"
+	dRespEnc     = "responses: encrypted content is the finished item's (v1 reports the one from the item's start)"
+)
+
+type respMeta struct {
+	OpenAI struct {
+		Data struct {
+			ItemID  string   `json:"item_id"`
+			Enc     *string  `json:"encrypted_content"`
+			Summary []string `json:"summary"`
+		}
+	} `json:"openai"`
+}
+
+// relax removes the known differences from want (v1) and got (the bridge),
+// counting each it finds, so what is left must match.
+func relax(api string, want, got []norm, seen map[string]int) (_, _ []norm) {
+	switch api {
+	case "generatecontent":
+		for i := 0; i+3 < len(got); i++ { // a trailing signature after the last text
+			if got[i].Type == v1.StreamPartTypeTextEnd && got[i+1].Type == v1.StreamPartTypeReasoningStart &&
+				got[i+2].Type == v1.StreamPartTypeReasoningEnd && got[i+3].Type == v1.StreamPartTypeFinish && !strings.Contains(got[i+2].Meta, `"signature":""`) {
+				got = slices.Delete(got, i+1, i+3)
+				seen[dTrailingSig]++
+			}
+		}
+		for i := 0; i+2 < len(got); i++ { // thinking, then its signature on a block of its own
+			if got[i].Type == v1.StreamPartTypeReasoningEnd && strings.Contains(got[i].Meta, `"signature":""`) &&
+				got[i+1].Type == v1.StreamPartTypeReasoningStart && got[i+2].Type == v1.StreamPartTypeReasoningEnd {
+				got[i+2].ID = got[i].ID
+				got = slices.Delete(got, i, i+2)
+				seen[dSplitSig]++
+			}
+		}
+	case "responses":
+		for i := range got {
+			var w, g respMeta
+			if strings.HasPrefix(string(got[i].Type), "reasoning") && i < len(want) {
+				if want[i].Type != v1.StreamPartTypeReasoningEnd {
+					if want[i].Meta != "" && got[i].Meta == "" {
+						seen[dRespMeta]++
+					}
+					want[i].Meta = ""
+					if strings.HasPrefix(want[i].Text, "\n") && !strings.HasPrefix(got[i].Text, "\n") {
+						want[i].Text = want[i].Text[1:]
+						seen[dRespNewline]++
+					}
+					continue
+				}
+				json.Unmarshal([]byte(want[i].Meta), &w)
+				json.Unmarshal([]byte(got[i].Meta), &g)
+				if w.OpenAI.Data.Enc != nil && g.OpenAI.Data.Enc != nil && *w.OpenAI.Data.Enc != *g.OpenAI.Data.Enc {
+					seen[dRespEnc]++
+				}
+				words := func(m respMeta) string {
+					return strings.Join(strings.Fields(strings.Join(m.OpenAI.Data.Summary, " ")), " ")
+				}
+				want[i].Meta = fmt.Sprintf("item=%s enc=%t words=%s", w.OpenAI.Data.ItemID, w.OpenAI.Data.Enc != nil, words(w))
+				got[i].Meta = fmt.Sprintf("item=%s enc=%t words=%s", g.OpenAI.Data.ItemID, g.OpenAI.Data.Enc != nil, words(g))
+			}
+		}
+	}
+	return want, got
+}
+
+// short prints parts compactly for failure messages.
+func short(ps []norm) string {
+	var b strings.Builder
+	for _, p := range ps {
+		fmt.Fprintf(&b, "  %s id=%s name=%s text=%.40q input=%.40q meta=%.40s…%s\n", p.Type, p.ID, p.Name, p.Text, p.Input, p.Meta, tail(p.Meta))
+	}
+	return b.String()
 }
 
 func drain(t *testing.T, lm v1.LanguageModel, call v1.Call) []v1.StreamPart {
@@ -72,9 +218,14 @@ func TestStreamOrderMatchesV1(t *testing.T) {
 		hc := &http.Client{Transport: rp}
 		var p v1.Provider
 		var err error
-		if tg.api == "messages" {
+		switch tg.api {
+		case "messages":
 			p, err = anthropic.New(anthropic.WithAPIKey("k"), anthropic.WithHTTPClient(hc))
-		} else {
+		case "generatecontent":
+			p, err = google.New(google.WithGeminiAPIKey("k"), google.WithHTTPClient(hc))
+		case "responses":
+			p, err = openai.New(openai.WithAPIKey("k"), openai.WithHTTPClient(hc), openai.WithUseResponsesAPI())
+		default:
 			p, err = openai.New(openai.WithAPIKey("k"), openai.WithHTTPClient(hc))
 		}
 		if err != nil {
@@ -98,24 +249,49 @@ func TestStreamOrderMatchesV1(t *testing.T) {
 		{target{"TestOpenAICommon", "openai-gpt-4o", "chatcompletions", "openai"}, "tool_streaming"},
 		{target{"TestOpenAICommon", "openai-gpt-4o", "chatcompletions", "openai"}, "multi_tool_streaming"},
 		{target{"TestOpenAICommon", "openai-gpt-5", "chatcompletions", "openai"}, "tool_streaming"},
+		{target{"TestGoogleCommon", "gemini-2.5-flash", "generatecontent", "google"}, "simple_streaming"},
+		{target{"TestGoogleCommon", "gemini-2.5-flash", "generatecontent", "google"}, "tool_streaming"},
+		{target{"TestGoogleCommon", "gemini-2.5-flash", "generatecontent", "google"}, "multi_tool_streaming"},
+		{target{"TestGoogleCommon", "gemini-3-pro-preview", "generatecontent", "google"}, "tool_streaming"},
+		{target{"TestGoogleThinking", "gemini-2.5-flash", "generatecontent", "google"}, "thinking-streaming"},
+		{target{"TestGoogleThinking", "gemini-3-pro-preview", "generatecontent", "google"}, "thinking-streaming"},
+		{target{"TestOpenAIResponsesCommon", "openai-gpt-4o", "responses", "openai"}, "simple_streaming"},
+		{target{"TestOpenAIResponsesCommon", "openai-gpt-4o", "responses", "openai"}, "tool_streaming"},
+		{target{"TestOpenAIResponsesCommon", "openai-gpt-5", "responses", "openai"}, "tool_streaming"},
+		{target{"TestOpenAIResponsesWithSummaryThinking", "openai-gpt-5", "responses", "openai"}, "thinking-streaming"},
 	}
+	seen := map[string]int{}
+	for _, d := range []string{dTrailingSig, dSplitSig, dRespMeta, dRespNewline, dRespEnc} {
+		seen[d] = 0
+	}
+	defer func() {
+		if t.Failed() {
+			return
+		}
+		for d, n := range seen {
+			if n == 0 {
+				t.Errorf("a known difference no longer occurs, drop it: %s", d)
+			}
+		}
+	}()
 	for _, c := range cases {
 		t.Run(c.suite+"/"+c.model+"/"+c.name, func(t *testing.T) {
 			bridged, _, is := c.open(t, c.name)
 			ref := native(c.target, cassette.NewReplayer(is), modelID(is))
 			for turn := range is {
-				want, got := normalize(drain(t, ref, call)), normalize(drain(t, bridged, call))
+				want, got := relax(c.api, normalize(drain(t, ref, call)), normalize(drain(t, bridged, call)), seen)
+				want, got = canon(want), canon(got)
 				for i := range got {
 					if got[i].Type == v1.StreamPartTypeFinish && c.api != "messages" {
 						got[i].ID = "" // v1's OpenAI provider leaves the finish id empty; the bridge reports the response id
 					}
 				}
 				if len(want) != len(got) {
-					t.Fatalf("turn %d: %d parts, v1 has %d\n got %+v\nwant %+v", turn, len(got), len(want), got, want)
+					t.Fatalf("turn %d: %d parts, v1 has %d\n got:\n%swant:\n%s", turn, len(got), len(want), short(got), short(want))
 				}
 				for i := range want {
 					if got[i] != want[i] {
-						t.Errorf("turn %d part %d:\n got %+v\nwant %+v", turn, i, got[i], want[i])
+						t.Errorf("turn %d part %d:\n got %s\nwant %s", turn, i, short(got[i:i+1]), short(want[i:i+1]))
 					}
 				}
 			}
@@ -266,3 +442,5 @@ func TestRequest(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func tail(s string) string { return s[max(0, len(s)-120):] }

@@ -6,15 +6,29 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 
 	v1 "charm.land/fantasy"
 	v2 "charm.land/fantasy/v2"
+	"github.com/google/uuid"
 )
 
+// conv holds what converting one v1 Call needs to remember.
+type conv struct {
+	model string
+	// names maps the id of every tool call in the conversation to its tool,
+	// which v1 tool results do not carry; it is also the set of ids a new
+	// call must not reuse.
+	names map[string]string
+	// typed lists the reasoning made from v1 metadata, whose Producer
+	// follows Request.Model if WithPrepare changes it.
+	typed []*v2.Reasoning
+}
+
 // request converts a v1 Call. The warnings name what v2 cannot carry.
-func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, error) {
+func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, map[string]string, error) {
 	r := &v2.Request{Model: l.model, Temperature: call.Temperature, TopP: call.TopP, Header: l.header.Clone()}
 	if call.MaxOutputTokens != nil {
 		r.MaxTokens = int(*call.MaxOutputTokens)
@@ -36,13 +50,13 @@ func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, error) {
 	for k, v := range call.Headers {
 		r.Header.Set(k, v)
 	}
-	names := map[string]string{} // tool call id -> name, for v1 results that carry no name
+	c := &conv{model: l.model, names: map[string]string{}}
 	for _, m := range call.Prompt {
 		parts := make([]v2.Part, 0, len(m.Content))
 		for _, p := range m.Content {
-			part, ok, err := partIn(p, l.model, names)
+			part, ok, err := c.part(p)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if ok && (m.Role != v1.MessageRoleSystem || part.Kind == v2.PartText) {
 				parts = append(parts, part)
@@ -76,7 +90,7 @@ func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, error) {
 		if len(ft.InputSchema) > 0 {
 			var err error
 			if spec.Schema, err = json.Marshal(ft.InputSchema); err != nil {
-				return nil, nil, &v1.Error{Title: "invalid argument", Message: "tool " + ft.Name + ": " + err.Error(), Cause: err}
+				return nil, nil, nil, &v1.Error{Title: "invalid argument", Message: "tool " + ft.Name + ": " + err.Error(), Cause: err}
 			}
 		}
 		r.Tools = append(r.Tools, spec)
@@ -94,16 +108,22 @@ func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, error) {
 	}
 	if l.prepare != nil {
 		l.prepare(r, call)
+		if r.Model != l.model { // reasoning made from v1 metadata belongs to the model actually asked
+			for _, rs := range c.typed {
+				api, _, _ := strings.Cut(rs.Producer, ":")
+				rs.Producer = v2.ProducerOf(api, r.Model)
+			}
+		}
 	}
-	return r, warns, nil
+	return r, warns, c.names, nil
 }
 
-// partIn converts one v1 message part; ok is false for parts v2 cannot
-// take (provider-executed results, calls with no carrier).
-func partIn(p v1.MessagePart, model string, names map[string]string) (out v2.Part, ok bool, err error) {
+// part converts one v1 message part; ok is false for parts v2 cannot take
+// (provider-executed results, calls with no carrier).
+func (c *conv) part(p v1.MessagePart) (out v2.Part, ok bool, err error) {
 	opts := p.Options()
-	if c, isCarrier := opts[carrierKey].(*carrier); isCarrier { // exact v2 part: lossless
-		return c.P, true, nil
+	if k, isCarrier := opts[carrierKey].(*carrier); isCarrier { // exact v2 part: lossless
+		return k.P, true, nil
 	}
 	cache := cacheIn(opts)
 	switch p.GetType() {
@@ -112,7 +132,7 @@ func partIn(p v1.MessagePart, model string, names map[string]string) (out v2.Par
 		out = v2.TextPart(t.Text)
 	case v1.ContentTypeReasoning:
 		t, _ := v1.AsMessagePart[v1.ReasoningPart](p)
-		out = reasoningIn(t.Text, opts, model)
+		out = c.reasoning(t.Text, opts)
 	case v1.ContentTypeFile:
 		f, _ := v1.AsMessagePart[v1.FilePart](p)
 		out = v2.FilePart(f.MediaType, f.Data)
@@ -122,22 +142,22 @@ func partIn(p v1.MessagePart, model string, names map[string]string) (out v2.Par
 		if t.ProviderExecuted {
 			return out, false, nil // replays only through its carrier
 		}
-		names[t.ToolCallID] = t.ToolName
-		c := v2.ToolCall{ID: t.ToolCallID, Name: t.ToolName, Input: jsontext.Value(t.Input)}
+		c.names[t.ToolCallID] = t.ToolName
+		call := v2.ToolCall{ID: t.ToolCallID, Name: t.ToolName, Input: jsontext.Value(t.Input)}
 		switch {
 		case t.Input == "":
-			c.Input = jsontext.Value("{}")
-		case !c.Input.IsValid():
-			c.Input, _ = jsontext.AppendQuote(nil, t.Input)
-			c.Invalid = true
+			call.Input = jsontext.Value("{}")
+		case !call.Input.IsValid():
+			call.Input, _ = jsontext.AppendQuote(nil, t.Input)
+			call.Invalid = true
 		}
-		out = v2.ToolCallPart(c)
+		out = v2.ToolCallPart(call)
 	case v1.ContentTypeToolResult:
 		t, _ := v1.AsMessagePart[v1.ToolResultPart](p)
 		if t.ProviderExecuted {
 			return out, false, nil
 		}
-		r := v2.ToolResult{CallID: t.ToolCallID, Name: names[t.ToolCallID]}
+		r := v2.ToolResult{CallID: t.ToolCallID, Name: c.names[t.ToolCallID]}
 		switch t.Output.GetType() {
 		case v1.ToolResultContentTypeText:
 			o, _ := v1.AsToolResultOutputType[v1.ToolResultOutputContentText](t.Output)
@@ -167,20 +187,67 @@ func partIn(p v1.MessagePart, model string, names map[string]string) (out v2.Par
 	return out, true, nil
 }
 
-// contentOut converts a response part. i makes ids for provider parts.
-func contentOut(p *v2.Part, i int) (v1.Content, bool) {
+// valid reports whether the field p's kind names is set; a model that
+// breaks that would panic every consumer below.
+func valid(p *v2.Part) bool {
+	switch p.Kind {
+	case v2.PartReasoning:
+		return p.Reasoning != nil
+	case v2.PartFile:
+		return p.File != nil
+	case v2.PartToolCall:
+		return p.ToolCall != nil
+	case v2.PartProvider:
+		return p.Provider != nil
+	}
+	return true
+}
+
+// callID is the v1 id of part i: its index, or for a tool call or provider
+// part its call id, replaced by a fresh UUID when the conversation already
+// has a call with that id. v2's Gemini client numbers calls per response
+// (call_1, call_2), so every step would otherwise reuse call_1 and v1's
+// agent could not pair results with calls. No map back is kept: v1 files
+// the result under the id it was given, and the same id reaches v2 on the
+// call and on its result.
+func callID(p *v2.Part, i int, used map[string]string) string {
+	var id, name string
+	switch p.Kind {
+	case v2.PartToolCall:
+		id, name = p.ToolCall.ID, p.ToolCall.Name
+	case v2.PartProvider:
+		id, name = p.Provider.Type+"-"+strconv.Itoa(i), p.Provider.Type
+	default:
+		return strconv.Itoa(i)
+	}
+	if _, dup := used[id]; dup || id == "" {
+		id = uuid.NewString()
+	}
+	used[id] = name
+	return id
+}
+
+// sigOnly reports a Gemini signature part: v2 emits it before the part it
+// signs, v1 stores it with that part's call id.
+func sigOnly(p *v2.Part) bool {
+	return p.Kind == v2.PartReasoning && p.Reasoning.Text == "" && len(p.Reasoning.Signature) > 0 && strings.HasPrefix(p.Reasoning.Producer, "generatecontent:")
+}
+
+// contentOut converts a response part; id is its callID, and toolID the id
+// of the call a signature part belongs to.
+func contentOut(p *v2.Part, id, toolID string) (v1.Content, bool) {
 	switch p.Kind {
 	case v2.PartText:
 		return v1.TextContent{Text: p.Text}, true
 	case v2.PartReasoning:
-		return v1.ReasoningContent{Text: p.Reasoning.Text, ProviderMetadata: metaOut(p)}, true
+		return v1.ReasoningContent{Text: p.Reasoning.Text, ProviderMetadata: metaOut(p, toolID)}, true
 	case v2.PartFile:
 		return v1.FileContent{MediaType: p.File.MediaType, Data: p.File.Data}, len(p.File.Data) > 0
 	case v2.PartToolCall:
 		c := p.ToolCall
-		return v1.ToolCallContent{ToolCallID: c.ID, ToolName: c.Name, Input: inputOut(c), Invalid: c.Invalid}, true
+		return v1.ToolCallContent{ToolCallID: id, ToolName: c.Name, Input: inputOut(c), Invalid: c.Invalid}, true
 	case v2.PartProvider:
-		return v1.ToolCallContent{ToolCallID: p.Provider.Type + "-" + strconv.Itoa(i), ToolName: p.Provider.Type, Input: string(p.Provider.Data), ProviderExecuted: true, ProviderMetadata: metaOut(p)}, true
+		return v1.ToolCallContent{ToolCallID: id, ToolName: p.Provider.Type, Input: string(p.Provider.Data), ProviderExecuted: true, ProviderMetadata: metaOut(p, "")}, true
 	}
 	return nil, false
 }
@@ -197,7 +264,13 @@ func inputOut(c *v2.ToolCall) string {
 	return string(c.Input)
 }
 
-// usageOut: v2's InputTokens includes cache tokens, v1's excludes them.
+// usageOut counts as v1's Anthropic and OpenAI providers do: InputTokens is
+// the fresh input only, since v2's includes cache reads and writes, and
+// Crush's contextTokens adds the cache tokens back. v1's Google provider
+// reported PromptTokenCount, which already includes cached tokens, so
+// Crush counted cache hits twice on Gemini. The bridge's count is the
+// right one, and therefore changes Crush's Gemini numbers: input falls by
+// the cached tokens and the context size with it.
 func usageOut(u v2.Usage) v1.Usage {
 	return v1.Usage{InputTokens: u.FreshInputTokens(), OutputTokens: u.OutputTokens, TotalTokens: u.InputTokens + u.OutputTokens,
 		ReasoningTokens: u.ReasoningTokens, CacheCreationTokens: u.CacheWriteTokens, CacheReadTokens: u.CacheReadTokens}
@@ -213,10 +286,76 @@ func finishOut(f v2.FinishReason) v1.FinishReason {
 	return v1.FinishReasonUnknown
 }
 
+// contextPatterns pull the token counts out of the messages providers
+// send for an oversized prompt, the ones v1's providers parse (used and max
+// are the capture groups, 0 for none).
+var contextPatterns = [...]struct {
+	re        *regexp.Regexp
+	used, max int
+}{
+	{regexp.MustCompile(`prompt is too long:\s*(\d+)\s*tokens?\s*>\s*(\d+)\s*maximum`), 1, 2},
+	{regexp.MustCompile(`maximum context length (?:is|of) (\d+) tokens.*?(?:resulted in|requested) ~?(\d+) tokens`), 2, 1},
+	{regexp.MustCompile(`Range of input length should be \[\d+,\s*(\d+)\]`), 0, 1},
+	{regexp.MustCompile(`Input length (\d+) exceeds the maximum allowed input length of (\d+) tokens`), 1, 2},
+	{regexp.MustCompile(`The prompt is too long:\s*(\d+),\s*model maximum context length:\s*(\d+)`), 1, 2},
+	{regexp.MustCompile(`maximum context length is (\d+) tokens, but the prompt contains (\d+) input tokens`), 2, 1},
+	{regexp.MustCompile(`maximum context length is (\d+) tokens\. However, you requested \d+ output tokens and your prompt contains at least (\d+) input tokens`), 2, 1},
+	{regexp.MustCompile(`maximum context length is (\d+) tokens\. However, your prompt contains (?:at least )?(\d+) input tokens, which exceeds this limit`), 2, 1},
+	{regexp.MustCompile(`Input too long:\s*(\d+)\s*input tokens,\s*limit is\s*(\d+)`), 1, 2},
+}
+
+// errorType is the provider's own name for the failure as v1 reports it:
+// the body's error.type, else its code (v2's Code prefers the code).
+func errorType(fe *v2.Error) string {
+	var b struct {
+		Error struct {
+			Type string
+			Code any
+		}
+	}
+	if json.Unmarshal(fe.Body, &b) == nil {
+		code, _ := b.Error.Code.(string)
+		return cmp.Or(b.Error.Type, code, fe.Code)
+	}
+	return fe.Code
+}
+
+// title names what the error describes, as v1's providers do: the status,
+// else the payload's type (Anthropic's 529 has no status text), and for an
+// error inside a 200 stream the type or a generic title.
+func title(fe *v2.Error, status int, typ string) string {
+	named := func() string {
+		switch typ {
+		case "overloaded_error":
+			return "provider overloaded"
+		case "rate_limit_error":
+			return "rate limit exceeded"
+		case "":
+			return "provider stream error"
+		}
+		return strings.ReplaceAll(typ, "_", " ")
+	}
+	switch {
+	case status/100 == 2 && fe.API == "messages":
+		return named()
+	case status/100 == 2:
+		return "stream error"
+	case v1.ErrorTitleForStatusCode(status) != "":
+		return v1.ErrorTitleForStatusCode(status)
+	case typ != "":
+		return named()
+	case fe.Kind == v2.ErrTransient:
+		return "stream transport error"
+	}
+	return "provider request failed"
+}
+
 // mapErr gives a v2 error the v1 shape: a *v1.ProviderError whose Cause
 // keeps the *v2.Error, so errors.Is(err, v2.ErrRateLimit) still works. A
 // cancellation returns as the bare context error, as v1's providers do.
-func mapErr(err error) error {
+// midStream is an error after the response began: v1 reports those with
+// the 200 of the response that carried them.
+func mapErr(err error, midStream bool) error {
 	if errors.Is(err, v2.ErrNoFinish) {
 		return v1.NewIncompleteStreamError()
 	}
@@ -227,23 +366,38 @@ func mapErr(err error) error {
 	if fe.Kind == v2.ErrCanceled && fe.Cause != nil {
 		return fe.Cause
 	}
+	status, typ := fe.Status, errorType(fe)
+	if midStream && status == 0 {
+		status = 200
+	}
 	hdr := make(map[string]string, 2*len(fe.Header))
 	for k, v := range fe.Header {
 		if len(v) > 0 {
 			hdr[k], hdr[strings.ToLower(k)] = v[len(v)-1], v[len(v)-1]
 		}
 	}
-	return &v1.ProviderError{
-		Title:              cmp.Or(v1.ErrorTitleForStatusCode(fe.Status), fe.Kind.String()),
+	pe := &v1.ProviderError{
+		Title:              title(fe, status, typ),
 		Message:            cmp.Or(fe.Message, fe.Error()),
 		Cause:              err,
-		StatusCode:         fe.Status,
+		StatusCode:         status,
 		ResponseHeaders:    hdr,
 		ResponseBody:       fe.Body,
 		ContextTooLargeErr: fe.Kind == v2.ErrContextOverflow,
 		AuthError:          fe.Kind == v2.ErrAuth && fe.Status == 0, // local credential failure; a 401 already counts
-		TransientError:     fe.Retryable(),
-		ErrorType:          fe.Code,
+		TransientError:     fe.Retryable() || v1.TransientStreamErrorTypes[typ],
+		ErrorType:          typ,
 		RequestID:          fe.RequestID,
 	}
+	for _, p := range contextPatterns {
+		if m := p.re.FindStringSubmatch(fe.Message); m != nil {
+			pe.ContextTooLargeErr = true
+			if p.used > 0 {
+				pe.ContextUsedTokens, _ = strconv.Atoi(m[p.used])
+			}
+			pe.ContextMaxTokens, _ = strconv.Atoi(m[p.max])
+			break
+		}
+	}
+	return pe
 }

@@ -9,6 +9,7 @@ import (
 
 	v1 "charm.land/fantasy"
 	v2 "charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/fantasytest"
 )
 
 const convoBytes = 1_800_000
@@ -78,7 +79,7 @@ func prompt(msgs []v2.Message, typed bool) v1.Prompt {
 func BenchmarkConvert(b *testing.B) {
 	msgs := convo(b)
 	raw, _ := json.Marshal(msgs)
-	l := LanguageModel(nil, WithModel("m")).(*lm)
+	l := LanguageModel(&fantasytest.Fake{}, WithModel("m")).(*lm)
 	b.Logf("conversation: %d messages, %.2f MB of v2 JSON", len(msgs), float64(len(raw))/1e6)
 	for _, typed := range []bool{false, true} {
 		kind := map[bool]string{false: "carrier", true: "typed"}[typed]
@@ -87,7 +88,7 @@ func BenchmarkConvert(b *testing.B) {
 			b.SetBytes(int64(len(raw)))
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, err := l.request(call); err != nil {
+				if _, _, _, err := l.request(call); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -98,7 +99,7 @@ func BenchmarkConvert(b *testing.B) {
 			for b.Loop() {
 				for _, m := range msgs {
 					for i := range m.Parts {
-						contentOut(&m.Parts[i], i)
+						contentOut(&m.Parts[i], "id", "")
 					}
 				}
 			}
@@ -107,13 +108,13 @@ func BenchmarkConvert(b *testing.B) {
 			b.SetBytes(int64(len(raw)))
 			b.ReportAllocs()
 			for b.Loop() {
-				req, _, err := l.request(call)
+				req, _, _, err := l.request(call)
 				if err != nil {
 					b.Fatal(err)
 				}
 				for _, m := range req.Messages {
 					for i := range m.Parts {
-						contentOut(&m.Parts[i], i)
+						contentOut(&m.Parts[i], "id", "")
 					}
 				}
 			}

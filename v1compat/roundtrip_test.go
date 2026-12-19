@@ -48,8 +48,9 @@ func replayed(t *testing.T, tg target, name string) (resps []*v2.Response, model
 // v1 history as v1's agent builds it from a response (toResponseMessages).
 func historyOf(parts []v2.Part) []v1.MessagePart {
 	var out []v1.MessagePart
+	used := map[string]string{}
 	for i := range parts {
-		c, ok := contentOut(&parts[i], i)
+		c, ok := contentOut(&parts[i], callID(&parts[i], i, used), "")
 		if !ok {
 			continue
 		}
@@ -85,7 +86,7 @@ func TestRoundTrip(t *testing.T) {
 							delete(opts, carrierKey)
 							p = withOptions(p, opts)
 						}
-						got, ok, err := partIn(p, model, names)
+						got, ok, err := (&conv{model: model, names: names}).part(p)
 						want := r.Message.Parts[i]
 						if err != nil || !ok {
 							t.Fatalf("part %d: %v %v", i, ok, err)

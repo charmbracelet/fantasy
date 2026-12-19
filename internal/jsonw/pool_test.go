@@ -1,6 +1,9 @@
 package jsonw
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 // TestBufferResetReserve: Reset replaces a too-small buffer with one big
 // enough for the predicted next body (last length plus its growth step,
@@ -35,8 +38,16 @@ func TestPoolPutSlack(t *testing.T) {
 	}
 	ok := p.Get()
 	ok.B = make([]byte, 1000, 1500)
-	p.Put(ok)
-	if got := p.Get(); got != ok {
-		t.Errorf("did not reuse a buffer with sane slack")
+	// sync.Pool keeps a slot per processor, so a goroutine that moves
+	// between Put and Get may be handed a different buffer. One processor
+	// keeps the two on the same slot; a garbage collection between them can
+	// still empty the pool, so try more than once.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	for range 100 {
+		p.Put(ok)
+		if got := p.Get(); got == ok {
+			return
+		}
 	}
+	t.Errorf("did not reuse a buffer with sane slack")
 }

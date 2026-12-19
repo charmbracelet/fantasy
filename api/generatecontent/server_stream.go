@@ -5,7 +5,6 @@ import (
 	"io"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/sse"
 )
 
@@ -52,10 +51,13 @@ var errStreamFinished = errors.New("generatecontent: stream already finished")
 // carries one), usageMetadata, modelVersion and responseId. EventKeepalive
 // is an SSE comment (in SSE mode; the array framing has no room for one).
 // Fail writes the API's error envelope, {"error": {...}}, as one more
-// chunk of the stream's framing, and closes it. Finish and Fail end the
-// stream: after either, Start, Event, Finish and Fail return an error
-// without writing. A write that fails (a client gone) is returned and
-// fails the stream.
+// chunk of the stream's framing, and closes it. An event that breaks the
+// stream contract (Start twice, a part started or ended twice, a delta
+// before its part's start or after its end, a delta of another kind than
+// its part) is an invalid event: it fails the stream. Finish and Fail end
+// the stream too, and after any of them Start, Event, Finish and Fail
+// return an error without writing. A write that fails (a client gone) is
+// returned and fails the stream.
 type StreamEncoder struct {
 	opts  StreamOptions
 	w     io.Writer
@@ -66,8 +68,12 @@ type StreamEncoder struct {
 	parts map[int]*streamPart
 	// truncated marks a tool call cut off by max tokens.
 	truncated bool
-	finished  bool
-	failed    bool
+	// started marks Start called: EventStart comes first and once.
+	started  bool
+	finished bool
+	failed   bool
+	// failed is also set by an invalid event (see invalid): the stream
+	// contract ends the stream on an error, so nothing more is written.
 	// array framing, when not AltSSE.
 	arrayOpen bool
 	// pending holds the bytes of an incomplete UTF-8 sequence between
@@ -75,21 +81,26 @@ type StreamEncoder struct {
 	pendingKind byte
 	pendingPart int
 	pending     []byte
-	buf         []byte // reused for each chunk's JSON
-	flusher     interface{ Flush() }
-	flushErr    interface{ Flush() error }
+	// chunkEnc builds every chunk's JSON: the encoder is kept, not made
+	// per chunk, so its buffer and scratch are reused without allocating.
+	chunkEnc enc
+	flusher  interface{ Flush() }
+	flushErr interface{ Flush() error }
 }
 
 // streamPart is the encoder's state for one fantasy part.
 type streamPart struct {
 	kind fantasy.PartKind
 	sent int // text bytes streamed
+	// ended marks the part's end: deltas after it are an invalid event.
+	ended bool
 }
 
 // NewStreamEncoder returns a server-side stream encoder over w. A nil ID
 // is taken from Start's info, or generated.
 func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
-	e := &StreamEncoder{opts: opts, w: w, sse: sse.NewWriter(w), id: opts.ID, model: opts.Model, buf: make([]byte, 0, 256)}
+	e := &StreamEncoder{opts: opts, w: w, sse: sse.NewWriter(w), id: opts.ID, model: opts.Model}
+	e.chunkEnc.B = make([]byte, 0, 256)
 	e.flusher, _ = w.(interface{ Flush() })
 	e.flushErr, _ = w.(interface{ Flush() error })
 	return e
@@ -101,6 +112,10 @@ func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
 	if e.failed || e.finished {
 		return errStreamFinished
 	}
+	if e.started {
+		return e.invalid("start event sent twice")
+	}
+	e.started = true
 	if e.opts.ID == "" && info.ID != "" {
 		e.id = info.ID
 	}
@@ -108,6 +123,13 @@ func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
 		e.model = info.Model
 	}
 	return nil
+}
+
+// invalid fails the stream on an event that breaks the stream contract
+// and returns the error: the failure is sticky, as after Fail.
+func (e *StreamEncoder) invalid(msg string) error {
+	e.failed = true
+	return invalid("events", msg)
 }
 
 // Event writes one fantasy event, or records usage for the next chunk.
@@ -118,7 +140,7 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	switch ev.Kind {
 	case fantasy.EventStart:
 		if ev.Info == nil {
-			return invalid("events", "start event has no response info")
+			return e.invalid("start event has no response info")
 		}
 		return e.Start(*ev.Info)
 	case fantasy.EventPartStart:
@@ -126,11 +148,15 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	case fantasy.EventPartEnd:
 		return e.partEnd(ev)
 	case fantasy.EventTextDelta:
-		return e.textDelta(ev.Index, ev.Delta, false)
+		return e.textDelta(ev.Index, ev.Delta, fantasy.PartText)
 	case fantasy.EventReasoningDelta:
 		// Reasoning is held whole until its part's end; only the part's
 		// existence and kind are checked here.
-		return e.textDelta(ev.Index, "", true)
+		return e.textDelta(ev.Index, "", fantasy.PartReasoning)
+	case fantasy.EventToolInputDelta:
+		// Arguments are assembled in the part and written at its end.
+		_, err := e.openPart(ev.Index, fantasy.PartToolCall)
+		return err
 	case fantasy.EventUsage:
 		if ev.Usage != nil {
 			e.usage = e.usage.Merge(*ev.Usage)
@@ -150,19 +176,19 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 	p := ev.Part
 	if p == nil {
-		return invalid("events", "part start event has no part")
+		return e.invalid("part start event has no part")
 	}
 	if _, ok := e.parts[ev.Index]; ok {
-		return invalid("events", "part started twice")
+		return e.invalid("part started twice")
 	}
 	switch p.Kind {
 	case fantasy.PartText, fantasy.PartReasoning, fantasy.PartFile, fantasy.PartProvider:
 	case fantasy.PartToolCall:
 		if p.ToolCall == nil {
-			return invalid("events", "tool call part has no tool call")
+			return e.invalid("tool call part has no tool call")
 		}
 	default:
-		return invalid("events", "part kind "+p.Kind.String()+" has no Gemini part")
+		return e.invalid("part kind " + p.Kind.String() + " has no Gemini part")
 	}
 	if e.parts == nil {
 		e.parts = make(map[int]*streamPart)
@@ -176,23 +202,29 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 	p := ev.Part
 	it := e.parts[ev.Index]
 	if p == nil || it == nil {
-		return invalid("events", "part end event has no part, or came before its part start")
+		return e.invalid("part end event has no part, or came before its part start")
 	}
+	if it.ended {
+		// The part was written at its first end: a second end would write
+		// it again, a tool call twice.
+		return e.invalid("part ended twice")
+	}
+	it.ended = true
 	switch p.Kind {
 	case fantasy.PartText:
 		return e.flushFrom(ev.Index, p.Text)
 	case fantasy.PartReasoning:
 		// The Reasoning, and with it the producer, is known only now.
 		if p.Reasoning == nil {
-			return invalid("events", "reasoning part has no reasoning")
+			return e.invalid("reasoning part has no reasoning")
 		}
 	case fantasy.PartToolCall:
 		if p.ToolCall == nil {
-			return invalid("events", "tool call part has no tool call")
+			return e.invalid("tool call part has no tool call")
 		}
 	case fantasy.PartProvider:
 		if p.Provider == nil {
-			return invalid("events", "provider part has no provider")
+			return e.invalid("provider part has no provider")
 		}
 	}
 	// A reasoning or provider part is decided here, at the part's end:
@@ -214,22 +246,31 @@ func (e *StreamEncoder) partChunk(p *fantasy.Part) error {
 	if !pe.replyPart(p) {
 		return pe.Err // nil, or the error the part could not be written for
 	}
-	return e.chunk(func(en *enc) { en.B = append(en.B, pe.B...) }, "", "")
+	return e.chunk("", pe.B, "", "")
+}
+
+// openPart is the started, not yet ended part of a delta of kind, or the
+// error of a delta that names no such part.
+func (e *StreamEncoder) openPart(index int, kind fantasy.PartKind) (*streamPart, error) {
+	it := e.parts[index]
+	if it == nil {
+		return nil, e.invalid("delta before its part start")
+	}
+	if it.ended {
+		return nil, e.invalid("delta after its part end")
+	}
+	if it.kind != kind {
+		return nil, e.invalid(kind.String() + " delta on a part that is not a " + kind.String() + " part")
+	}
+	return it, nil
 }
 
 // textDelta streams s as a text delta of part (a reasoning delta names
 // its part and carries nothing to the wire). The tail of an incomplete
 // rune is held for the next delta of the same part.
-func (e *StreamEncoder) textDelta(part int, s string, reasoning bool) error {
-	if e.parts[part] == nil {
-		return invalid("events", "delta before its part start")
-	}
-	if kind := fantasy.PartText; reasoning {
-		if e.parts[part].kind != fantasy.PartReasoning {
-			return invalid("events", "reasoning delta on a part that is not reasoning")
-		}
-	} else if e.parts[part].kind != kind {
-		return invalid("events", "text delta on a part that is not text")
+func (e *StreamEncoder) textDelta(part int, s string, kind fantasy.PartKind) error {
+	if _, err := e.openPart(part, kind); err != nil {
+		return err
 	}
 	if s == "" {
 		return nil
@@ -294,15 +335,14 @@ func (e *StreamEncoder) flushPending() error {
 	return nil
 }
 
+// textChunk writes s as a text delta: one chunk holding a text part. It
+// is the hot path of a stream, so nothing is allocated for it (see
+// chunk).
 func (e *StreamEncoder) textChunk(s string) error {
 	if s == "" {
 		return nil
 	}
-	return e.chunk(func(en *enc) {
-		o := en.Object(nil)
-		o.StrAlways("text", s)
-		o.End()
-	}, "", "")
+	return e.chunk(s, nil, "", "")
 }
 
 // Finish writes the last chunk and closes the framing. A tool call cut
@@ -321,7 +361,7 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	if ev.Info != nil {
 		raw, message = ev.Info.FinishRaw, ev.Info.FinishMessage
 	}
-	if err := e.chunk(nil, replyFinish(ev.Finish, raw, e.truncated), message); err != nil {
+	if err := e.chunk("", nil, replyFinish(ev.Finish, raw, e.truncated), message); err != nil {
 		return err
 	}
 	e.finished = true
@@ -341,9 +381,10 @@ func (e *StreamEncoder) Fail(err error) error {
 	}
 	st := serverStatus(err)
 	e.pendingKind, e.pending = 0, e.pending[:0]
-	var en enc
-	writeStatus(&en, st)
-	werr := e.wrote(e.frame(en.B))
+	e.chunkEnc.B = e.chunkBuf()
+	writeStatus(&e.chunkEnc, st)
+	werr := e.wrote(e.writeChunk(e.chunkEnc.B))
+	e.chunkEnc.B = e.chunkEnc.B[:0]
 	if werr == nil && !e.opts.AltSSE {
 		werr = e.closeArray()
 	}
@@ -354,9 +395,11 @@ func (e *StreamEncoder) Fail(err error) error {
 // closeArray closes the array of the non-SSE framing.
 func (e *StreamEncoder) closeArray() error {
 	if e.arrayOpen {
-		return e.wrote(writeAll(e.w, "\n]"))
+		e.chunkEnc.B = append(e.chunkEnc.B[:0], "\n]"...)
+	} else {
+		e.chunkEnc.B = append(e.chunkEnc.B[:0], "[]"...)
 	}
-	return e.wrote(writeAll(e.w, "[]"))
+	return e.wrote(writeBytes(e.w, e.chunkEnc.B))
 }
 
 // Flush flushes the underlying writer when it supports either Flush() or
@@ -371,52 +414,68 @@ func (e *StreamEncoder) Flush() error {
 	return nil
 }
 
-// chunk writes one GenerateContentResponse whose parts f writes, with the
-// finish reason when finish is set and the usage when any was reported.
-// The buffer is reused for every chunk. A part after a tool call cut off by
-// max tokens is refused: the client reads a call as Invalid only when the
-// finish reason follows it, so a later part would make it a call to run.
-func (e *StreamEncoder) chunk(parts func(*enc), finish, finishMessage string) error {
-	if parts != nil && e.truncated {
-		return invalid("events", "a tool call cut off by max tokens must be the last part")
+// chunk writes one GenerateContentResponse: a text part holding text
+// when given, else the parts part encoded (a part's end), else none (the
+// finish); with the finish reason when finish is set and the usage when
+// any was reported. It is the hot path of a stream, so it allocates
+// nothing: the JSON is built in the reused buffer, the usage goes by
+// value, and the framing's separators are written from that buffer too.
+// A part after a tool call cut off by max tokens is refused: the client
+// reads a call as Invalid only when the finish reason follows it, so a
+// later part would make it a call to run.
+func (e *StreamEncoder) chunk(text string, part []byte, finish, finishMessage string) error {
+	if part != nil && e.truncated {
+		return e.invalid("a tool call cut off by max tokens must be the last part")
 	}
 	if e.id == "" {
 		e.id = newResponseID()
 	}
-	en := enc{Enc: jsonw.Enc{B: e.buf[:0]}}
-	var usage *UsageMetadata
+	en := &e.chunkEnc
+	en.B = append(e.chunkBuf(), replyHead...)
+	var usage UsageMetadata
 	if !e.usage.IsZero() {
-		m := serverUsage(e.usage)
-		usage = &m
+		usage = serverUsage(e.usage)
 	}
-	en.reply(func() {
-		if parts == nil {
-			return // a chunk with no parts: reply closes the empty list
-		}
-		parts(&en)
-	}, finish, finishMessage, usage, e.id, e.model)
-	err := e.wrote(e.frame(en.B))
-	e.buf = en.B[:0] // reused by the next chunk
+	switch {
+	case text != "":
+		o := en.Object(nil)
+		o.StrAlways("text", text)
+		o.End()
+	case part != nil:
+		en.B = append(en.B, part...)
+	}
+	en.replyTail(finish, finishMessage, usage, e.id, e.model)
+	err := e.wrote(e.writeChunk(en.B))
+	en.B = en.B[:0] // reused by the next chunk
 	if en.Err != nil {
 		return en.Err
 	}
 	return err
 }
 
-// frame writes b as one chunk in the stream's framing.
-func (e *StreamEncoder) frame(b []byte) error {
+// chunkBuf starts the buffer of one chunk on the reused one, opened as
+// the array framing's start or, between chunks, its separator. Under SSE
+// the framing is written by the sse.Writer.
+func (e *StreamEncoder) chunkBuf() []byte {
+	b := e.chunkEnc.B[:0]
+	if e.opts.AltSSE {
+		return b
+	}
+	if e.arrayOpen {
+		return append(b, ",\n"...)
+	}
+	return append(b, "[\n"...)
+}
+
+// writeChunk writes one encoded chunk b in the stream's framing.
+func (e *StreamEncoder) writeChunk(b []byte) error {
 	if e.opts.AltSSE {
 		return e.sse.Event("", b)
 	}
-	if !e.arrayOpen {
-		if err := writeAll(e.w, "[\n"); err != nil {
-			return err
-		}
+	err := writeBytes(e.w, b)
+	if err == nil {
 		e.arrayOpen = true
-	} else if err := writeAll(e.w, ",\n"); err != nil {
-		return err
 	}
-	_, err := e.w.Write(b)
 	return err
 }
 
@@ -428,7 +487,8 @@ func (e *StreamEncoder) wrote(err error) error {
 	return err
 }
 
-func writeAll(w io.Writer, s string) error {
-	_, err := io.WriteString(w, s)
+// writeBytes writes b whole to w.
+func writeBytes(w io.Writer, b []byte) error {
+	_, err := w.Write(b)
 	return err
 }

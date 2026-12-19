@@ -1,0 +1,129 @@
+package generatecontent
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"charm.land/fantasy/v2"
+)
+
+// TestServerStreamInvalidEvents checks that an event breaking the stream
+// contract is an error that ends the stream: a part ended twice (which
+// wrote a tool call twice), Start twice, a part started twice, and a
+// delta after its part ended or before it started. The failure is sticky:
+// what follows, Finish included, returns an error and writes nothing, so
+// one tool call is on the wire once.
+func TestServerStreamInvalidEvents(t *testing.T) {
+	call := fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "f", Input: jsonValue(`{}`)}}
+	text := fantasy.Part{Kind: fantasy.PartText}
+	full := fantasy.Part{Kind: fantasy.PartText, Text: "x"}
+	for name, tc := range map[string]struct {
+		events []fantasy.Event
+		at     int    // the event that is invalid
+		wire   string // what must not be on the wire
+	}{
+		"part ended twice":    {[]fantasy.Event{startEvent("m"), psEvent(0, call), pendEvent(0, call), pendEvent(0, call), finEvent()}, 3, ""},
+		"part started twice":  {[]fantasy.Event{startEvent("m"), psEvent(0, text), psEvent(0, text), finEvent()}, 2, `"text"`},
+		"start twice":         {[]fantasy.Event{startEvent("m"), startEvent("m"), finEvent()}, 1, `"text"`},
+		"delta after end":     {[]fantasy.Event{startEvent("m"), psEvent(0, text), tdEvent(0, "x"), pendEvent(0, full), tdEvent(0, "y"), finEvent()}, 4, `"y"`},
+		"arguments after end": {[]fantasy.Event{startEvent("m"), psEvent(0, call), pendEvent(0, call), tidEvent(0, `{"a":1}`), finEvent()}, 3, `"a":1`},
+		"delta before start":  {[]fantasy.Event{startEvent("m"), tdEvent(0, "x"), psEvent(0, text), finEvent()}, 1, `"text"`},
+	} {
+		for _, alt := range []bool{false, true} {
+			t.Run(name+"/"+map[bool]string{false: "array", true: "sse"}[alt], func(t *testing.T) {
+				var out strings.Builder
+				e := NewStreamEncoder(&out, StreamOptions{AltSSE: alt})
+				errs := make([]error, len(tc.events))
+				for i, ev := range tc.events {
+					errs[i] = streamEvent(e, ev)
+				}
+				if errs[tc.at] == nil {
+					t.Fatalf("the invalid event was accepted:\n%s", out.String())
+				}
+				fe, ok := errs[tc.at].(*fantasy.Error)
+				if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.Param != "events" {
+					t.Fatalf("invalid event error %v, want ErrInvalidRequest at \"events\"", errs[tc.at])
+				}
+				wire := out.String()
+				for i := tc.at + 1; i < len(tc.events); i++ {
+					if errs[i] == nil {
+						t.Errorf("event %d after the invalid one returned nil", i)
+					}
+				}
+				if out.String() != wire {
+					t.Errorf("something was written after the invalid event:\n%s", out.String())
+				}
+				if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish}); err == nil {
+					t.Error("Finish after an invalid event returned nil")
+				}
+				if out.String() != wire {
+					t.Errorf("Finish wrote after an invalid event:\n%s", out.String())
+				}
+				if tc.wire != "" && strings.Contains(wire, tc.wire) {
+					t.Errorf("the wire carries %s after the invalid event:\n%s", tc.wire, wire)
+				}
+			})
+		}
+	}
+	// One tool call is one functionCall on the wire, both framings.
+	for _, alt := range []bool{false, true} {
+		wire, got := encodeEvents(t, []fantasy.Event{startEvent("m"), psEvent(0, call), pendEvent(0, call), finEvent()}, StreamOptions{AltSSE: alt})
+		if n := strings.Count(wire, "functionCall"); n != 1 || len(gather(t, got).Message.ToolCalls()) != 1 {
+			t.Errorf("alt=%v: %d functionCall on the wire\n%s", alt, n, wire)
+		}
+	}
+}
+
+func psEvent(i int, p fantasy.Part) fantasy.Event {
+	return fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: &p}
+}
+
+func pendEvent(i int, p fantasy.Part) fantasy.Event {
+	return fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: &p}
+}
+
+func tdEvent(i int, s string) fantasy.Event {
+	return fantasy.Event{Kind: fantasy.EventTextDelta, Index: i, Delta: s}
+}
+
+func tidEvent(i int, s string) fantasy.Event {
+	return fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: i, Delta: s}
+}
+
+func finEvent() fantasy.Event {
+	return fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}
+}
+
+// TestServerStreamFailKinds checks that an error that fails a stream
+// after some output keeps its kind and its RetryAfter through the client,
+// which reads both framings' error chunk: a canceled call is not retryable.
+func TestServerStreamFailKinds(t *testing.T) {
+	for _, alt := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			kind    fantasy.ErrorKind
+			noRetry bool // the client must not retry the request
+		}{
+			"rate limit": {fantasy.ErrRateLimit, false},
+			"quota":      {fantasy.ErrQuota, true},
+			"canceled":   {fantasy.ErrCanceled, true},
+			"overloaded": {fantasy.ErrOverloaded, false},
+		} {
+			t.Run(name+"/"+map[bool]string{false: "array", true: "sse"}[alt], func(t *testing.T) {
+				var out strings.Builder
+				e := NewStreamEncoder(&out, StreamOptions{AltSSE: alt})
+				e.Start(fantasy.ResponseInfo{Model: "m"})
+				e.Event(psEvent(0, fantasy.Part{Kind: fantasy.PartText}))
+				e.Event(tdEvent(0, "partial"))
+				if err := e.Fail(&fantasy.Error{Kind: tc.kind, Message: "busy", RetryAfter: 3 * time.Second}); err != nil {
+					t.Fatal(err)
+				}
+				err := modelError(t, serverClient(t, out.String(), alt))
+				fe, ok := err.(*fantasy.Error)
+				if !ok || fe.Kind != tc.kind || fe.RetryAfter != 3*time.Second || fe.Message != "busy" || fe.Retryable() == tc.noRetry {
+					t.Fatalf("alt=%v: client read %v %+v\n%s", alt, err, fe, out.String())
+				}
+			})
+		}
+	}
+}

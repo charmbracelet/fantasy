@@ -308,6 +308,9 @@ func TestStreamErrors(t *testing.T) {
 		{"overflow", server{status: 400, ctype: "application/json", body: `{"error":{"code":400,"message":"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}`}, fantasy.ErrContextOverflow, false},
 		{"signature", server{status: 400, ctype: "application/json", body: `{"error":{"code":400,"message":"Function call is missing a thought_signature in functionCall parts.","status":"INVALID_ARGUMENT"}}`}, fantasy.ErrReasoningRejected, false},
 		{"overloaded", server{status: 503, ctype: "application/json", body: `{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}`}, fantasy.ErrOverloaded, false},
+		{"content filter", server{status: 400, ctype: "application/json", body: `{"error":{"code":400,"message":"The request was blocked by safety filters.","status":"FAILED_PRECONDITION"}}`}, fantasy.ErrContentFilter, false},
+		{"cancelled", server{status: 499, ctype: "application/json", body: `{"error":{"code":499,"message":"The client cancelled the request before it completed.","status":"CANCELLED"}}`}, fantasy.ErrCanceled, false},
+		{"cancelled mid-stream", server{body: sseBody(`{"candidates":[{"content":{"parts":[{"text":"a"}]}}]}`, `{"error":{"code":1,"message":"The operation was cancelled.","status":"CANCELLED"}}`)}, fantasy.ErrCanceled, true},
 		{"html", server{status: 502, ctype: "text/html", body: `<html>bad gateway</html>`}, fantasy.ErrTransient, false},
 		{"blocked", server{body: sseBody(`{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"},"usageMetadata":{"promptTokenCount":3}}`)}, fantasy.ErrContentFilter, false},
 		{"mid-stream", server{body: sseBody(`{"candidates":[{"content":{"parts":[{"text":"a"}]}}]}`, `{"error":{"code":500,"message":"Internal error","status":"INTERNAL"}}`)}, fantasy.ErrTransient, true},
@@ -341,6 +344,9 @@ func TestStreamErrors(t *testing.T) {
 			}
 			if tc.name == "rate" && fe.RetryAfter.Seconds() != 37 {
 				t.Errorf("retry after %v", fe.RetryAfter)
+			}
+			if strings.HasPrefix(tc.name, "cancelled") && fe.Retryable() {
+				t.Errorf("a cancelled request is retryable: %+v", fe)
 			}
 		})
 	}

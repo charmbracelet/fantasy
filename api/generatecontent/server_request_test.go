@@ -351,6 +351,10 @@ func TestServerRequestReject(t *testing.T) {
 		"part with no member":        {`{"contents":[{"role":"user","parts":[{}]}]}`, "contents[0].parts[0]"},
 		"unknown part in user turn":  {`{"contents":[{"role":"user","parts":[{"executableCode":{"code":"1"}}]}]}`, "contents[0].parts[0]"},
 		"text part member":           {`{"contents":[{"role":"user","parts":[{"text":"x","videoMetadata":{}}]}]}`, "contents[0].parts[0].videoMetadata"},
+		"text with a call":           {`{"contents":[{"role":"model","parts":[{"text":"LOST","functionCall":{"name":"f","args":{}}}]}]}`, "contents[0].parts[0].text"},
+		"text with inline data":      {`{"contents":[{"role":"model","parts":[{"text":"LOST","inlineData":{"mimeType":"a/b","data":"YQ=="}}]}]}`, "contents[0].parts[0].text"},
+		"text with file data":        {`{"contents":[{"role":"user","parts":[{"text":"LOST","fileData":{"mimeType":"a/b","fileUri":"u"}}]}]}`, "contents[0].parts[0].text"},
+		"text with a response":       {`{"contents":[{"role":"user","parts":[{"text":"LOST","functionResponse":{"name":"f","response":{"output":"x"}}}]}]}`, "contents[0].parts[0].text"},
 		"call without name":          {`{"contents":[{"role":"model","parts":[{"functionCall":{"args":{}}}]}]}`, "contents[0].parts[0].functionCall.name"},
 		"response without name":      {`{"contents":[{"role":"user","parts":[{"functionResponse":{"response":{"output":"x"}}}]}]}`, "contents[0].parts[0].functionResponse.name"},
 		"call in user turn":          {`{"contents":[{"role":"user","parts":[{"functionCall":{"name":"f"}}]}]}`, "contents[0].parts[0].functionCall"},
@@ -450,6 +454,41 @@ func TestServerRequestSignatureShapes(t *testing.T) {
 				t.Fatalf("not a fixed point\nonce  %s\ntwice %s", once, twice)
 			}
 		})
+	}
+}
+
+// TestServerRequestTextBesideData checks that text, or an unmodeled
+// member, beside a data member is refused rather than forwarded without it
+// (the client writes such a part for its data member alone), except for a
+// function response in a model turn: that part is kept whole as a provider
+// part, so everything in it goes back byte for byte and the body is a
+// fixed point.
+func TestServerRequestTextBesideData(t *testing.T) {
+	for _, part := range []string{
+		`{"text":"LOST","functionResponse":{"name":"f","response":{"output":"x"}}}`,
+		`{"functionResponse":{"name":"f","response":{"output":"x"}},"text":"LOST"}`,
+		`{"functionResponse":{"name":"f","response":{"output":"x"}},"willContinue":true}`,
+	} {
+		body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[` + part + `]}]}`
+		r, err := DecodeRequest([]byte(body))
+		if err != nil {
+			t.Fatalf("DecodeRequest: %v\n%s", err, body)
+		}
+		p := r.Messages[1].Parts
+		if len(p) != 1 || p[0].Kind != fantasy.PartProvider || p[0].Provider.Type != "functionResponse" {
+			t.Fatalf("part %+v", p)
+		}
+		once := encodeWire(t, r)
+		if !equalJSON(string(once), body) {
+			t.Fatalf("the text beside the response was not kept\n got %s\nwant %s", once, body)
+		}
+		again, err := DecodeRequest(once)
+		if err != nil {
+			t.Fatalf("cannot re-decode own output: %v\n%s", err, once)
+		}
+		if twice := encodeWire(t, again); string(twice) != string(once) {
+			t.Fatalf("not a fixed point\nonce  %s\ntwice %s", once, twice)
+		}
 	}
 }
 

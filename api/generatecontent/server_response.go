@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -27,10 +28,9 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 		return nil, invalid("response", "response must not be nil")
 	}
 	var e enc
-	var usage *UsageMetadata
+	var usage UsageMetadata
 	if !resp.Usage.IsZero() {
-		m := serverUsage(resp.Usage)
-		usage = &m
+		usage = serverUsage(resp.Usage)
 	}
 	e.reply(func() { e.replyParts(resp.Message.Parts) }, replyFinish(resp.Finish, resp.Info.FinishRaw, cutOff(resp.Message.Parts)), resp.Info.FinishMessage, usage, resp.Info.ID, resp.Info.Model)
 	return e.B, e.Err
@@ -49,9 +49,19 @@ func cutOff(parts []fantasy.Part) bool {
 // reply writes a GenerateContentResponse: candidates[0].content as a model
 // turn whose parts writeParts writes, the finish reason when finish is
 // set, and the usage, model and id when given.
-func (e *enc) reply(writeParts func(), finish, finishMessage string, usage *UsageMetadata, id, model string) {
-	e.B = append(e.B, `{"candidates":[{"content":{"role":"model","parts":[`...)
+func (e *enc) reply(writeParts func(), finish, finishMessage string, usage UsageMetadata, id, model string) {
+	e.B = append(e.B, replyHead...)
 	writeParts()
+	e.replyTail(finish, finishMessage, usage, id, model)
+}
+
+// replyHead is a GenerateContentResponse up to the parts of its model turn.
+const replyHead = `{"candidates":[{"content":{"role":"model","parts":[`
+
+// replyTail closes the parts and writes the rest of the response: the
+// finish reason when finish is set, and the usage (none when zero), model
+// and id when given.
+func (e *enc) replyTail(finish, finishMessage string, usage UsageMetadata, id, model string) {
 	e.B = append(e.B, ']', '}')
 	if finish != "" {
 		e.B = append(e.B, `,"finishReason":`...)
@@ -62,7 +72,7 @@ func (e *enc) reply(writeParts func(), finish, finishMessage string, usage *Usag
 		}
 	}
 	e.B = append(e.B, `,"index":0}]`...)
-	if usage != nil {
+	if usage != (UsageMetadata{}) {
 		e.B = append(e.B, `,"usageMetadata":`...)
 		e.B = usage.json(e.B)
 	}
@@ -274,9 +284,33 @@ func isFinishName(s string) bool {
 
 // EncodeError returns a google.rpc.Status error body (the API's error
 // envelope) and the HTTP status implied by fantasy.KindOf. The message of
-// a *fantasy.Error is the provider's own text and is kept; any other
-// error text (dial addresses, URLs with credentials, causes) stays
-// inside the gateway.
+// a *fantasy.Error is the provider's own text and is kept, with one
+// exception: for a kind the client's classification reads from the words of
+// the message alone (a context overflow, a content filter, a rejected
+// thought signature), a message without those words gets the API's own
+// wording for the kind in front of it, so the kind is not lost on the way.
+// Any other error text (dial addresses, URLs with credentials, causes)
+// stays inside the gateway.
+//
+// The envelope is shaped so that this package's client reads the error
+// back as it went in, using what a client of the real API is given too:
+//
+//   - Every kind but ErrUnknown comes back as itself. A quota error
+//     carries a QuotaFailure detail naming a daily quota, which is how the
+//     API tells a quota from a rate limit, and a RetryAfter goes in a
+//     RetryInfo detail, from which the client reads the delay.
+//   - A canceled request goes out as CANCELLED (499) and reads back as
+//     ErrCanceled, which is never retried.
+//
+// Known losses:
+//
+//   - ErrUnknown reads back as ErrTransient, which a client may retry: the
+//     envelope has no code for a failure of no known kind, so it goes out
+//     as INTERNAL (500), the API's own shape for one.
+//   - A deadline reads back as ErrTransient: KindOf reports
+//     context.DeadlineExceeded as ErrCanceled, but it is the upstream
+//     request that timed out, so it goes out as DEADLINE_EXCEEDED (504),
+//     the kind of a timeout for the caller.
 func EncodeError(err error) (body []byte, status int, err2 error) {
 	st := serverStatus(err)
 	var e enc
@@ -294,6 +328,10 @@ func writeStatus(e *enc, st Status) {
 		eo.Int("code", int64(st.Code))
 		eo.StrAlways("message", st.Message)
 		eo.StrAlways("status", st.Status)
+		if len(st.Details) > 0 {
+			eo.Key("details")
+			e.List(len(st.Details), func(i int) { e.Raw(st.Details[i]) })
+		}
 		eo.End()
 	}
 	o.End()
@@ -301,7 +339,8 @@ func writeStatus(e *enc, st Status) {
 
 // serverStatus maps err to the API's error envelope. Status is the
 // canonical code name the client's own classification reads, so each kind
-// has the name it maps back to that kind.
+// has the name it maps back to that kind, and Details carry what the name
+// alone cannot say (see EncodeError).
 func serverStatus(err error) Status {
 	kind := fantasy.KindOf(err)
 	st := Status{Status: "INTERNAL", Code: 500}
@@ -312,6 +351,7 @@ func serverStatus(err error) Status {
 		st.Status, st.Code = "RESOURCE_EXHAUSTED", 429
 	case fantasy.ErrQuota:
 		st.Status, st.Code = "RESOURCE_EXHAUSTED", 429
+		st.Details = append(st.Details, jsontext.Value(quotaFailureDetail))
 	case fantasy.ErrOverloaded:
 		st.Status, st.Code = "UNAVAILABLE", 503
 	case fantasy.ErrTransient:
@@ -332,14 +372,89 @@ func serverStatus(err error) Status {
 	if errors.Is(err, context.DeadlineExceeded) {
 		st.Status, st.Code = "DEADLINE_EXCEEDED", 504
 	}
-	var fe *fantasy.Error
-	if errors.As(err, &fe) && fe != nil && fe.Message != "" {
-		st.Message = fe.Message
-	} else {
-		st.Message = statusMessage(kind, st.Code)
+	// RetryAfter is read off the error that carries the kind, as the retry
+	// policy reads it, whatever wraps that error.
+	if ke := kindError(err); ke != nil && ke.RetryAfter > 0 {
+		st.Details = append(st.Details, retryInfoDetail(ke.RetryAfter))
+	}
+	// The message is the provider's own text, from the outermost *Error.
+	var outer *fantasy.Error
+	errors.As(err, &outer)
+	own := statusMessage(kind, st.Code)
+	switch {
+	case outer == nil || outer.Message == "":
+		st.Message = own
+	case namesKind(kind, outer.Message):
+		st.Message = outer.Message
+	default:
+		st.Message = own + ": " + outer.Message
 	}
 	return st
 }
+
+// quotaFailureDetail is the QuotaFailure detail of a quota error: one
+// violation against a daily quota id, the shape the API's own daily and
+// spending limits come in and the client tells a quota by.
+const quotaFailureDetail = `{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel"}]}`
+
+// retryInfoDetail is a RetryInfo detail, the API's own carrier of how
+// long to wait before a retry.
+func retryInfoDetail(d time.Duration) jsontext.Value {
+	var e enc
+	o := e.Object(nil)
+	o.StrAlways("@type", "type.googleapis.com/google.rpc.RetryInfo")
+	o.StrAlways("retryDelay", d.String())
+	o.End()
+	return jsontext.Value(e.B)
+}
+
+// namesKind reports whether msg, the message of an error of kind, lets the
+// client's classification read that kind back from it. Every kind but
+// three is read from the status name alone; those three Google reports
+// under a status it also uses for other failures, and names by message.
+func namesKind(kind fantasy.ErrorKind, msg string) bool {
+	m := strings.ToLower(msg)
+	switch kind {
+	case fantasy.ErrContextOverflow:
+		return contextOverflowMessage(m)
+	case fantasy.ErrContentFilter:
+		return blockedMessage(m)
+	case fantasy.ErrReasoningRejected:
+		return signatureMessage(m)
+	}
+	return true
+}
+
+// kindError is the first *fantasy.Error in err's chain that names a kind,
+// as KindOf reads the kind; when every *Error in it is unknown, the first
+// one. It stops after maxChain errors, like KindOf, so a chain that loops
+// back on itself cannot hang it.
+func kindError(err error) *fantasy.Error {
+	var first *fantasy.Error
+	queue := []error{err}
+	for n := 0; len(queue) > 0 && n < maxChain; n++ {
+		e := queue[0]
+		queue = queue[1:]
+		switch x := e.(type) {
+		case *fantasy.Error:
+			if x.Kind != fantasy.ErrUnknown {
+				return x
+			}
+			if first == nil {
+				first = x
+			}
+		case interface{ Unwrap() error }:
+			queue = append(queue, x.Unwrap())
+		case interface{ Unwrap() []error }:
+			queue = append(queue, x.Unwrap()...)
+		}
+	}
+	return first
+}
+
+// maxChain bounds how far kindError walks an error chain; a real one is a
+// handful of links.
+const maxChain = 64
 
 // statusMessage is the message of an error that carries none, in the
 // words the API's own errors use where it has them.
@@ -358,7 +473,7 @@ func statusMessage(kind fantasy.ErrorKind, status int) string {
 	case kind == fantasy.ErrContentFilter:
 		return "the request was blocked"
 	case kind == fantasy.ErrReasoningRejected:
-		return "replayed reasoning was rejected"
+		return "a replayed thought signature was rejected"
 	case kind == fantasy.ErrInvalidRequest:
 		return "the request was rejected"
 	case kind == fantasy.ErrNotFound:

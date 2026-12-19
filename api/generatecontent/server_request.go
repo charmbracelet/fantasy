@@ -16,9 +16,15 @@ import (
 // in the body (it is in the URL path) and is left empty: a gateway sets
 // Request.Model from the path before NewRequest, which decides the
 // thinking budget and signature rules from it. Every other member is
-// decoded without regard to the model, so what is accepted here re-encodes
-// to the same body whatever the model: what depends on the model family
-// is kept raw (see generationConfig).
+// decoded without regard to the model: what depends on the model family
+// is kept raw (see generationConfig), so what is accepted here re-encodes
+// to the same body under any model, with one exception. A Gemini 3 model
+// signs its function calls, and NewRequest applies the client's policy for
+// one: when the current (last) turn carries no Gemini signature, its first
+// function call is sent with the placeholder thoughtSignature
+// (SkipSignature). For such a request the re-encoded body is the original
+// one plus that member under a Gemini 3 model, and the original body under
+// every other model.
 //
 // contents become one message per Content: role user, or model as
 // assistant; NewRequest merges consecutive messages of one role back into
@@ -40,7 +46,10 @@ import (
 // one, a content, or a message's worth of parts, that would map to
 // nothing; a part with no known member; a thought or a signature in a
 // user turn, or a signature on a function response (only model turns
-// replay them); a text part with another member; a function call without
+// replay them); a text part with another member; a part holding text
+// beside a data member, or an unmodeled member beside one (other than
+// in a function response of a model turn, which is kept whole as it came);
+// a function call without
 // a name or with arguments that are not an object; a function response
 // without a name, with a structured or non-string result ({"output":
 // "text"} and {"error": "text"} are the shapes a tool result holds), or

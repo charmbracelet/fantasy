@@ -7,66 +7,118 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/transport"
 )
 
 // TestServerEncodeError checks the error envelope of each fantasy kind:
 // the HTTP status implied by the kind, the canonical status name the
-// client's classification reads, the provider's message kept and no
-// internal Go error text on the wire.
+// client's classification reads, no internal Go error text on the wire, and
+// the message. An error's own message is kept, except for the three kinds
+// the client reads from the words of the message alone: a message without
+// those words gets the kind's wording in front of it, so the kind survives.
 func TestServerEncodeError(t *testing.T) {
-	for _, tc := range []struct {
+	for name, tc := range map[string]struct {
 		kind   fantasy.ErrorKind
 		status int
 		name   string
+		msg    string
 	}{
-		{fantasy.ErrUnknown, 500, "INTERNAL"},
-		{fantasy.ErrAuth, 401, "UNAUTHENTICATED"},
-		{fantasy.ErrRateLimit, 429, "RESOURCE_EXHAUSTED"},
-		{fantasy.ErrQuota, 429, "RESOURCE_EXHAUSTED"},
-		{fantasy.ErrOverloaded, 503, "UNAVAILABLE"},
-		{fantasy.ErrTransient, 500, "INTERNAL"},
-		{fantasy.ErrContextOverflow, 400, "INVALID_ARGUMENT"},
-		{fantasy.ErrInvalidRequest, 400, "INVALID_ARGUMENT"},
-		{fantasy.ErrNotFound, 404, "NOT_FOUND"},
-		{fantasy.ErrContentFilter, 400, "FAILED_PRECONDITION"},
-		{fantasy.ErrReasoningRejected, 400, "INVALID_ARGUMENT"},
-		{fantasy.ErrCanceled, 499, "CANCELLED"},
+		"unknown":            {fantasy.ErrUnknown, 500, "INTERNAL", `bad "thing"`},
+		"auth":               {fantasy.ErrAuth, 401, "UNAUTHENTICATED", `bad "thing"`},
+		"rate_limit":         {fantasy.ErrRateLimit, 429, "RESOURCE_EXHAUSTED", `bad "thing"`},
+		"quota":              {fantasy.ErrQuota, 429, "RESOURCE_EXHAUSTED", `bad "thing"`},
+		"overloaded":         {fantasy.ErrOverloaded, 503, "UNAVAILABLE", `bad "thing"`},
+		"transient":          {fantasy.ErrTransient, 500, "INTERNAL", `bad "thing"`},
+		"context_overflow":   {fantasy.ErrContextOverflow, 400, "INVALID_ARGUMENT", `the input token count exceeds the maximum number of tokens allowed for this model: bad "thing"`},
+		"invalid_request":    {fantasy.ErrInvalidRequest, 400, "INVALID_ARGUMENT", `bad "thing"`},
+		"not_found":          {fantasy.ErrNotFound, 404, "NOT_FOUND", `bad "thing"`},
+		"content_filter":     {fantasy.ErrContentFilter, 400, "FAILED_PRECONDITION", `the request was blocked: bad "thing"`},
+		"reasoning_rejected": {fantasy.ErrReasoningRejected, 400, "INVALID_ARGUMENT", `a replayed thought signature was rejected: bad "thing"`},
+		"canceled":           {fantasy.ErrCanceled, 499, "CANCELLED", `bad "thing"`},
 	} {
-		t.Run(tc.kind.String(), func(t *testing.T) {
-			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\"", Param: "model"})
+		t.Run(name, func(t *testing.T) {
+			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: `bad "thing"`, Param: "model"})
 			body, status, encErr := EncodeError(err)
 			if encErr != nil || status != tc.status {
 				t.Fatalf("EncodeError = status %d, error %v", status, encErr)
 			}
 			st := parseError(body)
-			if st.Code != tc.status || st.Status != tc.name || st.Message != `bad "thing"` {
+			if st.Code != tc.status || st.Status != tc.name || st.Message != tc.msg {
 				t.Fatalf("body %s parsed as %+v", body, st)
 			}
-			// What the client's classification makes of the same envelope:
-			// the kinds Google's own codes tell apart come back as themselves;
-			// the others (in clientKinds) share a code with a kind Google
-			// names by message text alone, which a default message lacks.
-			fe := statusError(&transport.StatusError{Status: status, Body: body})
-			if want, ok := clientKinds[tc.kind]; ok && fe.Kind != want || !ok && fe.Kind != tc.kind {
-				t.Errorf("client reads the envelope back as %v, want %v (%s)", fe.Kind, tc.kind, fe.Message)
+			if strings.Contains(string(body), "gateway:") {
+				t.Fatalf("Go error text on the wire: %s", body)
 			}
 		})
 	}
+	// A message Google's own errors are named by is kept as it is.
+	for _, tc := range []struct {
+		kind fantasy.ErrorKind
+		msg  string
+	}{
+		{fantasy.ErrContextOverflow, "The input token count (9) exceeds the maximum"},
+		{fantasy.ErrContentFilter, "The request was blocked by safety filters"},
+		{fantasy.ErrReasoningRejected, "Function call is missing a thought_signature"},
+	} {
+		body, _, err := EncodeError(&fantasy.Error{Kind: tc.kind, Message: tc.msg})
+		if err != nil || parseError(body).Message != tc.msg {
+			t.Errorf("%v: message changed: %s (%v)", tc.kind, body, err)
+		}
+	}
 }
 
-// clientKinds maps the fantasy kinds whose envelope the client's own
-// classification reads as another kind: Google tells them apart by details
-// or message text, and an error with neither cannot carry them.
-var clientKinds = map[fantasy.ErrorKind]fantasy.ErrorKind{
-	fantasy.ErrUnknown:           fantasy.ErrTransient, // INTERNAL
-	fantasy.ErrQuota:             fantasy.ErrRateLimit, // RESOURCE_EXHAUSTED without a QuotaFailure detail
-	fantasy.ErrContextOverflow:   fantasy.ErrInvalidRequest,
-	fantasy.ErrContentFilter:     fantasy.ErrInvalidRequest,
-	fantasy.ErrReasoningRejected: fantasy.ErrInvalidRequest,
-	fantasy.ErrCanceled:          fantasy.ErrTransient, // CANCELLED
+// TestServerErrorRoundTrip checks that an error goes through EncodeError
+// and back through the package's own client with its kind and RetryAfter
+// intact: wrapped as a gateway wraps it, with or without a message of its
+// own. ErrUnknown is the one kind the envelope cannot carry (see
+// EncodeError): it reads back as ErrTransient.
+func TestServerErrorRoundTrip(t *testing.T) {
+	for kind := fantasy.ErrUnknown; kind <= fantasy.ErrCanceled; kind++ {
+		for _, msg := range []string{"", "provider said no"} {
+			sent := &fantasy.Error{Kind: kind, Message: msg}
+			switch kind {
+			case fantasy.ErrRateLimit:
+				sent.RetryAfter = 3 * time.Second
+			case fantasy.ErrOverloaded:
+				sent.RetryAfter = 1500 * time.Millisecond
+			case fantasy.ErrQuota:
+				sent.RetryAfter = time.Hour
+			}
+			body, status, err := EncodeError(fmt.Errorf("gateway: %w", sent))
+			if err != nil {
+				t.Fatalf("%v: %v", kind, err)
+			}
+			got := modelError(t, client(t, &server{status: status, ctype: "application/json", body: string(body)}))
+			want := kind
+			if kind == fantasy.ErrUnknown {
+				want = fantasy.ErrTransient
+			}
+			fe, _ := got.(*fantasy.Error)
+			if fantasy.KindOf(got) != want || fe == nil || fe.RetryAfter != sent.RetryAfter {
+				t.Errorf("%v (%q): client read %v %+v from %s", kind, msg, got, fe, body)
+			}
+			if kind == fantasy.ErrCanceled && fe != nil && fe.Retryable() {
+				t.Errorf("a canceled request came back retryable: %+v", fe)
+			}
+			if kind != fantasy.ErrUnknown && msg != "" && (fe == nil || !strings.Contains(fe.Message, msg)) {
+				t.Errorf("%v: the provider's message was lost: %+v", kind, fe)
+			}
+		}
+	}
+}
+
+// modelError is the error that ends a stream of m, or nil.
+func modelError(t *testing.T, m fantasy.Model) error {
+	t.Helper()
+	var err error
+	for _, e := range m.Stream(t.Context(), &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}) {
+		if e != nil {
+			err = e
+		}
+	}
+	return err
 }
 
 func TestServerEncodeErrorRedacts(t *testing.T) {

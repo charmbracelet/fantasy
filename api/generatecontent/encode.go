@@ -3,6 +3,7 @@ package generatecontent
 import (
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"strconv"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
@@ -219,18 +220,37 @@ func (p *Part) MarshalJSONTo(je *jsontext.Encoder) error {
 	return writeTo(je, func(e *enc) { e.part(p) })
 }
 
-// json appends u's encoding to b, for whole replies replayed as a stream.
-func (u *UsageMetadata) json(b []byte) []byte {
-	e := enc{Enc: jsonw.Enc{B: b}}
-	o := e.Object(nil)
-	o.OptInt("promptTokenCount", u.PromptTokenCount)
-	o.OptInt("cachedContentTokenCount", u.CachedContentTokenCount)
-	o.OptInt("candidatesTokenCount", u.CandidatesTokenCount)
-	o.OptInt("toolUsePromptTokenCount", u.ToolUsePromptTokenCount)
-	o.OptInt("thoughtsTokenCount", u.ThoughtsTokenCount)
-	o.OptInt("totalTokenCount", u.TotalTokenCount)
-	o.End()
-	return e.B
+// json appends u as usageMetadata to b, for whole replies replayed as a
+// stream and for every chunk of one. It takes u by value and builds the
+// object by hand: the server stream encoder calls it for each chunk and
+// allocates nothing doing so.
+func (u UsageMetadata) json(b []byte) []byte {
+	b = append(b, '{')
+	first := true
+	for _, c := range [...]struct {
+		name string
+		n    int64
+	}{
+		{"promptTokenCount", u.PromptTokenCount},
+		{"cachedContentTokenCount", u.CachedContentTokenCount},
+		{"candidatesTokenCount", u.CandidatesTokenCount},
+		{"toolUsePromptTokenCount", u.ToolUsePromptTokenCount},
+		{"thoughtsTokenCount", u.ThoughtsTokenCount},
+		{"totalTokenCount", u.TotalTokenCount},
+	} {
+		if c.n == 0 {
+			continue
+		}
+		if !first {
+			b = append(b, ',')
+		}
+		first = false
+		b = append(b, '"')
+		b = append(b, c.name...)
+		b = append(b, '"', ':')
+		b = strconv.AppendInt(b, c.n, 10)
+	}
+	return append(b, '}')
 }
 
 // json returns p's encoding, for provider parts. Cold path.

@@ -33,7 +33,11 @@ func statusFromBody(st *Status) *fantasy.Error {
 const streamErrorMessage = "error in stream"
 
 // refine sets the kind from the canonical status, error details and
-// message, and RetryAfter from a RetryInfo detail.
+// message, and RetryAfter from a RetryInfo detail. The kinds Google's
+// canonical names do not tell apart it reads the way Google reports them:
+// from an ErrorInfo reason, or from the words of the message (see
+// blockedMessage, contextOverflowMessage and signatureMessage, which the
+// server encoder also writes an envelope to match).
 func refine(fe *fantasy.Error, st *Status) {
 	d := details(st.Details)
 	if d.retry > 0 && fe.RetryAfter == 0 {
@@ -54,17 +58,22 @@ func refine(fe *fantasy.Error, st *Status) {
 		}
 	case "UNAVAILABLE":
 		fe.Kind = fantasy.ErrOverloaded
-	case "INTERNAL", "DEADLINE_EXCEEDED", "CANCELLED":
+	case "INTERNAL", "DEADLINE_EXCEEDED":
 		fe.Kind = fantasy.ErrTransient
+	case "CANCELLED":
+		// The operation was cancelled, by the caller: a retry would run
+		// a request nobody asked for.
+		fe.Kind = fantasy.ErrCanceled
 	case "INVALID_ARGUMENT", "FAILED_PRECONDITION":
 		switch {
 		case d.reason == "API_KEY_INVALID" || strings.Contains(m, "api key not valid"):
 			fe.Kind = fantasy.ErrAuth
-		case strings.Contains(m, "input token count") && strings.Contains(m, "exceeds"),
-			strings.Contains(m, "context length") || strings.Contains(m, "too many tokens"):
+		case contextOverflowMessage(m):
 			fe.Kind = fantasy.ErrContextOverflow
-		case strings.Contains(m, "thought_signature") || strings.Contains(m, "thought signature"):
+		case signatureMessage(m):
 			fe.Kind = fantasy.ErrReasoningRejected
+		case blockedMessage(m):
+			fe.Kind = fantasy.ErrContentFilter
 		default:
 			fe.Kind = fantasy.ErrInvalidRequest
 		}
@@ -72,6 +81,26 @@ func refine(fe *fantasy.Error, st *Status) {
 	if d.reason != "" && fe.Code == "" {
 		fe.Code = d.reason
 	}
+}
+
+// blockedMessage reports whether m, a lowercased INVALID_ARGUMENT or
+// FAILED_PRECONDITION message, says the request was blocked by a filter:
+// Google's wording for a safety, recitation or other block ("blocked by
+// safety", "was blocked"), the failure the API otherwise reports in band
+// as a block or finish reason.
+func blockedMessage(m string) bool { return strings.Contains(m, "blocked") }
+
+// contextOverflowMessage reports whether m says the input is too long, in
+// Google's wording or the wording of another API a gateway forwards.
+func contextOverflowMessage(m string) bool {
+	return strings.Contains(m, "input token count") && strings.Contains(m, "exceeds") ||
+		strings.Contains(m, "context length") || strings.Contains(m, "too many tokens")
+}
+
+// signatureMessage reports whether m says a thought signature was missing
+// or rejected.
+func signatureMessage(m string) bool {
+	return strings.Contains(m, "thought_signature") || strings.Contains(m, "thought signature")
 }
 
 type detailInfo struct {

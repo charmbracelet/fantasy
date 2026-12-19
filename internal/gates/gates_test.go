@@ -180,19 +180,19 @@ var budgets = map[string]int64{
 	"chatcompletions":       348 << 10, // measured 343 KiB with the server codec's repeated-member check; 5 KiB headroom
 	"messages":              340 << 10, // measured 333 KiB with the reasoning hold, source union checks and repeated-member check
 	"bedrock":               364 << 10, // messages + eventstream + adapter; measured 362.87 KiB with citations and Extra
-	"bedrock-chat":          344 << 10, // chatcompletions + NewChatCompletions; measured 345.57 KiB (within the 2 KiB slack)
+	"bedrock-chat":          356 << 10, // chatcompletions + NewChatCompletions; measured 346 KiB on the CI macOS runner, with headroom
 	"converse":              360 << 10, // converse + eventstream + bedrock.NewConverse; measured 350 KiB with the server codec helpers linked, with headroom
-	"generatecontent":       372 << 10, // measured 361 KiB with the server codec helpers linked; headroom
+	"generatecontent":       372 << 10, // measured 362 KiB with the server codec helpers; 10 KiB of headroom
 	"responses":             384 << 10, // measured 377 KiB with ItemID/Extra and the server codec helpers; headroom
-	"vertex-gemini":         369 << 10, // generatecontent + adapter; measured 368.65 KiB with Extra, raised from 364
+	"vertex-gemini":         380 << 10, // generatecontent + adapter; measured 370 KiB with the server codec helpers, with headroom for the CI runner
 	"vertex-anthropic":      348 << 10, // messages + adapter; measured 342 KiB, with headroom
 	"azure":                 348 << 10, // chatcompletions + URL parsing; measured 347.01 KiB with Extra, raised from 344
-	"openrouter":            377 << 10, // chatcompletions + gateway codec + options; measured 376.36 KiB with Extra, raised from 372
+	"openrouter":            386 << 10, // chatcompletions + gateway codec + options; measured 377 KiB, with headroom for the CI runner
 	"vercel":                376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372
 	"hyper":                 347 << 10, // chatcompletions + adapter + Prism; measured 346.40 KiB with Extra, raised from 344
 	"server":                452 << 10, // chatcompletions + server codec; measured 444 KiB with the repeated-member check
 	"serverresponses":       532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 522 KiB (145 over responses), with headroom
-	"servergeneratecontent": 520 << 10, // generatecontent + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 506 KiB (145 over generatecontent), with headroom
+	"servergeneratecontent": 528 << 10, // generatecontent + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 507 KiB on the CI runner (146 over generatecontent), with headroom
 	"serverconverse":        528 << 10, // converse + eventstream writer + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 512 KiB (162 over converse), with headroom
 }
 

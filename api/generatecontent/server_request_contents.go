@@ -116,6 +116,25 @@ func (d *requestDecoder) part(where string, v jsontext.Value, m *fantasy.Message
 		d.fail(where, "a part holds more than one data member")
 		return
 	}
+	whole := assistant && data["functionResponse"] != nil
+	// A part with a data member is written from what fantasy models of
+	// it, and a function response in a model turn is kept whole as a
+	// provider part, whatever else the part holds. In every other case
+	// the text beside the data member would be dropped (the client's
+	// Part.isText: text beside a data member is not a text part), and so
+	// would an unmodeled member beside it.
+	if len(data) > 0 && !whole {
+		if text != "" {
+			d.fail(where+".text", "a part holds text or a data member, not both")
+			return
+		}
+		for name, v := range other {
+			if v.Kind() != 'n' {
+				d.fail(where+"."+name, "member "+name+" beside a data member cannot be represented")
+				return
+			}
+		}
+	}
 	if thought {
 		d.fail(where+".thought", "thought is only meaningful on a text part")
 		return

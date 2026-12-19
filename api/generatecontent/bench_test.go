@@ -135,6 +135,53 @@ func BenchmarkDecode(b *testing.B) {
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(spec.Deltas()), "ns/delta")
 }
 
+// BenchmarkServerStreamDelta is one delta through the server-side stream
+// encoder, per kind of delta and framing, with and without usage reported.
+func BenchmarkServerStreamDelta(b *testing.B) {
+	for _, kind := range []string{"text", "reasoning", "arguments"} {
+		for _, sse := range []bool{false, true} {
+			for _, usage := range []bool{false, true} {
+				name := kind + "/sse=" + map[bool]string{false: "0", true: "1"}[sse] + "/usage=" + map[bool]string{false: "0", true: "1"}[usage]
+				b.Run(name, func(b *testing.B) {
+					e := NewStreamEncoder(io.Discard, StreamOptions{AltSSE: sse})
+					e.Start(fantasy.ResponseInfo{ID: "i", Model: "m"})
+					if usage {
+						e.Event(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 10, OutputTokens: 3}})
+					}
+					for i := 0; i < 3; i++ {
+						p := fantasy.Part{Kind: fantasy.PartText}
+						if i == 1 {
+							p.Kind = fantasy.PartReasoning
+						} else if i == 2 {
+							p = fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "f"}}
+						}
+						if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: &p}); err != nil {
+							b.Fatal(err)
+						}
+					}
+					var delta fantasy.Event
+					switch kind {
+					case "text":
+						delta = fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "hello "}
+					case "reasoning":
+						delta = fantasy.Event{Kind: fantasy.EventReasoningDelta, Index: 1, Delta: "thinking "}
+					default:
+						delta = fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `{"a":1}`}
+					}
+					b.ReportAllocs()
+					b.ResetTimer()
+					for b.Loop() {
+						if err := e.Event(delta); err != nil {
+							b.Fatal(err)
+						}
+					}
+					b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N), "ns/delta")
+				})
+			}
+		}
+	}
+}
+
 // decodeAll runs the stream machine over r and reports whether it finished
 // without error.
 func decodeAll(r io.Reader) bool {

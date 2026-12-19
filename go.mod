@@ -23,6 +23,7 @@ require (
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/genai v1.76.0
+	pgregory.net/rapid v1.3.0
 )
 
 require (

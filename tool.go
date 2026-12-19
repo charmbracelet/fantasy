@@ -182,3 +182,21 @@ func (w *funcToolWrapper[TInput]) Run(ctx context.Context, params ToolCall) (Too
 
 	return w.fn(ctx, input, params)
 }
+
+// ToolDefinition returns the provider-facing definition of an agent tool.
+// It does not run the tool. Direct model calls can keep the agent's schema.
+func ToolDefinition(tool AgentTool) FunctionTool {
+	info := tool.Info()
+	input := map[string]any{
+		"type":       "object",
+		"properties": info.Parameters,
+		"required":   info.Required,
+	}
+	schema.Normalize(input)
+	return FunctionTool{
+		Name:            info.Name,
+		Description:     info.Description,
+		InputSchema:     input,
+		ProviderOptions: tool.ProviderOptions(),
+	}
+}

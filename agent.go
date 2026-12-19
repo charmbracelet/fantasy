@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	"charm.land/fantasy/jsonrepair"
-	"charm.land/fantasy/schema"
 	"github.com/charmbracelet/x/exp/slice"
 )
 
@@ -978,7 +977,9 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 
 		// Start step stream
 		if opts.OnStepStart != nil {
-			_ = opts.OnStepStart(stepNumber)
+			if err := opts.OnStepStart(stepNumber); err != nil {
+				return nil, err
+			}
 		}
 		// Create streaming call
 		streamCall := Call{
@@ -1038,7 +1039,9 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 
 		// Call step finished callback
 		if opts.OnStepFinish != nil {
-			_ = opts.OnStepFinish(result.StepResult)
+			if err := opts.OnStepFinish(result.StepResult); err != nil {
+				return nil, err
+			}
 		}
 
 		// Add step messages to response messages
@@ -1100,19 +1103,7 @@ func (a *agent) prepareTools(tools []AgentTool, providerDefinedTools []ProviderD
 		if len(activeTools) > 0 && !slices.Contains(activeTools, tool.Info().Name) {
 			continue
 		}
-		info := tool.Info()
-		inputSchema := map[string]any{
-			"type":       "object",
-			"properties": info.Parameters,
-			"required":   info.Required,
-		}
-		schema.Normalize(inputSchema)
-		preparedTools = append(preparedTools, FunctionTool{
-			Name:            info.Name,
-			Description:     info.Description,
-			InputSchema:     inputSchema,
-			ProviderOptions: tool.ProviderOptions(),
-		})
+		preparedTools = append(preparedTools, ToolDefinition(tool))
 	}
 	for _, tool := range providerDefinedTools {
 		// If activeTools has items, only include tools in the list. If

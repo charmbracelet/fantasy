@@ -1,11 +1,12 @@
 // Package messages speaks the Anthropic Messages API (POST /v1/messages).
 //
 // The wire types are exported. The client's direction is hand-written and
-// tested: Request encodes, Response and StreamEvent decode. The other
-// direction (decoding a Request, encoding a reply) falls back to the
-// struct tags and is not a supported server codec. Client implements
-// fantasy.Model on top of them; an Adapter retargets it at hosts that
-// reuse the payloads (Bedrock, Vertex).
+// tested: Request encodes, Response and StreamEvent decode. The server's
+// direction is too: DecodeRequest reads a Request into a fantasy.Request,
+// and EncodeResponse, NewStreamEncoder and EncodeError write a reply, a
+// stream and an error back (server_*.go). Client implements fantasy.Model
+// on top of them; an Adapter retargets it at hosts that reuse the payloads
+// (Bedrock, Vertex).
 package messages
 
 import (

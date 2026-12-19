@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -16,7 +17,9 @@ import (
 
 // StreamEncoder turns fantasy events into OpenAI chat.completion.chunk SSE.
 // Start must be called before output events, EventUsage is held until Finish,
-// and Finish or Fail terminates the wire stream with data: [DONE].
+// and Finish or Fail terminates the wire stream with data: [DONE]. After Fail
+// the encoder is failed: later Start, Event, Finish and Fail calls return an
+// error without writing anything.
 type StreamEncoder struct {
 	opts  StreamOptions
 	sse   *sse.Writer
@@ -27,17 +30,26 @@ type StreamEncoder struct {
 	// duplicate server IDs therefore cannot merge two parallel calls.
 	tools     map[int]int
 	started   map[int]bool
+	sent      map[int]int // argument bytes written per part
 	nextTool  int
 	truncated bool
-	flusher   interface{ Flush() }
-	flushErr  interface{ Flush() error }
+	buf       []byte // reused for each chunk's JSON
+	// pending holds a trailing incomplete UTF-8 sequence between deltas.
+	pendingKind byte
+	pendingPart int
+	pending     []byte
+	failed      bool
+	flusher     interface{ Flush() }
+	flushErr    interface{ Flush() error }
 }
+
+var errStreamFailed = errors.New("chatcompletions: stream already failed")
 
 // NewStreamEncoder returns a server-side SSE encoder. ID overrides both a
 // generated ID and the later Start info ID. Usage appends the final usage
 // chunk with choices:[] after the finish chunk.
 func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
-	e := &StreamEncoder{opts: opts, id: opts.ID, sse: sse.NewWriter(w), tools: make(map[int]int), started: make(map[int]bool)}
+	e := &StreamEncoder{opts: opts, id: opts.ID, sse: sse.NewWriter(w), tools: make(map[int]int), started: make(map[int]bool), sent: make(map[int]int), buf: make([]byte, 0, 256)}
 	e.flusher, _ = w.(interface{ Flush() })
 	e.flushErr, _ = w.(interface{ Flush() error })
 	if e.id == "" {
@@ -48,6 +60,9 @@ func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
 
 // Start writes the required initial assistant-role delta.
 func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
+	if e.failed {
+		return errStreamFailed
+	}
 	if e.opts.ID == "" && info.ID != "" {
 		e.id = info.ID
 	}
@@ -59,20 +74,30 @@ func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
 // Part boundaries and events with no OpenAI representation do not otherwise
 // produce empty chunks.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
+	if e.failed {
+		return errStreamFailed
+	}
+	switch ev.Kind {
+	case fantasy.EventTextDelta:
+		if ev.Delta != "" {
+			return e.textDelta(false, ev.Index, ev.Delta)
+		}
+		return nil
+	case fantasy.EventReasoningDelta:
+		if ev.Delta != "" {
+			return e.textDelta(true, ev.Index, ev.Delta)
+		}
+		return nil
+	}
+	if err := e.flushPending(); err != nil {
+		return err
+	}
 	switch ev.Kind {
 	case fantasy.EventStart:
 		if ev.Info == nil {
 			return invalid("events", "start event has no response info")
 		}
 		return e.Start(*ev.Info)
-	case fantasy.EventTextDelta:
-		if ev.Delta != "" {
-			return e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{Content: ev.Delta}})
-		}
-	case fantasy.EventReasoningDelta:
-		if ev.Delta != "" {
-			return e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{ReasoningContent: ev.Delta}})
-		}
 	case fantasy.EventPartStart:
 		if ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall {
 			return e.openTool(ev.Index, ev.Part.ToolCall, false)
@@ -86,12 +111,14 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		}
 	case fantasy.EventPartEnd:
 		if ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall && ev.Part.ToolCall != nil {
-			if ev.Part.ToolCall.Invalid {
+			tc := ev.Part.ToolCall
+			if tc.Invalid {
 				e.truncated = true
 			}
 			if !e.started[ev.Index] {
-				return e.openTool(ev.Index, ev.Part.ToolCall, true)
+				return e.openTool(ev.Index, tc, true)
 			}
+			return e.flushToolArguments(ev.Index, tc)
 		}
 	case fantasy.EventUsage:
 		if ev.Usage != nil {
@@ -103,6 +130,93 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		return e.Finish(ev)
 	}
 	return nil
+}
+
+// textDelta carries a partial UTF-8 sequence between consecutive deltas of
+// the same part, so a rune split across chunks is not replaced by two
+// U+FFFD.
+func (e *StreamEncoder) textDelta(reasoning bool, part int, delta string) error {
+	kind := byte(1)
+	if reasoning {
+		kind = 2
+	}
+	if e.pendingKind != 0 {
+		if e.pendingKind == kind && e.pendingPart == part {
+			delta = string(e.pending) + delta
+		} else if err := e.flushPending(); err != nil {
+			return err
+		}
+	}
+	head, tail := splitUTF8Tail(delta)
+	if tail != "" {
+		e.pendingKind, e.pendingPart = kind, part
+		e.pending = append(e.pending[:0], tail...)
+	} else {
+		e.pendingKind = 0
+		e.pending = e.pending[:0]
+	}
+	if head == "" {
+		return nil
+	}
+	return e.emitText(reasoning, head)
+}
+
+func (e *StreamEncoder) flushPending() error {
+	if e.pendingKind == 0 {
+		return nil
+	}
+	reasoning := e.pendingKind == 2
+	s := string(e.pending)
+	e.pendingKind = 0
+	e.pending = e.pending[:0]
+	return e.emitText(reasoning, s)
+}
+
+func (e *StreamEncoder) emitText(reasoning bool, s string) error {
+	d := &Delta{Content: s}
+	if reasoning {
+		d = &Delta{ReasoningContent: s}
+	}
+	return e.chunk(&serverChunk{id: e.id, model: e.model, delta: d})
+}
+
+// splitUTF8Tail splits s before an incomplete trailing UTF-8 sequence, if
+// any, so the caller can prepend the next delta's bytes.
+func splitUTF8Tail(s string) (head, tail string) {
+	n := len(s)
+	if n == 0 || s[n-1] < 0x80 {
+		return s, ""
+	}
+	for i := n - 1; i >= 0 && i >= n-4; i-- {
+		b := s[i]
+		if b < 0x80 {
+			return s, ""
+		}
+		if b&0xC0 == 0x80 {
+			continue
+		}
+		var need int
+		switch {
+		case b >= 0xF0 && b <= 0xF4:
+			need = 4
+		case b >= 0xE0:
+			need = 3
+		case b >= 0xC2:
+			need = 2
+		default:
+			return s, ""
+		}
+		if n-i < need {
+			for j := i + 1; j < n; j++ {
+				if s[j]&0xC0 != 0x80 {
+					return s, ""
+				}
+			}
+			return s[:i], s[i:]
+		}
+		return s, ""
+	}
+	return s, ""
 }
 
 func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments bool) error {
@@ -118,6 +232,7 @@ func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments boo
 	wire := ToolCall{Index: &index, ID: call.ID, Type: "function", Function: FunctionCall{Name: call.Name}}
 	if arguments {
 		wire.Function.Arguments = wireArguments(call)
+		e.sent[part] = len(wire.Function.Arguments)
 		if call.Invalid {
 			e.truncated = true
 		}
@@ -129,13 +244,33 @@ func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments boo
 func (e *StreamEncoder) toolArgument(part int, argument string) error {
 	index := e.tools[part]
 	wire := ToolCall{Index: &index, Function: FunctionCall{Arguments: argument}}
-	return e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}})
+	if err := e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}}); err != nil {
+		return err
+	}
+	e.sent[part] += len(argument)
+	return nil
+}
+
+// flushToolArguments emits the part of call's arguments not already streamed
+// as deltas, e.g. when PartEnd carries the whole input.
+func (e *StreamEncoder) flushToolArguments(part int, call *fantasy.ToolCall) error {
+	full := wireArguments(call)
+	if sent := e.sent[part]; len(full) > sent {
+		return e.toolArgument(part, full[sent:])
+	}
+	return nil
 }
 
 // Finish writes the finish chunk, the optional usage chunk, and [DONE]. A
 // truncated Invalid tool call always forces finish_reason:length so the
 // receiver retains its partial arguments instead of trying to run them.
 func (e *StreamEncoder) Finish(ev fantasy.Event) error {
+	if e.failed {
+		return errStreamFailed
+	}
+	if err := e.flushPending(); err != nil {
+		return err
+	}
 	finish := serverFinish(ev.Finish)
 	if e.truncated {
 		finish = "length"
@@ -157,7 +292,15 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 
 // Fail writes an OpenAI error object in a chunk and then [DONE]. It does not
 // write a finish chunk, so a fantasy client sees the error as stream-ending.
+// The failed state is sticky: later calls return errStreamFailed without
+// writing after [DONE].
 func (e *StreamEncoder) Fail(err error) error {
+	if e.failed {
+		return errStreamFailed
+	}
+	e.failed = true
+	e.pendingKind = 0
+	e.pending = e.pending[:0]
 	body, _, _ := serverError(err)
 	if err := e.chunk(&serverChunk{id: e.id, model: e.model, noChoices: true, failure: &body}); err != nil {
 		return err
@@ -181,12 +324,16 @@ func (e *StreamEncoder) Flush() error {
 func (e *StreamEncoder) done() error { return e.write(e.sse.Event("", []byte("[DONE]"))) }
 
 func (e *StreamEncoder) chunk(c *serverChunk) error {
-	en := enc{Enc: jsonw.Enc{B: make([]byte, 0, 256)}}
+	e.buf = e.buf[:0]
+	en := enc{Enc: jsonw.Enc{B: e.buf}}
 	en.serverChunk(c)
 	if en.Err != nil {
+		e.buf = en.B[:0]
 		return en.Err
 	}
-	return e.write(e.sse.Event("", en.B))
+	err := e.write(e.sse.Event("", en.B))
+	e.buf = en.B[:0]
+	return err
 }
 
 func (e *StreamEncoder) write(err error) error {
@@ -320,15 +467,13 @@ func (e *enc) serverUsage(u *Usage) {
 func serverError(err error) (ErrorBody, int, error) {
 	kind := fantasy.KindOf(err)
 	body := ErrorBody{Message: "internal server error"}
-	var fe *fantasy.Error
-	if errors.As(err, &fe) {
-		body.Message = fe.Message
-		if body.Message == "" && fe.Cause != nil {
-			body.Message = fe.Cause.Error()
+	if err != nil {
+		body.Message = ""
+		var fe *fantasy.Error
+		if errors.As(err, &fe) && fe != nil {
+			body.Message = fe.Message
+			body.Code, body.Param = fe.Code, fe.Param
 		}
-		body.Code, body.Param = fe.Code, fe.Param
-	} else if err != nil {
-		body.Message = err.Error()
 	}
 	status := 500
 	body.Type = "server_error"
@@ -356,11 +501,22 @@ func serverError(err error) (ErrorBody, int, error) {
 	case fantasy.ErrCanceled:
 		status, body.Type = 499, "canceled"
 	}
+	deadline := errors.Is(err, context.DeadlineExceeded)
+	if deadline {
+		status, body.Type = 504, "server_error"
+	}
 	if body.Code == "" {
 		body.Code = body.Type
 	}
 	if body.Message == "" {
-		body.Message = strings.ReplaceAll(body.Type, "_", " ")
+		// Internal error strings (dial addresses, URLs with credentials,
+		// causes) must not reach the client; only the message on a
+		// *fantasy.Error is provider text worth echoing.
+		if deadline || kind == fantasy.ErrUnknown || kind == fantasy.ErrTransient {
+			body.Message = "upstream request failed"
+		} else {
+			body.Message = strings.ReplaceAll(body.Type, "_", " ")
+		}
 	}
 	return body, status, nil
 }

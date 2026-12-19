@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"maps"
+	"strconv"
 	"strings"
 
 	"charm.land/fantasy/v2"
@@ -35,9 +36,14 @@ type Options struct {
 	// ParallelToolCalls sets parallel_tool_calls when non-nil; nil leaves
 	// it to the server (OpenAI defaults to true).
 	ParallelToolCalls *bool
-	// StrictTools sets function.strict on every tool, and strict on the
-	// json_schema of Request.Output, when non-nil.
+	// StrictTools sets function.strict on every tool when non-nil. The
+	// wire has a strict switch per tool; Options has one, so DecodeRequest
+	// rejects a tools array whose function tools disagree on strict.
 	StrictTools *bool
+	// StrictOutput sets strict on the json_schema of Request.Output when
+	// non-nil. It is separate from StrictTools: response_format.strict and
+	// function.strict are independent on the wire.
+	StrictOutput *bool
 	// User sets user, the end-user id some servers use for abuse
 	// monitoring and caching.
 	User string
@@ -48,6 +54,8 @@ func (*Options) API() string { return API }
 
 // invalid reports a fantasy.Request the API cannot express; param names
 // the wire member at fault.
+//
+//go:noinline // error construction is not hot; inlining it at every site costs KiB
 func invalid(param, msg string) *fantasy.Error {
 	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
 }
@@ -96,7 +104,7 @@ func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, e
 		if name == "" {
 			name = "response"
 		}
-		r.ResponseFormat = &ResponseFormat{Type: "json_schema", JSONSchema: &JSONSchema{Name: name, Schema: o.Schema, Strict: opts.StrictTools}}
+		r.ResponseFormat = &ResponseFormat{Type: "json_schema", JSONSchema: &JSONSchema{Name: name, Schema: o.Schema, Strict: opts.StrictOutput}}
 	}
 	if len(req.Tools) > 0 {
 		r.Tools = make([]Tool, len(req.Tools))
@@ -487,7 +495,7 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 		if u == "" {
 			u = dataURI(mt, f.Data)
 		}
-		return ContentPart{Type: PartImageURL, ImageURL: &ImageURL{URL: u}}, nil
+		return ContentPart{Type: PartImageURL, ImageURL: &ImageURL{URL: u, Detail: f.Detail}}, nil
 	case mt == "audio/wav" || mt == "audio/x-wav" || mt == "audio/mpeg" || mt == "audio/mp3":
 		if f.Data == nil {
 			return ContentPart{}, invalid("messages", "audio must be inline data")
@@ -518,4 +526,141 @@ func dataURI(mt string, data []byte) string {
 	copy(b, prefix)
 	base64.StdEncoding.Encode(b[len(prefix):], data)
 	return string(b)
+}
+
+// Server-direction content decoding. fantasy.File.Detail carries OpenAI
+// image_url.detail; filePart above maps it back out.
+type serverContent struct {
+	Text  string
+	Parts []fantasy.Part
+}
+
+// serverContentEmpty reports whether content carries no text at all (null,
+// "", [] or an array of empty text parts).
+func serverContentEmpty(c serverContent) bool {
+	if c.Parts == nil {
+		return c.Text == ""
+	}
+	for _, p := range c.Parts {
+		if p.Kind != fantasy.PartText || p.Text != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func serverContentHasType(c serverContent, typ string) bool {
+	for _, p := range c.Parts {
+		if p.Kind == fantasy.PartProvider && p.Provider != nil && p.Provider.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func contentParts(c serverContent) []fantasy.Part {
+	if c.Parts == nil {
+		return []fantasy.Part{fantasy.TextPart(c.Text)}
+	}
+	out := make([]fantasy.Part, len(c.Parts))
+	copy(out, c.Parts)
+	return out
+}
+
+func (d *requestDecoder) content(dst *serverContent, where string) {
+	s := &d.s
+	switch s.peek() {
+	case 'n':
+		s.skip()
+		dst.Parts = nil
+	case '"':
+		dst.Text = s.str("")
+	case '[':
+		dst.Parts = []fantasy.Part{}
+		i := 0
+		for ok := s.firstElem(); ok; ok = s.nextElem() {
+			d.contentPart(dst, where+"["+strconv.Itoa(i)+"]")
+			i++
+		}
+	default:
+		s.skip()
+		d.fail(where, "content must be a string, null, or an array")
+	}
+}
+
+func (d *requestDecoder) contentPart(c *serverContent, where string) {
+	s := &d.s
+	raw := bytes.Clone(s.skip())
+	if s.err != nil {
+		return
+	}
+	var sub scanner
+	sub.reset(raw)
+	var typ, text string
+	var image *ImageURL
+	for k := sub.first(); k != nil; k = sub.next() {
+		switch string(k) {
+		case "type":
+			typ = sub.str("")
+		case "text":
+			text = sub.str("")
+		case "image_url":
+			image = &ImageURL{}
+			for k := sub.first(); k != nil; k = sub.next() {
+				switch string(k) {
+				case "url":
+					image.URL = sub.str("")
+				case "detail":
+					image.Detail = sub.str("")
+				default:
+					sub.skip()
+				}
+			}
+		default:
+			sub.skip()
+		}
+	}
+	if sub.err != nil {
+		d.fail(where, "invalid content part")
+		return
+	}
+	switch typ {
+	case PartText, "":
+		c.Parts = append(c.Parts, fantasy.TextPart(text))
+	case PartImageURL:
+		if image == nil || image.URL == "" {
+			d.fail(where, "image_url part requires image_url.url")
+			return
+		}
+		f, err := decodeImage(image.URL)
+		if err != nil {
+			d.fail(where, err.Error())
+			return
+		}
+		f.Detail = image.Detail
+		c.Parts = append(c.Parts, fantasy.Part{Kind: fantasy.PartFile, File: f})
+	default:
+		c.Parts = append(c.Parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: fantasy.ProducerOf(API, d.req.Model), Type: typ, Data: raw}})
+	}
+}
+
+func decodeImage(raw string) (*fantasy.File, error) {
+	if !strings.HasPrefix(raw, "data:") {
+		return &fantasy.File{URL: raw}, nil
+	}
+	meta, data, ok := strings.Cut(raw[5:], ",")
+	mt := strings.TrimSuffix(meta, ";base64")
+	// A media type with an empty type or subtype ("/", "image/", "text/"),
+	// or one image_url cannot carry back out as an image, parses here but
+	// no content part can replay it: refuse it at the edge so a gateway
+	// answers 400 instead of decoding a request it cannot forward.
+	t, sub, found := strings.Cut(mt, "/")
+	if !ok || !strings.HasSuffix(meta, ";base64") || !found || t == "" || sub == "" || !strings.HasPrefix(mt, "image/") {
+		return nil, strconv.ErrSyntax
+	}
+	b, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return nil, err
+	}
+	return &fantasy.File{MediaType: strings.TrimSuffix(meta, ";base64"), Data: b}, nil
 }

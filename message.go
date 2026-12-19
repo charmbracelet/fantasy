@@ -199,6 +199,7 @@ type File struct {
 	Name      string `json:"name,omitzero"`
 	Data      []byte `json:"data,omitzero"`
 	URL       string `json:"url,omitzero"`
+	Detail    string `json:"detail,omitzero"` // image detail hint (OpenAI image_url.detail)
 }
 
 // ToolCall is a model's request to run a tool. Input is always valid JSON:

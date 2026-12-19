@@ -2,6 +2,7 @@ package chatcompletions
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -64,8 +65,37 @@ func TestEncodeErrorPreservesCodeAndPlainError(t *testing.T) {
 		t.Fatal(status, err)
 	}
 	wire, _ = parseErrorBody(body)
-	if wire.Message != "plain" || wire.Type != "server_error" {
+	if wire.Message != "upstream request failed" || wire.Type != "server_error" {
 		t.Fatalf("%+v", wire)
+	}
+}
+
+func TestEncodeErrorRedactsInternalErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		typ    string
+		msg    string
+	}{
+		{"dial", errors.New("dial tcp 10.1.2.3:443: connection refused"), 500, "server_error", "upstream request failed"},
+		{"credentials", errors.New("Post https://user:secret@example.test/v1: timeout"), 500, "server_error", "upstream request failed"},
+		{"cause", &fantasy.Error{Kind: fantasy.ErrTransient, Cause: errors.New("dial tcp 10.1.2.3:443")}, 500, "server_error", "upstream request failed"},
+		{"provider", &fantasy.Error{Kind: fantasy.ErrUnknown, Message: "upstream provider said no"}, 500, "server_error", "upstream provider said no"},
+		{"deadline", context.DeadlineExceeded, 504, "server_error", "upstream request failed"},
+		{"wrapped-deadline", fmt.Errorf("read: %w", context.DeadlineExceeded), 504, "server_error", "upstream request failed"},
+		{"canceled", context.Canceled, 499, "canceled", "canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, status, err := EncodeError(tc.err)
+			if err != nil || status != tc.status {
+				t.Fatalf("EncodeError = status %d, error %v", status, err)
+			}
+			wire, ok := parseErrorBody(body)
+			if !ok || wire.Message != tc.msg || wire.Type != tc.typ {
+				t.Fatalf("body %s parsed as %+v, %v", body, wire, ok)
+			}
+		})
 	}
 }
 

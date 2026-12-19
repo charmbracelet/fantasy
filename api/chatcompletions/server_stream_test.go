@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -219,5 +220,108 @@ func TestServerStreamFail(t *testing.T) {
 		if err != nil && fantasy.KindOf(err) != fantasy.ErrRateLimit {
 			t.Fatalf("error kind %v: %v", fantasy.KindOf(err), err)
 		}
+	}
+}
+
+func TestServerStreamToolInputAtPartEnd(t *testing.T) {
+	runTool := func(t *testing.T, events []fantasy.Event) *fantasy.Response {
+		t.Helper()
+		var out bytes.Buffer
+		e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+		for _, ev := range events {
+			if err := e.Event(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return collectServerEvents(t, serverEvents(t, out.Bytes(), true, "m"))
+	}
+	full := &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "f", Input: jsontext.Value(`{"x":1}`)}}
+	start := fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: full}
+	end := fantasy.Event{Kind: fantasy.EventPartEnd, Index: 0, Part: full}
+	finish := fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls}
+
+	// PartEnd carries the whole input; no argument delta was streamed.
+	resp := runTool(t, []fantasy.Event{start, end, finish})
+	calls := resp.Message.ToolCalls()
+	if len(calls) != 1 || calls[0].Invalid || string(calls[0].Input) != `{"x":1}` {
+		t.Fatalf("no-delta call: %+v", calls)
+	}
+	// PartEnd completes a partially streamed argument string.
+	resp = runTool(t, []fantasy.Event{
+		start,
+		{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: `{"x":`},
+		end, finish,
+	})
+	calls = resp.Message.ToolCalls()
+	if len(calls) != 1 || calls[0].Invalid || string(calls[0].Input) != `{"x":1}` {
+		t.Fatalf("partial call: %+v", calls)
+	}
+}
+
+func TestServerStreamSplitUTF8(t *testing.T) {
+	var out bytes.Buffer
+	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []fantasy.Event{
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "\xf0\x9f"},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "\x98\x80"},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "\xe4\xb8"},
+		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "\xad"},
+		{Kind: fantasy.EventReasoningDelta, Index: 1, Delta: "\xf0\x9f"},
+		{Kind: fantasy.EventReasoningDelta, Index: 1, Delta: "\x98\x80"},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	} {
+		if err := e.Event(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Contains(out.String(), "\\ufffd") {
+		t.Fatalf("split rune became U+FFFD: %s", out.String())
+	}
+	resp := collectServerEvents(t, serverEvents(t, out.Bytes(), true, "m"))
+	if resp.Text() != "\U0001F600中" {
+		t.Fatalf("text %q", resp.Text())
+	}
+	var reasoning strings.Builder
+	for _, p := range resp.Message.Parts {
+		if p.Kind == fantasy.PartReasoning {
+			reasoning.WriteString(p.Reasoning.Text)
+		}
+	}
+	if reasoning.String() != "\U0001F600" {
+		t.Fatalf("reasoning %q", reasoning.String())
+	}
+}
+
+func TestServerStreamFailedSticky(t *testing.T) {
+	var out bytes.Buffer
+	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "partial"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Fail(&fantasy.Error{Kind: fantasy.ErrTransient, Message: "boom"}); err != nil {
+		t.Fatal(err)
+	}
+	afterFail := out.String()
+	if !strings.HasSuffix(afterFail, "data: [DONE]\n\n") {
+		t.Fatalf("Fail did not end the stream: %q", afterFail)
+	}
+	for _, call := range []func() error{
+		func() error { return e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "late"}) },
+		func() error { return e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}) },
+		func() error { return e.Start(fantasy.ResponseInfo{Model: "m"}) },
+		func() error { return e.Fail(errors.New("again")) },
+	} {
+		if err := call(); !errors.Is(err, errStreamFailed) {
+			t.Fatalf("call after Fail = %v, want errStreamFailed", err)
+		}
+	}
+	if out.String() != afterFail {
+		t.Fatalf("writes after Fail:\n%s", out.String())
 	}
 }

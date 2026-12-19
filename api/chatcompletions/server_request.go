@@ -2,21 +2,37 @@ package chatcompletions
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json/jsontext"
 	"strconv"
-	"strings"
 
 	"charm.land/fantasy/v2"
 )
 
 // DecodeRequest decodes an OpenAI Chat Completions request. Unknown
-// top-level members are retained in Request.Extra. A non-function tool or
-// response format is also retained there, under its wire name, because the
-// neutral request has no corresponding declaration. Unknown message and
-// content-part members cannot be represented by fantasy.Message; apart from
-// reasoning_details they are dropped. File, audio, unknown content parts and
-// unknown assistant calls become producer-scoped Provider parts.
+// top-level members are retained in Request.Extra.
+//
+// System and developer messages both become Request.System, in order,
+// hoisted ahead of Request.Messages; developer is not distinguished on
+// replay. System and developer content must be text. Known message members
+// that fantasy.Message cannot carry (name, refusal, annotations,
+// function_call) are rejected with ErrInvalidRequest rather than silently
+// dropped, so a gateway never forwards a falsified history. reasoning_details
+// decode to Reasoning parts and replay as reasoning_content: their wire
+// shape is the one admitted loss. Unknown message and content-part members
+// are dropped. File, audio, unknown content parts and unknown assistant
+// calls become producer-scoped Provider parts.
+//
+// Function tools fill Request.Tools; unknown outer tool members travel in
+// ToolSpec.Extra, while unknown members inside function have no carrier and
+// are dropped. A request with a non-function tool keeps the whole raw tools
+// list in Extra["tools"] because fantasy cannot model it; Extra["tools"]
+// replaces Request.Tools on encode, so a gateway editing tools must edit
+// Extra["tools"] (or delete it when the list holds only function tools).
+// A response format fantasy cannot model is kept raw in
+// Extra["response_format"] the same way. When tool_choice is valid but
+// Request.Tools is empty (for example with only built-in tools), the
+// converter would omit it, so it is carried in Extra["tool_choice"] instead;
+// a gateway forwarding built-in tools must therefore keep that Extra member.
 func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	d := requestDecoder{opts: &Options{}}
 	d.req = &fantasy.Request{}
@@ -35,13 +51,15 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	if d.req.Model == "" {
 		return nil, invalid("model", "model must not be empty")
 	}
-	if d.opts.StrictTools == nil {
-		d.opts.StrictTools = d.toolsStrict
-	} else if d.toolsStrict != nil && *d.opts.StrictTools != *d.toolsStrict {
-		d.passthroughTools = true
+	if d.strictSeen && d.strictPresent {
+		v := d.strictValue
+		d.opts.StrictTools = &v
 	}
-	if d.passthroughTools {
-		d.topExtraValue("tools", bytes.Clone(d.rawTools))
+	if d.foreignTools {
+		d.topExtraValue("tools", d.rawTools)
+	}
+	if d.hasToolChoice && len(d.req.Tools) == 0 {
+		d.topExtraValue("tool_choice", d.rawToolChoice)
 	}
 	producer := fantasy.ProducerOf(API, d.req.Model)
 	for _, m := range d.req.Messages {
@@ -63,13 +81,23 @@ type requestDecoder struct {
 	req  *fantasy.Request
 	opts *Options
 	err  *fantasy.Error
-	// Raw passthrough covers declarations the neutral tools cannot express,
-	// including non-function tools, unknown members and mixed strictness.
-	rawTools         jsontext.Value
-	passthroughTools bool
-	toolsStrict      *bool
+	// rawTools is the wire tools array. foreignTools marks one holding a
+	// non-function tool fantasy cannot model, which forces raw passthrough.
+	rawTools     jsontext.Value
+	foreignTools bool
+	// Function tool strict is uniform: the wire has one switch per tool but
+	// Options.StrictTools has one per request, so disagreeing declarations
+	// are rejected rather than guessed.
+	strictSeen    bool
+	strictPresent bool
+	strictValue   bool
+	// tool_choice is kept raw when Request.Tools ends up empty, since the
+	// converter would otherwise omit it.
+	rawToolChoice jsontext.Value
+	hasToolChoice bool
 }
 
+//go:noinline // one shared error path keeps the many validation sites small
 func (d *requestDecoder) fail(param, msg string) {
 	if d.err == nil {
 		d.err = invalid(param, msg)
@@ -92,21 +120,22 @@ func (d *requestDecoder) request() {
 		case "tool_choice":
 			d.toolChoice()
 		case "temperature":
-			v := s.float()
-			d.req.Temperature = &v
+			d.req.Temperature = d.optFloat("temperature")
 		case "top_p":
-			v := s.float()
-			d.req.TopP = &v
+			d.req.TopP = d.optFloat("top_p")
 		case "max_tokens":
-			d.req.MaxTokens = int(s.int())
+			if v, ok := d.optInt("max_tokens"); ok {
+				d.req.MaxTokens = int(v)
+			}
 		case "max_completion_tokens":
-			d.req.MaxTokens = int(s.int())
-			d.opts.MaxCompletionTokens = true
+			if v, ok := d.optInt("max_completion_tokens"); ok {
+				d.req.MaxTokens = int(v)
+				d.opts.MaxCompletionTokens = true
+			}
 		case "stop":
 			d.stop()
 		case "parallel_tool_calls":
-			v := d.boolean()
-			d.opts.ParallelToolCalls = &v
+			d.opts.ParallelToolCalls = d.optBool("parallel_tool_calls")
 		case "stream", "stream_options":
 			d.topExtra(name)
 		case "reasoning_effort":
@@ -130,11 +159,70 @@ func (d *requestDecoder) topExtra(name string) {
 	d.req.Extra[name] = bytes.Clone(v)
 }
 
-func (d *requestDecoder) boolean() bool {
-	s := &d.s
-	v := s.peek() == 't'
-	s.skip()
-	return v
+// parseOptionalBool reads a boolean or null, reporting whether a value was
+// present and whether the JSON had the right type.
+func parseOptionalBool(raw []byte) (v, present, ok bool) {
+	switch string(raw) {
+	case "null":
+		return false, false, true
+	case "true":
+		return true, true, true
+	case "false":
+		return false, true, true
+	}
+	return false, false, false
+}
+
+func (d *requestDecoder) optFloat(name string) *float64 {
+	raw := d.s.skip()
+	if d.s.err != nil || string(raw) == "null" {
+		return nil
+	}
+	if c := raw[0]; c != '-' && (c < '0' || c > '9') {
+		d.fail(name, name+" must be a number or null")
+		return nil
+	}
+	v, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil {
+		d.fail(name, name+" must be a number or null")
+		return nil
+	}
+	return &v
+}
+
+func (d *requestDecoder) optBool(name string) *bool {
+	raw := d.s.skip()
+	if d.s.err != nil {
+		return nil
+	}
+	v, present, ok := parseOptionalBool(raw)
+	if !ok {
+		d.fail(name, name+" must be a boolean or null")
+		return nil
+	}
+	if !present {
+		return nil
+	}
+	return &v
+}
+
+func (d *requestDecoder) optInt(name string) (int64, bool) {
+	raw := d.s.skip()
+	if d.s.err != nil || string(raw) == "null" {
+		return 0, false
+	}
+	for _, c := range raw {
+		if c == '.' || c == 'e' || c == 'E' {
+			d.fail(name, name+" must be an integer or null")
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil {
+		d.fail(name, name+" must be an integer or null")
+		return 0, false
+	}
+	return n, true
 }
 
 func (d *requestDecoder) messages() {
@@ -166,8 +254,10 @@ func (d *requestDecoder) message(index int) {
 	var details []fantasy.Part
 	var calls []fantasy.Part
 	var callID string
+	var badMember string
 	for k := s.first(); k != nil; k = s.next() {
-		switch string(k) {
+		name := string(k)
+		switch name {
 		case "role":
 			role = s.str("")
 		case "content":
@@ -181,23 +271,60 @@ func (d *requestDecoder) message(index int) {
 			calls = d.assistantCalls(where+".tool_calls", d.req.Model)
 		case "tool_call_id":
 			callID = s.str("")
+		case "name", "refusal", "annotations", "function_call":
+			s.skip()
+			if badMember == "" {
+				badMember = name
+			}
 		default:
 			s.skip() // fantasy.Message has no Extra; see DecodeRequest.
 		}
 	}
+	if badMember != "" {
+		d.fail(where+"."+badMember, role+" message member "+badMember+" cannot be represented")
+		return
+	}
+	if serverContentHasType(content, PartRefusal) {
+		d.fail(where+".content", role+" message refusal content cannot be represented")
+		return
+	}
 	producer := fantasy.ProducerOf(API, d.req.Model)
 	switch role {
 	case RoleSystem, RoleDeveloper:
-		for _, p := range contentParts(content) {
-			if p.Kind == fantasy.PartText {
-				d.req.System = append(d.req.System, p)
+		if !hasContent || serverContentEmpty(content) {
+			d.fail(where+".content", role+" message content must not be empty")
+			return
+		}
+		parts := contentParts(content)
+		for _, p := range parts {
+			if p.Kind != fantasy.PartText {
+				d.fail(where+".content", role+" message content can only hold text")
+				return
 			}
 		}
+		d.req.System = append(d.req.System, parts...)
 	case RoleUser:
+		if !hasContent || serverContentEmpty(content) {
+			d.fail(where+".content", role+" message content must not be empty")
+			return
+		}
 		d.req.Messages = append(d.req.Messages, fantasy.Message{Role: fantasy.RoleUser, Parts: contentParts(content)})
 	case RoleAssistant:
-		var parts []fantasy.Part
+		hasOther := reasoning != "" || len(details) > 0 || len(calls) > 0
 		if hasContent {
+			for _, p := range contentParts(content) {
+				if p.Kind != fantasy.PartText {
+					d.fail(where+".content", "assistant message content can only hold text")
+					return
+				}
+			}
+		}
+		if serverContentEmpty(content) && !hasOther {
+			d.fail(where+".content", "assistant message requires content, reasoning, or tool calls")
+			return
+		}
+		var parts []fantasy.Part
+		if hasContent && !serverContentEmpty(content) {
 			parts = append(parts, contentParts(content)...)
 		}
 		if reasoning != "" {
@@ -209,6 +336,10 @@ func (d *requestDecoder) message(index int) {
 	case RoleTool:
 		if callID == "" {
 			d.fail(where+".tool_call_id", "tool message requires tool_call_id")
+			return
+		}
+		if !hasContent || serverContentEmpty(content) {
+			d.fail(where+".content", "tool message content must not be empty")
 			return
 		}
 		parts := contentParts(content)
@@ -223,115 +354,6 @@ func (d *requestDecoder) message(index int) {
 		s.fail(errSyntax)
 		d.fail(where+".role", "unknown message role "+role)
 	}
-}
-
-type serverContent struct {
-	Text  string
-	Parts []fantasy.Part
-}
-
-func contentParts(c serverContent) []fantasy.Part {
-	if c.Parts == nil {
-		return []fantasy.Part{fantasy.TextPart(c.Text)}
-	}
-	out := make([]fantasy.Part, len(c.Parts))
-	copy(out, c.Parts)
-	return out
-}
-
-func (d *requestDecoder) content(dst *serverContent, where string) {
-	s := &d.s
-	switch s.peek() {
-	case 'n':
-		s.skip()
-		dst.Parts = nil
-	case '"':
-		dst.Text = s.str("")
-	case '[':
-		dst.Parts = []fantasy.Part{}
-		i := 0
-		for ok := s.firstElem(); ok; ok = s.nextElem() {
-			d.contentPart(dst, where+"["+strconv.Itoa(i)+"]")
-			i++
-		}
-	default:
-		s.skip()
-		d.fail(where, "content must be a string, null, or an array")
-	}
-}
-
-func (d *requestDecoder) contentPart(c *serverContent, where string) {
-	s := &d.s
-	raw := bytes.Clone(s.skip())
-	if s.err != nil {
-		return
-	}
-	var sub scanner
-	sub.reset(raw)
-	var typ, text string
-	var image *ImageURL
-	for k := sub.first(); k != nil; k = sub.next() {
-		switch string(k) {
-		case "type":
-			typ = sub.str("")
-		case "text":
-			text = sub.str("")
-		case "image_url":
-			image = &ImageURL{}
-			for k := sub.first(); k != nil; k = sub.next() {
-				if string(k) == "url" {
-					image.URL = sub.str("")
-				} else {
-					sub.skip()
-				}
-			}
-		default:
-			sub.skip()
-		}
-	}
-	if sub.err != nil {
-		d.fail(where, "invalid content part")
-		return
-	}
-	switch typ {
-	case PartText, "":
-		c.Parts = append(c.Parts, fantasy.TextPart(text))
-	case PartImageURL:
-		if image == nil || image.URL == "" {
-			d.fail(where, "image_url part requires image_url.url")
-			return
-		}
-		f, err := decodeImage(image.URL)
-		if err != nil {
-			d.fail(where, err.Error())
-			return
-		}
-		c.Parts = append(c.Parts, fantasy.FilePart(f.MediaType, f.Data))
-		c.Parts[len(c.Parts)-1].File.URL = f.URL
-	default:
-		c.Parts = append(c.Parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: fantasy.ProducerOf(API, d.req.Model), Type: typ, Data: raw}})
-	}
-}
-
-func decodeImage(raw string) (*fantasy.File, error) {
-	if !strings.HasPrefix(raw, "data:") {
-		return &fantasy.File{URL: raw}, nil
-	}
-	meta, data, ok := strings.Cut(raw[5:], ",")
-	mt := strings.TrimSuffix(meta, ";base64")
-	// A media type with an empty type or subtype ("/", "image/", "text/")
-	// parses here but no content part can carry it out again, so refuse it
-	// at the edge: a gateway should answer 400, not decode a request it
-	// cannot forward.
-	t, sub, found := strings.Cut(mt, "/")
-	if !ok || !strings.HasSuffix(meta, ";base64") || !found || t == "" || sub == "" {
-		return nil, strconv.ErrSyntax
-	}
-	b, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		return nil, err
-	}
-	return &fantasy.File{MediaType: strings.TrimSuffix(meta, ";base64"), Data: b}, nil
 }
 
 func (d *requestDecoder) assistantCalls(where, model string) []fantasy.Part {
@@ -463,48 +485,82 @@ func (d *requestDecoder) stop() {
 }
 
 func (d *requestDecoder) toolChoice() {
-	s := &d.s
-	if s.peek() == '"' {
-		d.req.ToolChoice.Mode = toolChoiceMode(s.str(""))
+	raw := bytes.Clone(d.s.skip())
+	if d.s.err != nil {
 		return
 	}
-	var typ string
-	for k := s.first(); k != nil; k = s.next() {
-		switch string(k) {
-		case "type":
-			typ = s.str("")
-		case "function":
-			for k := s.first(); k != nil; k = s.next() {
-				if string(k) == "name" {
-					d.req.ToolChoice.Name = s.str("")
-				} else {
-					s.skip()
-				}
-			}
+	var s scanner
+	s.reset(raw)
+	switch s.peek() {
+	case 'n':
+		s.skip()
+		return // null: unset, like absent
+	case '"':
+		switch mode := s.str(""); mode {
+		case ToolChoiceAuto:
+			d.req.ToolChoice.Mode = fantasy.ToolAuto
+		case ToolChoiceNone:
+			d.req.ToolChoice.Mode = fantasy.ToolNone
+		case ToolChoiceRequired:
+			d.req.ToolChoice.Mode = fantasy.ToolRequired
 		default:
-			s.skip()
+			d.fail("tool_choice", "unknown tool_choice "+mode)
+			return
 		}
-	}
-	if d.req.ToolChoice.Name != "" && (typ == "" || typ == "function") {
-		d.req.ToolChoice.Mode = fantasy.ToolNamed
-	} else {
-		d.req.ToolChoice.Mode = toolChoiceMode(typ)
-	}
-}
-
-func toolChoiceMode(s string) fantasy.ToolChoiceMode {
-	switch s {
-	case ToolChoiceNone:
-		return fantasy.ToolNone
-	case ToolChoiceRequired:
-		return fantasy.ToolRequired
-	case ToolChoiceAuto:
-		return fantasy.ToolAuto
-	case "function":
-		return fantasy.ToolNamed
+	case '{':
+		var typ, name string
+		var hasName bool
+		for k := s.first(); k != nil; k = s.next() {
+			switch string(k) {
+			case "type":
+				typ = s.str("")
+			case "function":
+				if s.peek() != '{' {
+					s.skip()
+					d.fail("tool_choice", "tool_choice.function must be an object")
+					return
+				}
+				for k := s.first(); k != nil; k = s.next() {
+					switch string(k) {
+					case "name":
+						name = s.str("")
+						hasName = true
+					default:
+						s.skip()
+						d.fail("tool_choice", "unknown tool_choice.function member")
+						return
+					}
+				}
+			default:
+				s.skip()
+				d.fail("tool_choice", "unknown tool_choice member "+string(k))
+				return
+			}
+		}
+		switch typ {
+		case "function":
+			if !hasName || name == "" {
+				d.fail("tool_choice", "named tool_choice requires function.name")
+				return
+			}
+			d.req.ToolChoice.Mode = fantasy.ToolNamed
+			d.req.ToolChoice.Name = name
+		case ToolChoiceAuto:
+			d.req.ToolChoice.Mode = fantasy.ToolAuto
+		case ToolChoiceNone:
+			d.req.ToolChoice.Mode = fantasy.ToolNone
+		case ToolChoiceRequired:
+			d.req.ToolChoice.Mode = fantasy.ToolRequired
+		default:
+			d.fail("tool_choice", "unsupported tool_choice type "+typ)
+			return
+		}
 	default:
-		return fantasy.ToolAuto
+		s.skip()
+		d.fail("tool_choice", "tool_choice must be a string, object, or null")
+		return
 	}
+	d.rawToolChoice, d.hasToolChoice = raw, true
 }
 
 func (d *requestDecoder) reasoningEffort() {
@@ -559,9 +615,15 @@ func (d *requestDecoder) responseFormat() {
 				case "schema":
 					out.Schema = bytes.Clone(s.skip())
 				case "strict":
-					v := s.peek() == 't'
-					s.skip()
-					strict = &v
+					v, present, ok := parseOptionalBool(s.skip())
+					if !ok {
+						d.fail("response_format.json_schema.strict", "strict must be a boolean or null")
+						return
+					}
+					strict = nil
+					if present {
+						strict = &v
+					}
 				case "description":
 					s.skip()
 					passthrough = true // OutputSchema has no description field.
@@ -580,7 +642,7 @@ func (d *requestDecoder) responseFormat() {
 		return
 	}
 	d.req.Output = &out
-	d.opts.StrictTools = strict
+	d.opts.StrictOutput = strict
 	if passthrough {
 		d.topExtraValue("response_format", raw)
 	}
@@ -590,12 +652,18 @@ func (d *requestDecoder) tools(raw []byte) {
 	var s scanner
 	s.reset(raw)
 	if s.peek() != '[' {
+		s.skip()
 		d.fail("tools", "tools must be an array")
 		return
 	}
 	i := 0
 	for ok := s.firstElem(); ok; ok = s.nextElem() {
 		where := "tools[" + strconv.Itoa(i) + "]"
+		if s.peek() != '{' {
+			s.skip()
+			d.fail("tools", where+" must be an object")
+			return
+		}
 		var typ string
 		var spec fantasy.ToolSpec
 		var functionRaw []byte
@@ -604,18 +672,37 @@ func (d *requestDecoder) tools(raw []byte) {
 			case "type":
 				typ = s.str("")
 			case "function":
+				if s.peek() != '{' {
+					s.skip()
+					d.fail("tools", where+".function must be an object")
+					return
+				}
 				functionRaw = bytes.Clone(s.skip())
-				d.function(functionRaw, &spec, where)
 			default:
-				s.skip()
-				d.passthroughTools = true
+				// Unknown outer members travel per tool in ToolSpec.Extra.
+				v := bytes.Clone(s.skip())
+				if spec.Extra == nil {
+					spec.Extra = make(map[string]jsontext.Value)
+				}
+				spec.Extra[string(k)] = v
 			}
 		}
 		if typ != "" && typ != "function" {
-			d.passthroughTools = true
-		} else {
-			d.req.Tools = append(d.req.Tools, spec)
+			// A foreign tool type forces raw passthrough; function tools in
+			// the same array still fill Request.Tools for introspection.
+			d.foreignTools = true
+			i++
+			continue
 		}
+		if functionRaw == nil {
+			d.fail("tools", where+" requires a function object")
+			return
+		}
+		d.function(functionRaw, &spec, where)
+		if d.err != nil {
+			return
+		}
+		d.req.Tools = append(d.req.Tools, spec)
 		i++
 	}
 }
@@ -623,6 +710,7 @@ func (d *requestDecoder) tools(raw []byte) {
 func (d *requestDecoder) function(raw []byte, spec *fantasy.ToolSpec, where string) {
 	var s scanner
 	s.reset(raw)
+	var strictPresent, strictValue bool
 	for k := s.first(); k != nil; k = s.next() {
 		switch string(k) {
 		case "name":
@@ -630,24 +718,43 @@ func (d *requestDecoder) function(raw []byte, spec *fantasy.ToolSpec, where stri
 		case "description":
 			spec.Description = s.str("")
 		case "parameters":
-			spec.Schema = bytes.Clone(s.skip())
-		case "strict":
-			// The common all-tools setting is recovered from the first
-			// declaration. Non-uniform declarations are handled after decode
-			// by retaining the raw tools array rather than guessing.
-			v := s.peek() == 't'
-			s.skip()
-			if d.toolsStrict == nil {
-				d.toolsStrict = &v
-			} else if *d.toolsStrict != v {
-				d.passthroughTools = true
+			switch s.peek() {
+			case 'n':
+				s.skip()
+			case '{':
+				spec.Schema = bytes.Clone(s.skip())
+			default:
+				s.skip()
+				d.fail("tools", where+".function.parameters must be an object")
+				return
 			}
+		case "strict":
+			v, present, ok := parseOptionalBool(s.skip())
+			if !ok {
+				d.fail("tools", where+".function.strict must be a boolean or null")
+				return
+			}
+			strictValue, strictPresent = v, present
 		default:
+			// No carrier for members inside function; dropped (see DecodeRequest).
 			s.skip()
-			d.passthroughTools = true
 		}
 	}
-	if spec.Name == "" || len(spec.Schema) == 0 {
-		d.fail(where+".function", "function tool requires name and parameters")
+	if d.strictSeen {
+		if d.strictPresent != strictPresent || strictPresent && d.strictValue != strictValue {
+			d.fail("tools", "tools disagree on function.strict; Options.StrictTools is one switch per request")
+			return
+		}
+	} else {
+		d.strictSeen = true
+		d.strictPresent = strictPresent
+		d.strictValue = strictValue
+	}
+	if spec.Name == "" {
+		d.fail("tools", where+".function requires a non-empty name")
+		return
+	}
+	if len(spec.Schema) == 0 {
+		spec.Schema = jsontext.Value(`{"type":"object"}`)
 	}
 }

@@ -179,3 +179,30 @@ func BenchmarkEventsTags(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(len(deltas)), "ns/delta")
 }
+
+// BenchmarkStreamChunks measures the server stream encoder on a fixed
+// event sequence: 1000 text deltas and 1000 tool argument deltas.
+func BenchmarkStreamChunks(b *testing.B) {
+	evs := make([]fantasy.Event, 0, 2005)
+	evs = append(evs,
+		fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "x", Model: "m"}},
+		fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+	)
+	for i := 0; i < 1000; i++ {
+		evs = append(evs, fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "token "})
+	}
+	evs = append(evs, fantasy.Event{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "f"}}})
+	for i := 0; i < 1000; i++ {
+		evs = append(evs, fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: `{"a":1,"b":[1,2,3],`})
+	}
+	evs = append(evs, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop, Usage: &fantasy.Usage{InputTokens: 1, OutputTokens: 2}})
+	b.ReportAllocs()
+	for b.Loop() {
+		e := NewStreamEncoder(io.Discard, StreamOptions{ID: "x", Usage: true})
+		for _, ev := range evs {
+			if err := e.Event(ev); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}

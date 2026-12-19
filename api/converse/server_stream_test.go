@@ -34,31 +34,12 @@ func (r bodyRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(bytes.NewReader(r.body)), Request: req}, nil
 }
 
-// eventTypeOf names the event a payload carries, which the eventstream
-// header would name on the wire.
-func eventTypeOf(p []byte) string {
-	switch {
-	case bytes.Contains(p, []byte(`"role"`)):
-		return EventMessageStart
-	case bytes.Contains(p, []byte(`"start"`)):
-		return EventContentBlockStart
-	case bytes.Contains(p, []byte(`"delta"`)):
-		return EventContentBlockDelta
-	case bytes.Contains(p, []byte(`"stopReason"`)):
-		return EventMessageStop
-	case bytes.Contains(p, []byte(`"usage"`)):
-		return EventMetadata
-	default:
-		return EventContentBlockStop
-	}
-}
-
-// encodeEvents encodes events into payloads, taking Start and Finish through
-// their methods.
-func encodeEvents(t *testing.T, e *StreamEncoder, events []fantasy.Event) [][]byte {
+// encodeEvents encodes events into labelled events, taking Start and Finish
+// through their methods.
+func encodeEvents(t *testing.T, e *StreamEncoder, events []fantasy.Event) []StreamEvent {
 	t.Helper()
-	var out [][]byte
-	add := func(ps [][]byte, err error) {
+	var out []StreamEvent
+	add := func(ps []StreamEvent, err error) {
 		if err != nil {
 			t.Fatalf("encoding: %v", err)
 		}
@@ -70,12 +51,12 @@ func encodeEvents(t *testing.T, e *StreamEncoder, events []fantasy.Event) [][]by
 			if ev.Info == nil {
 				t.Fatal("start event without info")
 			}
-			p, err := e.Start(*ev.Info)
+			se, err := e.Start(*ev.Info)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p != nil {
-				out = append(out, p)
+			if se.Payload != nil {
+				out = append(out, se)
 			}
 		case fantasy.EventFinish:
 			ps, err := e.Finish(ev)
@@ -88,11 +69,21 @@ func encodeEvents(t *testing.T, e *StreamEncoder, events []fantasy.Event) [][]by
 	return out
 }
 
-// streamModel answers a request with payloads as ConverseStream events.
-func streamModel(payloads [][]byte) *Client {
-	evs := make([]ev, len(payloads))
-	for i, p := range payloads {
-		evs[i] = ev{eventTypeOf(p), string(p)}
+// payloadJSON is the JSON of labelled events, for tests that compare bytes.
+func payloadJSON(events []StreamEvent) [][]byte {
+	out := make([][]byte, len(events))
+	for i, e := range events {
+		out[i] = e.Payload
+	}
+	return out
+}
+
+// streamModel answers a request with labelled events as ConverseStream
+// events.
+func streamModel(events []StreamEvent) *Client {
+	evs := make([]ev, len(events))
+	for i, e := range events {
+		evs[i] = ev{e.Type, string(e.Payload)}
 	}
 	src := &source{evs: evs}
 	return &Client{
@@ -109,11 +100,11 @@ func (payloadRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}, "X-Amzn-Requestid": {"rid"}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 }
 
-// readBack feeds payloads through the client and returns the events, failing
-// on an unexpected error.
-func readBack(t *testing.T, payloads [][]byte, model string) []fantasy.Event {
+// readBack feeds labelled events through the client and returns the events,
+// failing on an unexpected error.
+func readBack(t *testing.T, events []StreamEvent, model string) []fantasy.Event {
 	t.Helper()
-	evs, err := readStream(t, streamModel(payloads), model)
+	evs, err := readStream(t, streamModel(events), model)
 	if err != nil {
 		t.Fatalf("client rejected the stream: %v", err)
 	}
@@ -220,9 +211,10 @@ func TestServerStreamTextAndUsage(t *testing.T) {
 		`{"stopReason":"end_turn"}`,
 		`{"usage":{"inputTokens":10,"outputTokens":2,"totalTokens":112,"cacheReadInputTokens":100}}`,
 	}
+	wantTypes := []string{EventMessageStart, EventContentBlockDelta, EventContentBlockDelta, EventContentBlockStop, EventMessageStop, EventMetadata}
 	for i, w := range want {
-		if string(payloads[i]) != w {
-			t.Errorf("payload %d: got %s, want %s", i, payloads[i], w)
+		if string(payloads[i].Payload) != w || payloads[i].Type != wantTypes[i] {
+			t.Errorf("event %d: got %s %s, want %s %s", i, payloads[i].Type, payloads[i].Payload, wantTypes[i], w)
 		}
 	}
 	checkStreamEvents(t, events, readBack(t, payloads, "m"))
@@ -248,7 +240,7 @@ func TestServerStreamReasoningAndParallelTools(t *testing.T) {
 	}
 	e := NewStreamEncoder(StreamOptions{})
 	payloads := encodeEvents(t, e, events)
-	all := string(bytes.Join(payloads, []byte("\n")))
+	all := string(bytes.Join(payloadJSON(payloads), []byte("\n")))
 	for _, want := range []string{
 		`{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"let me "}}}`,
 		`{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"think"}}}`,
@@ -286,7 +278,7 @@ func TestServerStreamInvalidToolCall(t *testing.T) {
 	}
 	e := NewStreamEncoder(StreamOptions{})
 	payloads := encodeEvents(t, e, events)
-	all := string(bytes.Join(payloads, []byte("\n")))
+	all := string(bytes.Join(payloadJSON(payloads), []byte("\n")))
 	if strings.Count(all, `"toolUse":{"input"`) != 1 || !strings.Contains(all, `"stopReason":"max_tokens"`) || strings.Contains(all, `"contentBlockIndex":0}`) {
 		t.Errorf("cut call payloads:\n%s", all)
 	}
@@ -316,7 +308,7 @@ func TestServerStreamSplitUTF8(t *testing.T) {
 	}
 	e := NewStreamEncoder(StreamOptions{})
 	payloads := encodeEvents(t, e, events)
-	all := string(bytes.Join(payloads, []byte("\n")))
+	all := string(bytes.Join(payloadJSON(payloads), []byte("\n")))
 	if strings.Contains(all, "\uFFFD") || strings.Contains(all, `\ufffd`) {
 		t.Errorf("a split rune was replaced:\n%s", all)
 	}
@@ -372,7 +364,7 @@ func TestServerStreamEmptyProviderAndBadEvents(t *testing.T) {
 	e := NewStreamEncoder(StreamOptions{})
 	payloads := encodeEvents(t, e, events)
 	if got := len(payloads); got != 3 { // messageStart, messageStop, metadata
-		t.Errorf("empty/provider stream wrote %d payloads: %q", got, payloads)
+		t.Errorf("empty/provider stream wrote %d payloads: %q", got, payloadJSON(payloads))
 	}
 	if g := gather(t, readBack(t, payloads, "m")); len(g.Message.Parts) != 0 || g.Finish != fantasy.FinishStop {
 		t.Errorf("empty/provider stream: %+v", g)
@@ -402,7 +394,7 @@ func TestServerStreamEmptyProviderAndBadEvents(t *testing.T) {
 
 func TestServerStreamFailAndSticky(t *testing.T) {
 	e := NewStreamEncoder(StreamOptions{})
-	var payloads [][]byte
+	var payloads []StreamEvent
 	for _, ev := range []fantasy.Event{
 		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
@@ -418,8 +410,8 @@ func TestServerStreamFailAndSticky(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(failPayload) != `{"message":"Too many requests","__type":"ThrottlingException"}` {
-		t.Errorf("fail payload %s", failPayload)
+	if string(failPayload.Payload) != `{"message":"Too many requests","__type":"ThrottlingException"}` || failPayload.Type != "throttlingException" {
+		t.Errorf("fail event %s %s", failPayload.Type, failPayload.Payload)
 	}
 	// Failed is sticky.
 	for _, call := range []func() error{
@@ -438,7 +430,7 @@ func TestServerStreamFailAndSticky(t *testing.T) {
 	// The client sees the error when the adapter reports it.
 	var prefix []ev
 	for _, p := range payloads {
-		prefix = append(prefix, ev{eventTypeOf(p), string(p)})
+		prefix = append(prefix, ev{p.Type, string(p.Payload)})
 	}
 	src := &source{evs: prefix, err: &fantasy.Error{Kind: fantasy.ErrRateLimit, API: API, Code: "ThrottlingException", Message: "Too many requests"}}
 	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: payloadRT{}}}, Adapter: Adapter{Events: func(*http.Response) sse.Source { return src }}}
@@ -486,7 +478,7 @@ func TestServerStreamMetadataTrace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		meta := string(ps[len(ps)-1])
+		meta := string(ps[len(ps)-1].Payload)
 		if strings.Contains(meta, `"trace"`) != on {
 			t.Errorf("Trace=%v: metadata %s", on, meta)
 		}
@@ -609,7 +601,7 @@ func TestEncodeErrorKinds(t *testing.T) {
 		{fantasy.ErrNotFound, 404, "ResourceNotFoundException"},
 		{fantasy.ErrContentFilter, 400, "ValidationException"},
 		{fantasy.ErrReasoningRejected, 400, "ValidationException"},
-		{fantasy.ErrCanceled, 499, "ModelTimeoutException"},
+		{fantasy.ErrCanceled, 499, "OperationCanceledException"},
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
 			body, status, err := EncodeError(fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\""}))

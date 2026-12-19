@@ -9,7 +9,7 @@ import (
 // TestEventAfterMessageStop pins the fuzz finding: content after messageStop
 // must not reopen the finished message.
 func TestEventAfterMessageStop(t *testing.T) {
-	events := []StreamEvent{
+	events := []wireEvent{
 		{Type: EventMessageStop, StopReason: "end_turn"},
 		{Type: EventContentBlockDelta, Delta: BlockDelta{Text: "0"}},
 	}

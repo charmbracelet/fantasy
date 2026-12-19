@@ -38,9 +38,9 @@ func readBytes(d *jsontext.Decoder, scratch *[]byte) ([]byte, error) {
 // client uses. Type is left as the caller set it. capture is
 // Options.CaptureExtra: it copies unmodeled members into infoExtra for
 // ResponseInfo.Extra; off skips them unread.
-func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
+func (e *wireEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 	typ := e.Type
-	*e = StreamEvent{Type: typ}
+	*e = wireEvent{Type: typ}
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "contentBlockIndex":
@@ -167,7 +167,7 @@ type eventDecoder struct {
 	capture bool // Options.CaptureExtra
 }
 
-func (x *eventDecoder) decode(typ string, data []byte, e *StreamEvent) error {
+func (x *eventDecoder) decode(typ string, data []byte, e *wireEvent) error {
 	// bb aliases data; every string decoded from it is copied before
 	// decode returns.
 	x.bb = *bytes.NewBuffer(data)

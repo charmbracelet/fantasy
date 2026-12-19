@@ -179,7 +179,7 @@ var budgets = map[string]int64{
 	"core":                  36 << 10,  // measured 35.17 KiB after ItemID/Extra
 	"chatcompletions":       348 << 10, // measured 343 KiB with the server codec's repeated-member check; 5 KiB headroom
 	"messages":              340 << 10, // measured 333 KiB with the reasoning hold, source union checks and repeated-member check
-	"bedrock":               364 << 10, // messages + eventstream + adapter; measured 362.87 KiB with citations and Extra
+	"bedrock":               364 << 10, // messages + eventstream + adapter; measured 364.25 KiB with the OperationCanceledException classifier
 	"bedrock-chat":          356 << 10, // chatcompletions + NewChatCompletions; measured 346 KiB on the CI macOS runner, with headroom
 	"converse":              360 << 10, // converse + eventstream + bedrock.NewConverse; measured 350 KiB with the server codec helpers linked, with headroom
 	"generatecontent":       372 << 10, // measured 362 KiB with the server codec helpers; 10 KiB of headroom
@@ -193,7 +193,7 @@ var budgets = map[string]int64{
 	"server":                452 << 10, // chatcompletions + server codec; measured 444 KiB with the repeated-member check
 	"serverresponses":       532 << 10, // responses + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 522 KiB (145 over responses), with headroom
 	"servergeneratecontent": 528 << 10, // generatecontent + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 507 KiB on the CI runner (146 over generatecontent), with headroom
-	"serverconverse":        528 << 10, // converse + eventstream writer + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 512 KiB (162 over converse), with headroom
+	"serverconverse":        528 << 10, // converse + eventstream writer + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 518.43 KiB (168 over converse) with labelled StreamEvents and the part-lifecycle checks, with headroom
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

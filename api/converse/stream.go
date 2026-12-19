@@ -94,7 +94,7 @@ func (s *stream) start(yield func(fantasy.Event, error) bool) bool {
 }
 
 // handle processes one event and reports whether to keep going.
-func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) bool {
+func (s *stream) handle(e *wireEvent, yield func(fantasy.Event, error) bool) bool {
 	if s.capture {
 		jsonr.MergeInfo(&s.extra, e.infoExtra, true)
 	}
@@ -187,7 +187,7 @@ func (s *stream) open(b *block, kind fantasy.PartKind, yield func(fantasy.Event,
 	return yield(fantasy.Event{Kind: fantasy.EventPartStart, Index: b.part, Part: p}, nil)
 }
 
-func (s *stream) delta(e *StreamEvent, yield func(fantasy.Event, error) bool) bool {
+func (s *stream) delta(e *wireEvent, yield func(fantasy.Event, error) bool) bool {
 	b := s.block(e.ContentBlockIndex)
 	if b == nil {
 		return false
@@ -311,7 +311,7 @@ func (s *stream) finish(yield func(fantasy.Event, error) bool) {
 func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 	var (
 		dec = eventDecoder{capture: s.capture}
-		ev  StreamEvent
+		ev  wireEvent
 	)
 	ka, _ := src.(sse.Commenter)
 	for src.Next() {
@@ -375,14 +375,14 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 	if s.capture {
 		jsonr.MergeInfo(&s.extra, r.Extra, true)
 	}
-	var ev StreamEvent
+	var ev wireEvent
 	emit := func(typ string, i int) bool {
 		ev.Type, ev.ContentBlockIndex = typ, i
 		ok := s.handle(&ev, yield)
 		if !ok && s.err != nil {
 			yield(fantasy.Event{}, s.fail(s.err))
 		}
-		ev = StreamEvent{}
+		ev = wireEvent{}
 		return ok
 	}
 	ev.Role = r.Output.Message.Role

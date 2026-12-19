@@ -30,16 +30,16 @@ func FuzzStreamEvent(f *testing.F) {
 		f.Add([]byte(e.data))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		var ref StreamEvent
+		var ref wireEvent
 		refErr := json.Unmarshal(data, &ref)
 		var dec eventDecoder
-		var got StreamEvent
+		var got wireEvent
 		err := dec.decode(EventContentBlockDelta, data, &got)
 		if refErr != nil {
 			// Both directions: the hand decoder must reject what the
 			// reference rejects, except duplicate names, which it takes
 			// (AllowDuplicateNames).
-			var dup StreamEvent
+			var dup wireEvent
 			dupErr := json.Unmarshal(data, &dup, jsontext.AllowDuplicateNames(true))
 			if dupErr == nil && err != nil {
 				t.Fatalf("reference ok with duplicate names allowed, hand decoder failed: %v\n%s", err, data)
@@ -50,7 +50,7 @@ func FuzzStreamEvent(f *testing.F) {
 				// because proxies send those. Rewriting must satisfy the
 				// reference and change nothing the hand decoder reads.
 				wholeNumbers(t, data, refErr, func(b []byte) (any, error) {
-					var w StreamEvent
+					var w wireEvent
 					var wd eventDecoder
 					return w, wd.decode(EventContentBlockDelta, b, &w)
 				}, func(a, b any) bool { return reflect.DeepEqual(a, b) })
@@ -170,7 +170,7 @@ func wholeNumbers(t *testing.T, data []byte, refErr error, decode func([]byte) (
 	if err != nil {
 		t.Fatalf("reference rejects (%v), hand decoder accepts, and no whole-number reading explains it: %v\n%s", refErr, err, data)
 	}
-	var w StreamEvent
+	var w wireEvent
 	if werr := json.Unmarshal(norm, &w); werr != nil {
 		t.Fatalf("reference still rejects the whole-number form (%v): %v\n%s -> %s", werr, refErr, data, norm)
 	}

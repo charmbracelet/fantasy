@@ -193,7 +193,7 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 				members-- // an absent member
 				return
 			}
-			if value := d.raw(); value.Kind() != '{' || len(value) != 2 {
+			if value := d.raw(); !emptyObject(value) {
 				d.fail(d.at, member+" is a member whose presence is the value: it must be an empty object")
 				return
 			}
@@ -249,6 +249,21 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 		return
 	}
 	d.req.ToolChoice.Mode = mode
+}
+
+// emptyObject reports whether v is an object with no members. v is valid
+// JSON from the decoder, so only whitespace can sit between the braces of
+// an empty one ({ } is as empty as {}).
+func emptyObject(v jsontext.Value) bool {
+	if v.Kind() != '{' {
+		return false
+	}
+	for _, c := range v[1 : len(v)-1] {
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			return false
+		}
+	}
+	return true
 }
 
 // outputConfig decodes a JSON schema output format. Anything else (another
@@ -387,6 +402,9 @@ func (d *requestDecoder) derived(member string) bool {
 						d.fail(d.at, "unsupported reasoningConfig type "+typ)
 					}
 				case "maxReasoningEffort":
+					if d.null() {
+						return // null is an absent effort
+					}
 					level := d.str()
 					if e := decodeEffort(level); effortLevel(e) != level {
 						d.fail(d.at, "unsupported maxReasoningEffort "+level)
@@ -401,6 +419,9 @@ func (d *requestDecoder) derived(member string) bool {
 		}
 	case familyGPTOSS:
 		if member == "reasoning_effort" {
+			if d.null() {
+				return true // null is an absent effort
+			}
 			level := d.str()
 			if e := decodeEffort(level); effortLevel(e) != level {
 				d.fail(d.at, "unsupported reasoning_effort "+level)
@@ -423,7 +444,9 @@ func (d *requestDecoder) thinking() {
 		case "type":
 			typ = d.str()
 		case "budget_tokens":
-			budget, hasBudget = d.integer()
+			if !d.null() { // null is an absent budget
+				budget, hasBudget = d.integer()
+			}
 		default:
 			d.fail(d.at, "thinking member "+member+" cannot be represented")
 		}
@@ -446,8 +469,11 @@ func (d *requestDecoder) thinking() {
 	}
 }
 
-// topK reads an integer top_k.
+// topK reads an integer top_k; null leaves the option unset.
 func (d *requestDecoder) topK(where string) {
+	if d.null() {
+		return
+	}
 	if n, ok := d.integer(); ok && d.err == nil {
 		if n > 1<<31 || n < 0 {
 			d.fail(where, "top_k must not be negative")

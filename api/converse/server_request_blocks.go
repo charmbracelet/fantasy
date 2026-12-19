@@ -617,7 +617,7 @@ func (d *requestDecoder) file(where string, v jsontext.Value, image bool) *fanta
 	if image {
 		f.Name = ""
 		f.MediaType = "image/" + format
-		if imageFormat(f.MediaType) != format {
+		if format == "" || imageFormat(f.MediaType) != format {
 			d.fail(where+".format", "unsupported image format "+format)
 			return nil
 		}

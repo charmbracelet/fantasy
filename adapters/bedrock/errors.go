@@ -27,6 +27,10 @@ func exceptionKind(code, message string) fantasy.ErrorKind {
 		return fantasy.ErrRateLimit
 	case "serviceunavailable", "modelnotready":
 		return fantasy.ErrOverloaded
+	case "operationcanceled":
+		// The operation was canceled, by the caller: a retry would run a
+		// request nobody asked for. Not a timeout, which is retryable.
+		return fantasy.ErrCanceled
 	case "modelstreamerror", "internalserver", "modeltimeout", "internalfailure",
 		"modelerror": // 424: the model failed upstream; a retry may succeed
 		return fantasy.ErrTransient

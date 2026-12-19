@@ -9,14 +9,14 @@ func TestSlowRejectsTrailing(t *testing.T) {
 	const base = `{"stopReason":"end_turn"}`
 	for _, suffix := range []string{" x", "}", "~", "\x00", " {}", "null", " 1", "[DONE]"} {
 		var x eventDecoder
-		var e StreamEvent
+		var e wireEvent
 		if err := x.decode(EventMessageStop, []byte(base+suffix), &e); err == nil {
 			t.Errorf("slow path accepted trailing data %q", suffix)
 		}
 	}
 	// Trailing whitespace alone is fine.
 	var x eventDecoder
-	var e StreamEvent
+	var e wireEvent
 	if err := x.decode(EventMessageStop, []byte(base+"  \n"), &e); err != nil {
 		t.Errorf("trailing whitespace rejected: %v", err)
 	}

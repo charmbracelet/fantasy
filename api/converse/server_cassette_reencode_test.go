@@ -118,17 +118,18 @@ func readEvents(t *testing.T, body []byte, model string, header http.Header, cty
 	return out
 }
 
-// encodeRecorded writes events back as eventstream frames.
+// encodeRecorded writes events back as eventstream frames, under the
+// encoder's own :event-type labels.
 func encodeRecorded(t *testing.T, events []fantasy.Event) []byte {
 	t.Helper()
 	e := converse.NewStreamEncoder(converse.StreamOptions{})
 	var body []byte
-	add := func(ps [][]byte, err error) {
+	add := func(ps []converse.StreamEvent, err error) {
 		if err != nil {
 			t.Fatalf("encoding: %v", err)
 		}
 		for _, p := range ps {
-			body = append(body, eventFrame(eventTypeOf(p), p)...)
+			body = append(body, eventFrame(p.Type, p.Payload)...)
 		}
 	}
 	for _, ev := range events {
@@ -141,8 +142,8 @@ func encodeRecorded(t *testing.T, events []fantasy.Event) []byte {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p != nil {
-				add([][]byte{p}, nil)
+			if p.Payload != nil {
+				add([]converse.StreamEvent{p}, nil)
 			}
 		case fantasy.EventFinish:
 			ps, err := e.Finish(ev)
@@ -153,24 +154,6 @@ func encodeRecorded(t *testing.T, events []fantasy.Event) []byte {
 		}
 	}
 	return body
-}
-
-// eventTypeOf names the eventstream :event-type a payload implies.
-func eventTypeOf(p []byte) string {
-	switch {
-	case bytes.Contains(p, []byte(`"role"`)):
-		return converse.EventMessageStart
-	case bytes.Contains(p, []byte(`"start"`)):
-		return converse.EventContentBlockStart
-	case bytes.Contains(p, []byte(`"delta"`)):
-		return converse.EventContentBlockDelta
-	case bytes.Contains(p, []byte(`"stopReason"`)):
-		return converse.EventMessageStop
-	case bytes.Contains(p, []byte(`"usage"`)):
-		return converse.EventMetadata
-	default:
-		return converse.EventContentBlockStop
-	}
 }
 
 // eventFrame writes one AWS eventstream message.

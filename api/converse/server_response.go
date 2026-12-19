@@ -107,6 +107,25 @@ type serverErr struct {
 // and is kept; any other error text (dial addresses, URLs with credentials,
 // causes) stays inside the gateway. The AWS exception in __type is the one
 // the Bedrock adapter classifies back to the same kind where one exists.
+//
+// The envelope is shaped so that the Bedrock client reads the error back as
+// it went in where the wire has a name for it:
+//
+//   - A canceled request goes out as OperationCanceledException (499) and
+//     reads back as ErrCanceled, which is never retried: cancellation is the
+//     caller's decision, not a failure a retry could fix.
+//
+// Known losses:
+//
+//   - A deadline (context.DeadlineExceeded) goes out as ModelTimeoutException
+//     (408): it is the upstream request that timed out, not the caller
+//     canceling. It reads back as ErrTransient, which a client may retry.
+//   - ErrUnknown goes out as internalServerException (500) and reads back as
+//     ErrTransient: the envelope has no name for a failure of no known kind.
+//   - A content filter or a rejected reasoning signature goes out as
+//     ValidationException (400) and reads back as ErrInvalidRequest: Bedrock
+//     names no exception for them. A context overflow reads back as itself
+//     only when the message carries the API's own words for it.
 func EncodeError(err error) (body []byte, status int, err2 error) {
 	d, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(d.Message))}}
@@ -143,7 +162,10 @@ func serverError(err error) (serverErr, int) {
 	case fantasy.ErrNotFound:
 		status, d.Type = 404, "ResourceNotFoundException"
 	case fantasy.ErrCanceled:
-		status, d.Type = 499, "ModelTimeoutException"
+		// Its own name, not ModelTimeoutException: the Bedrock classifier
+		// reads a timeout back as retryable, and a canceled request must
+		// not be retried.
+		status, d.Type = 499, "OperationCanceledException"
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		status, d.Type = 408, "ModelTimeoutException"

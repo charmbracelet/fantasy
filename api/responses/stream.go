@@ -46,6 +46,7 @@ type stream struct {
 
 	started  bool
 	producer string
+	extra    map[string]jsontext.Value // bounded response-level members so far
 	items    []item
 	nparts   int
 	calls    int
@@ -64,13 +65,21 @@ func (s *stream) start(yield func(fantasy.Event, error) bool, id, model string) 
 	}
 	s.started = true
 	s.producer = fantasy.ProducerOf(API, cmp.Or(s.model, model))
-	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: id, Model: cmp.Or(model, s.model), Header: s.header}}, nil)
+	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: id, Model: cmp.Or(model, s.model), Header: s.header, Extra: jsonr.CloneInfo(s.extra)}}, nil)
+}
+
+// noteResponse merges a response object's bounded top-level members into
+// the stream's response-level Extra.
+func (s *stream) noteResponse(r *Response) {
+	jsonr.MergeInfo(&s.extra, r.infoExtra, true)
+	jsonr.MergeInfo(&s.extra, r.Extra, true)
 }
 
 // handle processes one event and reports whether to keep going.
 func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) bool {
 	switch e.Type {
 	case EventCreated, EventInProgress, EventQueued:
+		s.noteResponse(&e.Response)
 		return s.start(yield, e.Response.ID, e.Response.Model)
 	case EventItemAdded:
 		return s.start(yield, "", "") && s.itemAdded(e.OutputIndex, &e.Item, yield)
@@ -103,6 +112,7 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		}
 		return true
 	case EventCompleted, EventIncomplete:
+		s.noteResponse(&e.Response)
 		return s.start(yield, e.Response.ID, e.Response.Model) && s.finish(e, yield)
 	case EventFailed:
 		s.err = streamError(&e.Response.Error, s.data)
@@ -167,7 +177,7 @@ func (s *stream) itemAdded(i int, it *Item, yield func(fantasy.Event, error) boo
 	case ItemFunctionCall:
 		p.Kind = fantasy.PartToolCall
 		b.callID, b.name = cmp.Or(it.CallID, it.ID), it.Name
-		p.ToolCall = &fantasy.ToolCall{ID: b.callID, Name: b.name}
+		p.ToolCall = &fantasy.ToolCall{ID: b.callID, ItemID: it.ID, Name: b.name}
 	default:
 		if len(it.Raw) == 0 {
 			return true // nothing a client can replay
@@ -242,7 +252,7 @@ func (s *stream) itemDone(i int, it *Item, complete bool, yield func(fantasy.Eve
 		}
 		p.Reasoning = r
 	case fantasy.PartToolCall:
-		tc := &fantasy.ToolCall{ID: b.callID, Name: b.name, Input: b.text}
+		tc := &fantasy.ToolCall{ID: b.callID, ItemID: cmp.Or(it.ID, b.id), Name: b.name, Input: b.text}
 		switch {
 		case !complete || it.Status == "incomplete" || len(b.text) > 0 && !jsontext.Value(b.text).IsValid():
 			// Cut off or malformed: the arguments as a JSON string, so a
@@ -416,6 +426,7 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 		yield(fantasy.Event{}, s.fail(streamError(&r.Error, nil)))
 		return
 	}
+	s.noteResponse(r)
 	ok := s.start(yield, r.ID, r.Model)
 	for i := range r.Output {
 		if !ok {
@@ -445,16 +456,16 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 
 func clone(b []byte) []byte { return append([]byte(nil), b...) }
 
-// finishInfo returns the Info for EventFinish: the raw stop reason and
-// any trailers, or nil when there is neither.
+// finishInfo returns the Info for EventFinish: the raw stop reason, any
+// trailers and the response's bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
 	var trailer http.Header
 	if s.resp != nil && len(s.resp.Trailer) > 0 {
 		trailer = s.resp.Trailer
 	}
-	if raw == "" && trailer == nil {
+	if raw == "" && trailer == nil && len(s.extra) == 0 {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
+	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
 	return &s.fin
 }

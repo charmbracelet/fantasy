@@ -185,26 +185,62 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 		case "error":
 			err = r.Error.decode(d, s)
 		case "incomplete_details":
-			err = jsonr.Object(d, s, API, func(name []byte) (err error) {
+			var v jsontext.Value
+			v, err = d.ReadValue()
+			if err != nil {
+				return err
+			}
+			jsonr.InfoExtraKey(&r.infoExtra, "incomplete_details", v)
+			if v.Kind() == 'n' {
+				return nil
+			}
+			sub := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
+			return jsonr.Object(sub, s, API, func(name []byte) (err error) {
 				if string(name) == "reason" {
-					r.IncompleteDetails.Reason, err = jsonr.String(d, s, API)
+					r.IncompleteDetails.Reason, err = jsonr.String(sub, s, API)
 					return err
 				}
-				return d.SkipValue()
+				return sub.SkipValue()
 			})
 		case "service_tier":
-			r.ServiceTier, err = jsonr.String(d, s, API)
-		default:
-			if !full {
-				return d.SkipValue()
+			var v jsontext.Value
+			v, err = d.ReadValue()
+			if err != nil {
+				return err
 			}
-			switch string(name) {
+			var b []byte
+			b, err = jsonr.StrValue(v, s, API)
+			if err != nil {
+				return err
+			}
+			r.ServiceTier = string(b)
+			jsonr.InfoExtraKey(&r.infoExtra, "service_tier", v)
+		default:
+			key := string(name) // name is invalid after the next read
+			if !full {
+				switch key {
+				case "object", "output":
+					return d.SkipValue()
+				}
+				var v jsontext.Value
+				if v, err = d.ReadValue(); err != nil {
+					return err
+				}
+				jsonr.InfoExtraKey(&r.infoExtra, key, v)
+				return nil
+			}
+			switch key {
 			case "object":
 				r.Object, err = jsonr.String(d, s, API)
 			case "output":
 				r.Output, err = decodeItems(d)
 			default:
-				err = jsonr.Extra(d, &r.Extra, name)
+				var v jsontext.Value
+				if v, err = d.ReadValue(); err != nil {
+					return err
+				}
+				jsonr.ExtraValueKey(&r.Extra, key, v)
+				jsonr.InfoExtraKey(&r.infoExtra, key, v)
 			}
 		}
 		return err

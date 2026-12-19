@@ -206,7 +206,21 @@ type File struct {
 // when the model's arguments do not parse, Input holds them as a JSON
 // string and Invalid is set, so the call is never run.
 type ToolCall struct {
-	ID      string         `json:"id"`
+	// ID is the call id tool results are matched by: ToolResult.CallID
+	// carries it back, and it is what every API encoder replays as a
+	// tool call's id (call_id, tool_use_id, functionCall.id, ...).
+	ID string `json:"id"`
+	// ItemID is the provider's id for the tool call as an output item,
+	// which is not the call id: the Responses API gives function_call
+	// items ids like fc_... (and custom tool calls ctc_...), while the
+	// call id is a different value that function_call_output answers;
+	// the Gemini API gives functionCall.id. It is distinct from ID and
+	// from Reasoning.ID (the id of a reasoning item, rs_..., kept for
+	// replay). The library stores and preserves ItemID but never emits it
+	// on the wire: encoders replay calls by ID, and Responses replays only
+	// reasoning items by item id. It is empty for APIs that report no
+	// such id (chatcompletions, messages, converse).
+	ItemID  string         `json:"item_id,omitzero"`
 	Name    string         `json:"name"`
 	Input   jsontext.Value `json:"input"`
 	Invalid bool           `json:"invalid,omitzero"`

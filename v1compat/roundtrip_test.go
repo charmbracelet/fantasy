@@ -56,7 +56,7 @@ func historyOf(parts []v2.Part) []v1.MessagePart {
 		}
 		switch c := c.(type) {
 		case v1.TextContent:
-			out = append(out, v1.TextPart{Text: c.Text})
+			out = append(out, v1.TextPart{Text: c.Text, ProviderOptions: v1.ProviderOptions(c.ProviderMetadata)})
 		case v1.ReasoningContent:
 			out = append(out, v1.ReasoningPart{Text: c.Text, ProviderOptions: v1.ProviderOptions(c.ProviderMetadata)})
 		case v1.ToolCallContent:
@@ -101,6 +101,21 @@ func TestRoundTrip(t *testing.T) {
 							}
 							continue
 						}
+						if strip {
+							// v1's typed parts carry neither annotations nor
+							// ItemID; only the carrier (stripped here) does.
+							switch want.Kind {
+							case v2.PartText:
+								p := want
+								p.Annotations = nil
+								want = p
+							case v2.PartToolCall:
+								p, c := want, *want.ToolCall
+								c.ItemID = ""
+								p.ToolCall = &c
+								want = p
+							}
+						}
 						if want.Kind == v2.PartReasoning {
 							want.Reasoning.Producer = got.Reasoning.Producer // chat completions reasoning has no v1 type
 						}
@@ -119,6 +134,9 @@ func TestRoundTrip(t *testing.T) {
 
 func withOptions(p v1.MessagePart, opts v1.ProviderOptions) v1.MessagePart {
 	switch p := p.(type) {
+	case v1.TextPart:
+		p.ProviderOptions = opts
+		return p
 	case v1.ReasoningPart:
 		p.ProviderOptions = opts
 		return p

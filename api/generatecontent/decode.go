@@ -61,11 +61,25 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 				r.usageRaw = append(r.usageRaw, v...)
 			}
 		case "modelVersion":
-			err = keep(d, s, &r.ModelVersion)
+			var v jsontext.Value
+			if v, err = d.ReadValue(); err != nil {
+				return err
+			}
+			err = keepValue(v, s, &r.ModelVersion)
+			jsonr.KeepInfoExtraKey(&r.infoExtra, "modelVersion", v)
 		case "responseId":
 			err = keep(d, s, &r.ResponseID)
 		case "promptFeedback":
-			err = r.PromptFeedback.decode(d, s, full)
+			var v jsontext.Value
+			if v, err = d.ReadValue(); err != nil {
+				return err
+			}
+			jsonr.KeepInfoExtraKey(&r.infoExtra, "promptFeedback", v)
+			if v.Kind() == 'n' {
+				return nil
+			}
+			sub := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
+			err = r.PromptFeedback.decode(sub, s, full)
 		case "error":
 			if d.PeekKind() == 'n' {
 				return d.SkipValue()
@@ -73,10 +87,15 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 			r.Error = new(Status)
 			err = r.Error.decode(d, s)
 		default:
-			if !full {
-				return d.SkipValue()
+			key := string(name)
+			var v jsontext.Value
+			if v, err = d.ReadValue(); err != nil {
+				return err
 			}
-			err = jsonr.Extra(d, &r.Extra, name)
+			if full {
+				jsonr.ExtraValueKey(&r.Extra, key, v)
+			}
+			jsonr.KeepInfoExtraKey(&r.infoExtra, key, v)
 		}
 		return err
 	})
@@ -86,7 +105,16 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 
 // keep reads a string into *dst, allocating only when it changed.
 func keep(d *jsontext.Decoder, s *[]byte, dst *string) error {
-	b, err := jsonr.Str(d, s, API)
+	v, err := d.ReadValue()
+	if err != nil {
+		return err
+	}
+	return keepValue(v, s, dst)
+}
+
+// keepValue is keep for a value already read.
+func keepValue(v jsontext.Value, s *[]byte, dst *string) error {
+	b, err := jsonr.StrValue(v, s, API)
 	if err == nil && string(b) != *dst {
 		*dst = string(b)
 	}

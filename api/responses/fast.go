@@ -6,6 +6,7 @@ import (
 	"math/bits"
 	"unicode/utf8"
 
+	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -113,6 +114,8 @@ func (f *fast) response(r *Response) {
 		case "error":
 			f.errorBody(&r.Error)
 		case "incomplete_details":
+			f.peek()
+			start := f.i
 			for k, ok := f.first(); ok; k, ok = f.next() {
 				if string(k) == "reason" {
 					r.IncompleteDetails.Reason = f.text()
@@ -120,10 +123,25 @@ func (f *fast) response(r *Response) {
 					f.skip()
 				}
 			}
+			if !f.bad {
+				jsonr.InfoExtraKey(&r.infoExtra, "incomplete_details", f.b[start:f.i])
+			}
 		case "service_tier":
+			f.peek()
+			start := f.i
 			r.ServiceTier = f.text()
-		default:
+			if !f.bad {
+				jsonr.InfoExtraKey(&r.infoExtra, "service_tier", f.b[start:f.i])
+			}
+		case "object", "output":
 			f.skip()
+		default:
+			f.peek()
+			start := f.i
+			f.skip()
+			if !f.bad {
+				jsonr.InfoExtra(&r.infoExtra, k, f.b[start:f.i])
+			}
 		}
 	}
 }

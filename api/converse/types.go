@@ -308,6 +308,9 @@ type StreamEvent struct {
 	Usage Usage `json:"usage,omitzero"`
 	// exceptions
 	Message string `json:"message,omitzero"`
+	// infoExtra holds bounded unmodeled top-level members (metrics, trace,
+	// additionalModelResponseFields, ...) for ResponseInfo.Extra.
+	infoExtra map[string]jsontext.Value
 }
 
 // BlockStart opens a tool use block; text and reasoning blocks have no

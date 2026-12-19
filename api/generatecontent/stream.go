@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -58,6 +59,7 @@ type stream struct {
 
 	started  bool
 	producer string
+	extra    map[string]jsontext.Value // bounded response-level members so far
 	nparts   int
 
 	open int // index of the open text or reasoning part; -1 for none
@@ -98,6 +100,7 @@ func (s *stream) chunk(r *Response, yield func(fantasy.Event, error) bool) bool 
 			Message: cmp.Or(r.PromptFeedback.BlockReasonMessage, "prompt blocked: "+b)}
 		return false
 	}
+	jsonr.MergeInfo(&s.extra, r.infoExtra, true)
 	if !s.start(r, yield) {
 		return false
 	}
@@ -132,7 +135,7 @@ func (s *stream) start(r *Response, yield func(fantasy.Event, error) bool) bool 
 	s.started = true
 	model := cmp.Or(r.ModelVersion, s.model)
 	s.producer = fantasy.ProducerOf(API, cmp.Or(s.model, model))
-	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: r.ResponseID, Model: model, Header: s.header}}, nil)
+	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: r.ResponseID, Model: model, Header: s.header, Extra: jsonr.CloneInfo(s.extra)}}, nil)
 }
 
 func (s *stream) part(p *Part, yield func(fantasy.Event, error) bool) bool {
@@ -239,7 +242,7 @@ func (s *stream) whole(p *fantasy.Part, yield func(fantasy.Event, error) bool) b
 	s.nparts++
 	start := &fantasy.Part{Kind: p.Kind}
 	if p.ToolCall != nil {
-		start.ToolCall = &fantasy.ToolCall{ID: p.ToolCall.ID, Name: p.ToolCall.Name}
+		start.ToolCall = &fantasy.ToolCall{ID: p.ToolCall.ID, ItemID: p.ToolCall.ItemID, Name: p.ToolCall.Name}
 	}
 	if !yield(fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: start}, nil) {
 		return false
@@ -265,7 +268,7 @@ func (s *stream) call(f *FunctionCall, yield func(fantasy.Event, error) bool) bo
 		return false
 	}
 	s.calls = true
-	tc := &fantasy.ToolCall{ID: f.ID, Name: f.Name, Input: f.Args}
+	tc := &fantasy.ToolCall{ID: f.ID, ItemID: f.ID, Name: f.Name, Input: f.Args}
 	if tc.ID == "" {
 		s.ncalls++
 		tc.ID = "call_" + strconv.Itoa(s.ncalls)
@@ -412,16 +415,16 @@ func (s *stream) fail(err error) error {
 	return err
 }
 
-// finishInfo returns the Info for EventFinish: the raw stop reason and
-// any trailers, or nil when there is neither.
+// finishInfo returns the Info for EventFinish: the raw stop reason,
+// finish message, trailers and bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw, msg string) *fantasy.ResponseInfo {
 	var trailer http.Header
 	if s.resp != nil && len(s.resp.Trailer) > 0 {
 		trailer = s.resp.Trailer
 	}
-	if raw == "" && msg == "" && trailer == nil {
+	if raw == "" && msg == "" && trailer == nil && len(s.extra) == 0 {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer}
+	s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
 	return &s.fin
 }

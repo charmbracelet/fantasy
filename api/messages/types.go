@@ -199,6 +199,9 @@ type Response struct {
 	Usage        Usage   `json:"usage"`
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
+	// infoExtra holds bounded top-level message members for
+	// ResponseInfo.Extra; filled on stream and whole-reply decodes.
+	infoExtra map[string]jsontext.Value
 }
 
 // Usage counts tokens. InputTokens excludes cache reads and writes.
@@ -209,6 +212,9 @@ type Usage struct {
 	OutputTokens             int64 `json:"output_tokens"`
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
+	// infoExtra holds bounded unmodeled usage members (service_tier,
+	// inference_geo, ...) for ResponseInfo.Extra.
+	infoExtra map[string]jsontext.Value
 }
 
 // StreamEvent is one SSE payload. Fields are values, not pointers, so the
@@ -238,6 +244,9 @@ type Delta struct {
 	// Citation is the citation a citations_delta adds to its block, as
 	// the API sent the object.
 	Citation jsontext.Value `json:"citation,omitzero"`
+	// infoExtra holds bounded unmodeled delta members (stop_details,
+	// container, ...) for ResponseInfo.Extra.
+	infoExtra map[string]jsontext.Value
 }
 
 // ErrorResponse is the body of a failed request.

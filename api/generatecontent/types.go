@@ -239,6 +239,10 @@ type Response struct {
 	Error *Status `json:"error,omitzero"`
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
+	// infoExtra holds bounded top-level response members for
+	// ResponseInfo.Extra (promptFeedback, modelVersion and unmodeled
+	// members); it persists across a stream's reused chunks.
+	infoExtra map[string]jsontext.Value
 }
 
 // Candidate is one generated reply; the client reads only the first.

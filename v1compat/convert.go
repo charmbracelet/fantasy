@@ -123,6 +123,9 @@ func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, map[string]st
 func (c *conv) part(p v1.MessagePart) (out v2.Part, ok bool, err error) {
 	opts := p.Options()
 	if k, isCarrier := opts[carrierKey].(*carrier); isCarrier { // exact v2 part: lossless
+		if tc := k.P.ToolCall; k.P.Kind == v2.PartToolCall && tc != nil {
+			c.names[tc.ID] = tc.Name // history ids are taken; a new call must not reuse them
+		}
 		return k.P, true, nil
 	}
 	cache := cacheIn(opts)
@@ -238,14 +241,22 @@ func sigOnly(p *v2.Part) bool {
 func contentOut(p *v2.Part, id, toolID string) (v1.Content, bool) {
 	switch p.Kind {
 	case v2.PartText:
-		return v1.TextContent{Text: p.Text}, true
+		return v1.TextContent{Text: p.Text, ProviderMetadata: metaOut(p, toolID)}, true
 	case v2.PartReasoning:
 		return v1.ReasoningContent{Text: p.Reasoning.Text, ProviderMetadata: metaOut(p, toolID)}, true
 	case v2.PartFile:
 		return v1.FileContent{MediaType: p.File.MediaType, Data: p.File.Data}, len(p.File.Data) > 0
 	case v2.PartToolCall:
 		c := p.ToolCall
-		return v1.ToolCallContent{ToolCallID: id, ToolName: c.Name, Input: inputOut(c), Invalid: c.Invalid}, true
+		if id != c.ID {
+			// The v1 id is what tools and their results pair on: the
+			// carrier must not smuggle back an id the bridge rewrote.
+			part, call := *p, *c
+			call.ID = id
+			part.ToolCall = &call
+			p = &part
+		}
+		return v1.ToolCallContent{ToolCallID: id, ToolName: c.Name, Input: inputOut(c), Invalid: c.Invalid, ProviderMetadata: metaOut(p, "")}, true
 	case v2.PartProvider:
 		return v1.ToolCallContent{ToolCallID: id, ToolName: p.Provider.Type, Input: string(p.Provider.Data), ProviderExecuted: true, ProviderMetadata: metaOut(p, "")}, true
 	}

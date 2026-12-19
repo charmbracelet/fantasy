@@ -16,6 +16,12 @@ func Str(d *jsontext.Decoder, scratch *[]byte, api string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return StrValue(v, scratch, api)
+}
+
+// StrValue is Str for a value already read. The returned bytes alias v or
+// scratch.
+func StrValue(v jsontext.Value, scratch *[]byte, api string) ([]byte, error) {
 	switch v.Kind() {
 	case '"':
 	case 'n':
@@ -26,6 +32,7 @@ func Str(d *jsontext.Decoder, scratch *[]byte, api string) ([]byte, error) {
 	if bytes.IndexByte(v, '\\') < 0 {
 		return v[1 : len(v)-1], nil
 	}
+	var err error
 	*scratch, err = jsontext.AppendUnquote((*scratch)[:0], v)
 	return *scratch, err
 }
@@ -194,11 +201,114 @@ func Extra(d *jsontext.Decoder, m *map[string]jsontext.Value, name []byte) error
 	if err != nil {
 		return err
 	}
+	ExtraValueKey(m, key, v)
+	return nil
+}
+
+// ExtraValue stores a copy of v under name in *m, however large.
+func ExtraValue(m *map[string]jsontext.Value, name []byte, v jsontext.Value) {
+	ExtraValueKey(m, string(name), v)
+}
+
+// ExtraValueKey is ExtraValue for a key already copied.
+func ExtraValueKey(m *map[string]jsontext.Value, key string, v jsontext.Value) {
 	if *m == nil {
 		*m = make(map[string]jsontext.Value)
 	}
 	(*m)[key] = bytes.Clone(v)
-	return nil
+}
+
+// MaxResponseExtra is the largest raw JSON value ResponseInfo.Extra keeps;
+// a top-level response member bigger than this is skipped. It is also the
+// boundary response decoders use for their own bounded info capture.
+const MaxResponseExtra = 4096
+
+// infoOK reports whether v is a response member worth keeping: not null,
+// not empty, and at most MaxResponseExtra raw bytes.
+func infoOK(v jsontext.Value) bool {
+	return len(v) > 0 && len(v) <= MaxResponseExtra && v.Kind() != 'n'
+}
+
+// InfoExtra stores a bounded copy of v under name in *m, skipping null,
+// empty and over-limit values. It is for ResponseInfo.Extra and the
+// per-decoder capture that feeds it.
+func InfoExtra(m *map[string]jsontext.Value, name []byte, v jsontext.Value) {
+	InfoExtraKey(m, string(name), v)
+}
+
+// InfoExtraKey is InfoExtra for a key already copied.
+func InfoExtraKey(m *map[string]jsontext.Value, key string, v jsontext.Value) {
+	if !infoOK(v) {
+		return
+	}
+	if *m == nil {
+		*m = make(map[string]jsontext.Value)
+	}
+	(*m)[key] = bytes.Clone(v)
+}
+
+// KeepInfoExtra is InfoExtra that leaves *m alone when it already holds the
+// same bytes under name, so a decoder reused across stream chunks costs no
+// allocation for an unchanged repeated member.
+func KeepInfoExtra(m *map[string]jsontext.Value, name []byte, v jsontext.Value) {
+	if !infoOK(v) {
+		return
+	}
+	if *m != nil {
+		if prev, ok := (*m)[string(name)]; ok && bytes.Equal(prev, v) {
+			return
+		}
+	}
+	InfoExtra(m, name, v)
+}
+
+// KeepInfoExtraKey is KeepInfoExtra for a key already copied.
+func KeepInfoExtraKey(m *map[string]jsontext.Value, key string, v jsontext.Value) {
+	if !infoOK(v) {
+		return
+	}
+	if *m != nil {
+		if prev, ok := (*m)[key]; ok && bytes.Equal(prev, v) {
+			return
+		}
+	}
+	InfoExtraKey(m, key, v)
+}
+
+// MergeInfo merges the bounded entries of src into *dst. With overwrite
+// false, an existing key in *dst wins. Equal values are not re-copied.
+func MergeInfo(dst *map[string]jsontext.Value, src map[string]jsontext.Value, overwrite bool) {
+	for k, v := range src {
+		if !infoOK(v) {
+			continue
+		}
+		if !overwrite {
+			if _, ok := (*dst)[k]; ok {
+				continue
+			}
+		}
+		if *dst != nil {
+			if prev, ok := (*dst)[k]; ok && bytes.Equal(prev, v) {
+				continue
+			}
+		}
+		if *dst == nil {
+			*dst = make(map[string]jsontext.Value, len(src))
+		}
+		(*dst)[k] = bytes.Clone(v)
+	}
+}
+
+// CloneInfo returns a deep copy of m: every value's bytes are copied too.
+func CloneInfo(m map[string]jsontext.Value) map[string]jsontext.Value {
+	if m == nil {
+		return nil
+	}
+	c := make(map[string]jsontext.Value, len(m))
+	for k, v := range m {
+		c[k] = bytes.Clone(v)
+	}
+	return c
 }
 
 // Object walks the members of the next object (null is empty), calling f

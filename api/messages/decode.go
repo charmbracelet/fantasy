@@ -74,10 +74,20 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 		case "usage":
 			err = r.Usage.decode(d, s, full)
 		default:
+			key := string(name)
 			if !full {
-				return d.SkipValue()
+				switch key {
+				case "content", "stop_reason", "stop_sequence":
+					return d.SkipValue()
+				}
+				var v jsontext.Value
+				if v, err = d.ReadValue(); err != nil {
+					return err
+				}
+				jsonr.InfoExtraKey(&r.infoExtra, key, v)
+				return nil
 			}
-			switch string(name) {
+			switch key {
 			case "content":
 				err = r.Content.UnmarshalJSONFrom(d)
 			case "stop_reason":
@@ -85,7 +95,12 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 			case "stop_sequence":
 				r.StopSequence, err = jsonr.String(d, s, API)
 			default:
-				err = jsonr.Extra(d, &r.Extra, name)
+				var v jsontext.Value
+				if v, err = d.ReadValue(); err != nil {
+					return err
+				}
+				jsonr.ExtraValueKey(&r.Extra, key, v)
+				jsonr.InfoExtraKey(&r.infoExtra, key, v)
 			}
 		}
 		return err
@@ -186,7 +201,12 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "stop_sequence":
 			x.StopSequence, err = jsonr.String(d, s, API)
 		default:
-			err = d.SkipValue()
+			key := string(name)
+			var v jsontext.Value
+			if v, err = d.ReadValue(); err != nil {
+				return err
+			}
+			jsonr.InfoExtraKey(&x.infoExtra, key, v)
 		}
 		return err
 	})
@@ -207,10 +227,15 @@ func (u *Usage) decode(d *jsontext.Decoder, s *[]byte, full bool) error {
 		case "cache_read_input_tokens":
 			u.CacheReadInputTokens, err = jsonr.Int(d, API)
 		default:
-			if !full {
-				return d.SkipValue()
+			key := string(name)
+			var v jsontext.Value
+			if v, err = d.ReadValue(); err != nil {
+				return err
 			}
-			err = jsonr.Extra(d, &u.Extra, name)
+			if full {
+				jsonr.ExtraValueKey(&u.Extra, key, v)
+			}
+			jsonr.InfoExtraKey(&u.infoExtra, key, v)
 		}
 		return err
 	})

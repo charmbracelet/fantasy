@@ -167,22 +167,30 @@ func hasGoMod(dir string) bool {
 // KindOf walks error chains itself, so a malformed chain cannot
 // hang it; that costs core a little under 1 KiB, which every client
 // links.
+// ToolCall.ItemID and ResponseInfo.Extra added a string field and a
+// map[string]jsontext.Value field to the core types every binary links,
+// plus the bounded response-level capture in each api decoder. Measured
+// after that change (darwin/arm64, section bytes): converse 349.96 KiB,
+// generatecontent 360.81 KiB, responses 375.42 KiB, vertex-gemini
+// 368.65 KiB, azure 347.01 KiB, openrouter 376.36 KiB, vercel 375.35 KiB,
+// hyper 346.40 KiB; budgets for those that no longer held were raised to
+// the next whole KiB over the measurement (sizeSlack is still 2 KiB).
 var budgets = map[string]int64{
-	"core":             36 << 10,  // measured 32 KiB after KindOf's own chain walk
-	"chatcompletions":  344 << 10, // measured 336 KiB; 8 KiB headroom for the framing and chunk-validation changes
-	"messages":         332 << 10, // measured 323 KiB with citations
-	"bedrock":          364 << 10, // messages + eventstream + adapter; measured 354 KiB with citations
-	"bedrock-chat":     344 << 10, // chatcompletions + NewChatCompletions; measured 328 KiB, raised from 320 after the footgun fixes; 336 to 344 for SSE fixes (now 336)
-	"converse":         344 << 10, // converse + eventstream + bedrock.NewConverse; measured 325 KiB; 336 to 344 for SSE fixes (now 338)
-	"generatecontent":  356 << 10, // measured 336 KiB; raised from 336 for EncodeCache's hook (see above); 344 to 356 for SSE fixes (now 349)
-	"responses":        372 << 10, // measured 365 KiB with citations; headroom
-	"vertex-gemini":    364 << 10, // generatecontent + adapter; measured 344 KiB, raised from 344 with generatecontent; 352 to 364 for SSE fixes (now 357)
-	"vertex-anthropic": 340 << 10, // messages + adapter; measured 332 KiB with citations
-	"azure":            344 << 10, // chatcompletions + URL parsing; measured 328 KiB, raised from 328 for request-target validation; 336 to 344 for SSE fixes (now 338)
-	"openrouter":       372 << 10, // chatcompletions + gateway codec + options; measured 360 KiB; 364 to 372 for SSE fixes (now 367)
-	"vercel":           372 << 10, // as openrouter; measured 360 KiB; 368 to 372 for the sniffing Framing and the tool_calls/error checks (now 368)
-	"hyper":            344 << 10, // chatcompletions + adapter + Prism; measured 329 KiB, raised from 328 after the footgun fixes; 336 to 344 for SSE fixes (now 337)
-	"server":           440 << 10, // chatcompletions + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 434 KiB (96 over chatcompletions; feature code and its type data, no new package deps)
+	"core":             36 << 10,  // measured 35.17 KiB after ItemID/Extra
+	"chatcompletions":  344 << 10, // measured 343.21 KiB; 8 KiB headroom for the framing and chunk-validation changes
+	"messages":         332 << 10, // measured 331.72 KiB with citations and Extra
+	"bedrock":          364 << 10, // messages + eventstream + adapter; measured 362.87 KiB with citations and Extra
+	"bedrock-chat":     344 << 10, // chatcompletions + NewChatCompletions; measured 345.57 KiB (within the 2 KiB slack)
+	"converse":         350 << 10, // converse + eventstream + bedrock.NewConverse; measured 349.96 KiB with Extra, raised from 344
+	"generatecontent":  361 << 10, // measured 360.81 KiB with Extra, raised from 356
+	"responses":        376 << 10, // measured 375.42 KiB with ItemID/Extra, raised from 372
+	"vertex-gemini":    369 << 10, // generatecontent + adapter; measured 368.65 KiB with Extra, raised from 364
+	"vertex-anthropic": 340 << 10, // messages + adapter; measured 340.68 KiB (within the 2 KiB slack)
+	"azure":            348 << 10, // chatcompletions + URL parsing; measured 347.01 KiB with Extra, raised from 344
+	"openrouter":       377 << 10, // chatcompletions + gateway codec + options; measured 376.36 KiB with Extra, raised from 372
+	"vercel":           376 << 10, // as openrouter; measured 375.35 KiB with Extra, raised from 372
+	"hyper":            347 << 10, // chatcompletions + adapter + Prism; measured 346.40 KiB with Extra, raised from 344
+	"server":           440 << 10, // chatcompletions + DecodeRequest + NewStreamEncoder + EncodeResponse/EncodeError; measured 439.80 KiB
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

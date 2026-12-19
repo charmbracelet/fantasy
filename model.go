@@ -107,6 +107,7 @@ func (a *Accumulator) Add(ev Event) {
 		a.started = true
 		if ev.Info != nil {
 			a.resp.Info = *ev.Info
+			a.resp.Info.Extra = cloneValues(ev.Info.Extra)
 		}
 	case EventPartEnd:
 		if ev.Part == nil {
@@ -133,6 +134,15 @@ func (a *Accumulator) Add(ev Event) {
 			}
 			a.resp.Info.FinishRaw = ev.Info.FinishRaw
 			a.resp.Info.FinishMessage = ev.Info.FinishMessage
+			if len(ev.Info.Extra) > 0 {
+				if a.resp.Info.Extra == nil {
+					a.resp.Info.Extra = cloneValues(ev.Info.Extra)
+				} else {
+					for k, v := range ev.Info.Extra {
+						a.resp.Info.Extra[k] = slices.Clone(v)
+					}
+				}
+			}
 		}
 		a.finished = true
 	}

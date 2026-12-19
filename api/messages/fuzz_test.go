@@ -192,6 +192,7 @@ func FuzzStreamEvent(f *testing.F) {
 				Name      string `json:"name"`
 			}{Type: ref.ContentBlock.Type}
 		}
+		got.Delta.infoExtra = nil // bounded ResponseInfo capture, not wire state
 		g.Delta, g.Error = got.Delta, got.Error
 		g.Usage = refUsage{got.Usage.InputTokens, got.Usage.CacheCreationInputTokens, got.Usage.CacheReadInputTokens, got.Usage.OutputTokens}
 		if !reflect.DeepEqual(g, ref) {

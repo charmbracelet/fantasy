@@ -42,6 +42,7 @@ type stream struct {
 
 	started  bool
 	producer string
+	extra    map[string]jsontext.Value // bounded response-level members so far
 	blocks   []block
 	nparts   int
 	stop     string
@@ -77,7 +78,17 @@ func (s *stream) start(yield func(fantasy.Event, error) bool, id, model string) 
 		model = s.model
 	}
 	s.producer = fantasy.ProducerOf(API, cmp.Or(s.model, model))
-	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: id, Model: model, Header: s.header}}, nil)
+	return yield(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: id, Model: model, Header: s.header, Extra: jsonr.CloneInfo(s.extra)}}, nil)
+}
+
+// noteMessage merges a message's bounded unmodeled members, and those of
+// its usage, into the stream's response-level Extra. Top-level members
+// win over usage members of the same name.
+func (s *stream) noteMessage(m *Response) {
+	jsonr.MergeInfo(&s.extra, m.Usage.infoExtra, true)
+	jsonr.MergeInfo(&s.extra, m.Usage.Extra, true)
+	jsonr.MergeInfo(&s.extra, m.infoExtra, true)
+	jsonr.MergeInfo(&s.extra, m.Extra, true)
 }
 
 // usageEvent reports the counters in u that are set, folding the cache
@@ -113,6 +124,7 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 	switch e.Type {
 	case EventMessageStart:
 		m := &e.Message
+		s.noteMessage(m)
 		return s.start(yield, m.ID, m.Model) && s.usageEvent(yield, &m.Usage, false)
 	case EventContentBlockStart:
 		return s.start(yield, "", "") && s.blockStart(e, yield)
@@ -129,6 +141,9 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		}
 		// Input counters here are cumulative (server tools add passes), so
 		// they replace message_start's rather than being ignored.
+		jsonr.MergeInfo(&s.extra, e.Usage.infoExtra, true)
+		jsonr.MergeInfo(&s.extra, e.Usage.Extra, true)
+		jsonr.MergeInfo(&s.extra, e.Delta.infoExtra, true)
 		return s.start(yield, "", "") && s.usageEvent(yield, &e.Usage, true)
 	case EventMessageStop:
 		if !s.start(yield, "", "") {
@@ -360,6 +375,7 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 		return ok
 	}
 	ev.Message.ID, ev.Message.Model, ev.Message.Usage = r.ID, r.Model, r.Usage
+	ev.Message.Extra, ev.Message.infoExtra = r.Extra, r.infoExtra
 	if !emit(EventMessageStart, 0) {
 		return
 	}
@@ -401,17 +417,17 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 
 func clone(b []byte) []byte { return append([]byte(nil), b...) }
 
-// finishInfo returns the Info for EventFinish: the raw stop reason and
-// any trailers, or nil when there is neither.
+// finishInfo returns the Info for EventFinish: the raw stop reason, any
+// trailers and bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
 	var trailer http.Header
 	if s.resp != nil && len(s.resp.Trailer) > 0 {
 		trailer = s.resp.Trailer
 	}
-	if raw == "" && trailer == nil {
+	if raw == "" && trailer == nil && len(s.extra) == 0 {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer}
+	s.fin = fantasy.ResponseInfo{FinishRaw: raw, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
 	return &s.fin
 }
 

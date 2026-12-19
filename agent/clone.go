@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json/jsontext"
 	"slices"
 
 	"charm.land/fantasy/v2"
@@ -95,5 +96,18 @@ func cloneResponse(r *fantasy.Response) *fantasy.Response {
 	c.Message = cloneMessage(c.Message)
 	c.Info.Header = c.Info.Header.Clone()
 	c.Info.Trailer = c.Info.Trailer.Clone()
+	c.Info.Extra = cloneExtra(c.Info.Extra)
 	return &c
+}
+
+// cloneExtra copies a ResponseInfo.Extra map and its JSON values.
+func cloneExtra(m map[string]jsontext.Value) map[string]jsontext.Value {
+	if m == nil {
+		return nil
+	}
+	c := make(map[string]jsontext.Value, len(m))
+	for k, v := range m {
+		c[k] = slices.Clone(v)
+	}
+	return c
 }

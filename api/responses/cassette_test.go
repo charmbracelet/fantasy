@@ -149,7 +149,7 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 			e.parts = append(e.parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: rs})
 		case "function_call":
 			calls++
-			e.parts = append(e.parts, fantasy.ToolCallPart(fantasy.ToolCall{ID: it.CallID, Name: it.Name, Input: jsontext.Value(it.Arguments)}))
+			e.parts = append(e.parts, fantasy.ToolCallPart(fantasy.ToolCall{ID: it.CallID, ItemID: it.ID, Name: it.Name, Input: jsontext.Value(it.Arguments)}))
 		default:
 			e.parts = append(e.parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: it.Type, Data: raw}})
 		}

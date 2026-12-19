@@ -36,6 +36,7 @@ type stream struct {
 
 	started  bool
 	producer string
+	extra    map[string]jsontext.Value // bounded response-level members so far
 	blocks   []block
 	nparts   int
 	stop     string
@@ -81,7 +82,7 @@ func (s *stream) start(yield func(fantasy.Event, error) bool) bool {
 	}
 	s.started = true
 	s.producer = fantasy.ProducerOf(API, s.model)
-	info := &fantasy.ResponseInfo{Model: s.model, Header: s.header}
+	info := &fantasy.ResponseInfo{Model: s.model, Header: s.header, Extra: jsonr.CloneInfo(s.extra)}
 	if s.header != nil {
 		info.ID = transport.RequestID(s.header)
 	}
@@ -90,6 +91,7 @@ func (s *stream) start(yield func(fantasy.Event, error) bool) bool {
 
 // handle processes one event and reports whether to keep going.
 func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) bool {
+	jsonr.MergeInfo(&s.extra, e.infoExtra, true)
 	if !s.start(yield) {
 		return false
 	}
@@ -364,6 +366,7 @@ func (s *stream) fail(err error) error {
 // replay feeds a non-streaming response through the stream machinery so
 // both paths emit identical events.
 func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
+	jsonr.MergeInfo(&s.extra, r.Extra, true)
 	var ev StreamEvent
 	emit := func(typ string, i int) bool {
 		ev.Type, ev.ContentBlockIndex = typ, i
@@ -412,16 +415,16 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 
 func clone(b []byte) []byte { return append([]byte(nil), b...) }
 
-// finishInfo returns the Info for EventFinish: the raw stop reason and
-// any trailers, or nil when there is neither.
+// finishInfo returns the Info for EventFinish: the raw stop reason,
+// finish message, trailers and bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw, msg string) *fantasy.ResponseInfo {
 	var trailer http.Header
 	if s.resp != nil && len(s.resp.Trailer) > 0 {
 		trailer = s.resp.Trailer
 	}
-	if raw == "" && msg == "" && trailer == nil {
+	if raw == "" && msg == "" && trailer == nil && len(s.extra) == 0 {
 		return nil
 	}
-	s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer}
+	s.fin = fantasy.ResponseInfo{FinishRaw: raw, FinishMessage: msg, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
 	return &s.fin
 }

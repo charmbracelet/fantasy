@@ -5,6 +5,8 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"strconv"
+
+	"charm.land/fantasy/v2/internal/jsonr"
 )
 
 // This file maps chunk JSON onto the wire types; scanner.go is the lexer.
@@ -27,6 +29,11 @@ type ChunkDecoder struct {
 	key     []byte
 	usage   Usage
 	errBody ErrorBody
+	// topExtra, when set, receives bounded top-level members the decoder
+	// does not model, compared against what is already there so repeated
+	// stream fields cost no allocation. The per-chunk obfuscation padding
+	// is skipped: it is noise, not a response field.
+	topExtra *map[string]jsontext.Value
 }
 
 // MemberFunc receives a member the decoder does not model and the object
@@ -98,7 +105,7 @@ func (d *ChunkDecoder) chunk(c *Chunk) error {
 				c.Error = &d.errBody
 			}
 		default:
-			d.extra(c, &c.Extra, k)
+			d.topExtraMember(c, &c.Extra, k)
 		}
 	}
 	c.Choices = choices
@@ -284,6 +291,43 @@ func (d *ChunkDecoder) usageValue() *Usage {
 		}
 	}
 	return u
+}
+
+// topExtraMember handles an unmodeled top-level chunk member: Member sees
+// it, KeepExtra records it unbounded in m, and topExtra keeps a bounded
+// copy for ResponseInfo.Extra.
+func (d *ChunkDecoder) topExtraMember(c any, m *map[string]jsontext.Value, name []byte) {
+	if !d.KeepExtra && d.Member == nil && d.topExtra == nil {
+		d.s.skip()
+		return
+	}
+	d.key = append(d.key[:0], name...)
+	k := d.key
+	v := d.s.skip()
+	if d.s.err != nil {
+		return
+	}
+	if d.Member != nil {
+		if err := d.Member(c, k, v); err != nil {
+			d.s.fail(err)
+			return
+		}
+	}
+	if d.KeepExtra {
+		if *m == nil {
+			*m = make(map[string]jsontext.Value)
+		}
+		(*m)[string(k)] = bytes.Clone(v)
+	}
+	if d.topExtra != nil && string(k) != "obfuscation" && len(v) > 0 && len(v) <= jsonr.MaxResponseExtra && !(len(v) == 4 && v[0] == 'n') {
+		p := d.topExtra
+		if *p == nil {
+			*p = make(map[string]jsontext.Value)
+		}
+		if prev, ok := (*p)[string(k)]; !ok || !bytes.Equal(prev, v) {
+			(*p)[string(k)] = bytes.Clone(v)
+		}
+	}
 }
 
 // extra hands an unknown member of in to Member, records it when KeepExtra

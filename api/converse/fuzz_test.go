@@ -51,8 +51,9 @@ func FuzzStreamEvent(f *testing.F) {
 		if err != nil {
 			t.Fatalf("reflective ok, hand decoder failed: %v\n%s", err, data)
 		}
-		got.Type, got.Delta.kind = "", 0
-		// The hand decoder skips padding and members it does not use.
+		got.Type, got.Delta.kind, got.infoExtra = "", 0, nil
+		// The hand decoder skips padding and members it does not use;
+		// infoExtra is the bounded ResponseInfo capture, not wire state.
 		ref.Start.ToolUse.Type = got.Start.ToolUse.Type
 		if !reflect.DeepEqual(got, ref) {
 			t.Fatalf("mismatch for %s\n got %+v\nwant %+v", data, got, ref)

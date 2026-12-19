@@ -224,6 +224,10 @@ type Response struct {
 	ServiceTier       string            `json:"service_tier,omitzero"`
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
+	// infoExtra holds the bounded top-level response members for
+	// ResponseInfo.Extra, including service_tier and incomplete_details as
+	// sent; it is filled on both the stream and whole-reply paths.
+	infoExtra map[string]jsontext.Value
 }
 
 // IncompleteDetails says why a response stopped early.

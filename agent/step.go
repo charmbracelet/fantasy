@@ -75,9 +75,9 @@ func (a *Agent) step(ctx context.Context, s *State, yield func(Event) bool) (Res
 		case fantasy.EventPartStart:
 			if ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall && ev.Part.ToolCall != nil {
 				tc := ev.Part.ToolCall
-				o := openCall{index: ev.Index, id: ids.assign(s.Messages, tc.ID), name: tc.Name}
+				o := openCall{index: ev.Index, id: ids.assign(s.Messages, tc.ID), name: tc.Name, itemID: tc.ItemID}
 				open = append(open, o)
-				ok = yield(ToolInputStart{Index: o.index, CallID: o.id, Name: o.name})
+				ok = yield(ToolInputStart{Index: o.index, CallID: o.id, Name: o.name, ItemID: o.itemID})
 			}
 		case fantasy.EventTextDelta:
 			ok = yield(TextDelta{Index: ev.Index, Text: ev.Delta})
@@ -88,7 +88,7 @@ func (a *Agent) step(ctx context.Context, s *State, yield func(Event) bool) (Res
 			if i := slices.IndexFunc(open, func(o openCall) bool { return o.index == ev.Index }); i >= 0 {
 				o = open[i]
 			}
-			ok = yield(ToolInputDelta{Index: ev.Index, CallID: o.id, Name: o.name, Delta: ev.Delta})
+			ok = yield(ToolInputDelta{Index: ev.Index, CallID: o.id, Name: o.name, ItemID: o.itemID, Delta: ev.Delta})
 		case fantasy.EventPartEnd:
 			if ev.Part == nil {
 				break
@@ -227,6 +227,7 @@ func calledThisTurn(msgs []fantasy.Message) bool {
 type openCall struct {
 	index    int
 	id, name string
+	itemID   string
 }
 
 // callIDs keeps tool call IDs unique across the whole transcript,

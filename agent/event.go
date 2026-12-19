@@ -29,19 +29,24 @@ type ReasoningDelta struct {
 
 // ToolInputStart opens tool call part Index while the model streams its
 // input; CallID is the ID the call will carry in history. ToolInputDelta
-// events for it follow.
+// events for it follow. ItemID is the provider's output-item id for the
+// call (fantasy.ToolCall.ItemID), empty when the API reports none.
 type ToolInputStart struct {
 	Index  int
 	CallID string
 	Name   string
+	ItemID string
 }
 
 // ToolInputDelta appends Delta to the input of tool call CallID while the
-// model streams it. The input is not complete until ToolStart.
+// model streams it. The input is not complete until ToolStart. ItemID is
+// the provider's output-item id for the call, empty when the API reports
+// none.
 type ToolInputDelta struct {
 	Index  int
 	CallID string
 	Name   string
+	ItemID string
 	Delta  string
 }
 

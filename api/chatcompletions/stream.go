@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -51,6 +52,7 @@ type stream struct {
 	started bool
 	stopped bool // the consumer broke out, or an error ended the stream
 
+	extra     map[string]jsontext.Value // bounded top-level chunk members
 	parts     []*part
 	ended     int // parts[:ended] have had PartEnd
 	text      int // open text part, -1 if none
@@ -61,7 +63,7 @@ type stream struct {
 }
 
 func newStream(model string, header http.Header, yield func(fantasy.Event, error) bool) *stream {
-	return &stream{
+	s := &stream{
 		producer:  fantasy.ProducerOf(API, model),
 		header:    header,
 		yield:     yield,
@@ -69,6 +71,8 @@ func newStream(model string, header http.Header, yield func(fantasy.Event, error
 		reasoning: -1,
 		tools:     tracker{latest: -1},
 	}
+	s.dec.topExtra = &s.extra
+	return s
 }
 
 func (s *stream) emit(ev fantasy.Event) bool {
@@ -167,7 +171,7 @@ func (s *stream) handle(c *Chunk) bool {
 			return true // Azure's prompt_filter_results preamble
 		}
 		s.started = true
-		if !s.emit(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: c.ID, Model: c.Model, Header: s.header}}) {
+		if !s.emit(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: c.ID, Model: c.Model, Header: s.header, Extra: jsonr.CloneInfo(s.extra)}}) {
 			return false
 		}
 	}
@@ -462,8 +466,8 @@ func (s *stream) finishStream() {
 			trailer = t
 		}
 	}
-	if s.finish != "" || trailer != nil {
-		s.fin = fantasy.ResponseInfo{FinishRaw: s.finish, Trailer: trailer}
+	if s.finish != "" || trailer != nil || len(s.extra) > 0 {
+		s.fin = fantasy.ResponseInfo{FinishRaw: s.finish, Trailer: trailer, Extra: jsonr.CloneInfo(s.extra)}
 		ev.Info = &s.fin
 	}
 	s.emit(ev)

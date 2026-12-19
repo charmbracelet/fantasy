@@ -63,7 +63,15 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte) error {
 		case "message":
 			e.Message, err = jsonr.String(d, s, API)
 		default:
-			err = d.SkipValue() // "p" is padding against length side channels
+			if string(name) == "p" { // padding against length side channels
+				return d.SkipValue()
+			}
+			key := string(name)
+			var v jsontext.Value
+			if v, err = d.ReadValue(); err != nil {
+				return err
+			}
+			jsonr.InfoExtraKey(&e.infoExtra, key, v)
 		}
 		return err
 	})

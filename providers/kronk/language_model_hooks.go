@@ -1,6 +1,7 @@
 package kronk
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"strings"
@@ -304,7 +305,7 @@ func DefaultToPrompt(prompt fantasy.Prompt, _ string, _ string) ([]model.D, []fa
 					continue
 				}
 
-				var resultContent string
+				var resultContent any = ""
 				switch toolResultPart.Output.GetType() {
 				case fantasy.ToolResultContentTypeText:
 					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](toolResultPart.Output)
@@ -316,6 +317,16 @@ func DefaultToPrompt(prompt fantasy.Prompt, _ string, _ string) ([]model.D, []fa
 					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](toolResultPart.Output)
 					if ok {
 						resultContent = output.Error.Error()
+					}
+
+				case fantasy.ToolResultContentTypeMedia:
+					output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](toolResultPart.Output)
+					if ok {
+						var warning *fantasy.CallWarning
+						resultContent, warning = toolResultMediaContent(output)
+						if warning != nil {
+							warnings = append(warnings, *warning)
+						}
 					}
 				}
 
@@ -329,4 +340,37 @@ func DefaultToPrompt(prompt fantasy.Prompt, _ string, _ string) ([]model.D, []fa
 	}
 
 	return messages, warnings
+}
+
+// toolResultMediaContent keeps media and text on the tool message, preserving
+// its role and tool_call_id. Kronk accepts multipart content on tool messages.
+func toolResultMediaContent(output fantasy.ToolResultOutputContentMedia) (any, *fantasy.CallWarning) {
+	fallback := cmp.Or(output.Text, fmt.Sprintf("The tool returned %s content, which cannot be displayed.", output.MediaType))
+	data, err := base64.StdEncoding.DecodeString(output.Data)
+	if err != nil || len(data) == 0 {
+		return fallback, &fantasy.CallWarning{
+			Type:    fantasy.CallWarningTypeOther,
+			Message: "tool result media must contain non-empty base64 data, sending text only",
+		}
+	}
+
+	var part model.D
+	dataURL := "data:" + output.MediaType + ";base64," + output.Data
+	switch output.MediaType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		part = model.D{"type": "image_url", "image_url": model.D{"url": dataURL}}
+	case "audio/wav", "audio/mpeg", "audio/mp3", "audio/ogg", "audio/flac":
+		part = model.D{"type": "input_audio", "input_audio": model.D{"data": dataURL}}
+	default:
+		return fallback, &fantasy.CallWarning{
+			Type:    fantasy.CallWarningTypeOther,
+			Message: fmt.Sprintf("tool result media type %s not supported, sending text only", output.MediaType),
+		}
+	}
+
+	// Keep media before text, matching Kronk's ImageMessage and AudioMessage.
+	return []model.D{
+		part,
+		{"type": "text", "text": cmp.Or(output.Text, fmt.Sprintf("The tool returned %s content.", output.MediaType))},
+	}, nil
 }

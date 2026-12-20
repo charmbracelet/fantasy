@@ -277,7 +277,11 @@ func (a *provider) LanguageModel(ctx context.Context, modelID string) (fantasy.L
 	clientOptions := make([]option.RequestOption, 0, 5+len(a.options.headers))
 	clientOptions = append(clientOptions, option.WithMaxRetries(0))
 
+	useVertex := a.options.vertexProject != "" && a.options.vertexLocation != ""
 	if a.options.apiKey != "" && !a.options.useBedrock {
+		if !useVertex {
+			clientOptions = append(clientOptions, option.WithoutEnvironmentDefaults())
+		}
 		clientOptions = append(clientOptions, option.WithAPIKey(a.options.apiKey))
 	}
 	if !a.options.useBedrock && a.options.baseURL != "" {
@@ -291,7 +295,7 @@ func (a *provider) LanguageModel(ctx context.Context, modelID string) (fantasy.L
 	if a.options.client != nil {
 		clientOptions = append(clientOptions, option.WithHTTPClient(a.options.client))
 	}
-	if a.options.vertexProject != "" && a.options.vertexLocation != "" {
+	if useVertex {
 		var credentials *google.Credentials
 		if a.options.skipAuth {
 			credentials = &google.Credentials{TokenSource: &googleDummyTokenSource{}}

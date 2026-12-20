@@ -22,6 +22,11 @@ import (
 	"charm.land/fantasy/v2"
 )
 
+// ParseEffort maps a catalog effort value ("none", "minimal", "low",
+// "medium", "high", "xhigh", "max") to fantasy's neutral Effort scale.
+// EffortDefault has no catalog name and returns (EffortDefault, false).
+func ParseEffort(value string) (fantasy.Effort, bool) { return level(value) }
+
 // level ranks a catalog effort value on fantasy's scale. The names are the
 // catalog's own (catwalk.EffortLevel.Value); the seven it publishes are
 // exactly fantasy's seven named levels, "max" included, so a model that

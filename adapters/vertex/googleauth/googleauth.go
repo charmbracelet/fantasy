@@ -1,6 +1,6 @@
 // Package googleauth authorizes Vertex AI requests with Google Application
-// Default Credentials. It is its own module so only programs that import
-// it pay for golang.org/x/oauth2.
+// Default Credentials. It is an optional package: only programs that
+// import it pay for golang.org/x/oauth2.
 package googleauth
 
 import (

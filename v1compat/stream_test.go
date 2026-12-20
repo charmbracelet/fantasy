@@ -19,7 +19,7 @@ import (
 	"charm.land/fantasy/providers/openai"
 	v2 "charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/fantasytest"
-	"charm.land/fantasy/v2/internal/cassette"
+	"charm.land/fantasy/v2/fantasytest/cassette"
 )
 
 // norm is a StreamPart reduced to what a consumer can observe, with the

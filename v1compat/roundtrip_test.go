@@ -1,7 +1,7 @@
 package v1compat
 
 import (
-	"charm.land/fantasy/v2/internal/cassette"
+	"charm.land/fantasy/v2/fantasytest/cassette"
 	"context"
 	"maps"
 	"reflect"

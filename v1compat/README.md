@@ -20,7 +20,7 @@ replace charm.land/fantasy/v2 => ../
 
 and requires `charm.land/fantasy/v2 v2.0.0-00010101000000-000000000000`, a
 placeholder. A `replace` is read only in the main module, so **a consumer's
-`go get charm.land/fantasy/v2/v1compat` fails** until `charm.land/fantasy/v2`
+`go get charm.land/fantasy/v1compat` fails** until `charm.land/fantasy/v2`
 has a real tag the requirement can name. Inside this repository the module
 builds and tests as is (`cd v1compat && go test ./...`).
 
@@ -33,8 +33,9 @@ v1compat is a nested module of the repository whose root module is
 v1compat/v0.1.0
 ```
 
-(`v1compat/vX.Y.Z`; the module path is `charm.land/fantasy/v2/v1compat`.) The
-steps, once v2 is tagged:
+(`v1compat/vX.Y.Z`; the module path is `charm.land/fantasy/v1compat`, its
+directory from the repository root, without the root module's `/v2`
+suffix.) The steps, once v2 is tagged:
 
 1. Tag `charm.land/fantasy/v2` (`vX.Y.Z`) first.
 2. In `v1compat/go.mod`, require that tag instead of the placeholder and
@@ -59,3 +60,10 @@ without v1compat and 32.4 MB with it, nearly all of it those providers' SDKs;
 a program that already links them (Crush does) pays only the bridge itself.
 A v2 program that does not import v1compat links none of it, which
 `TestCoreIsV1Free` checks with `go list -deps`.
+
+## Tests
+
+The bridge tests replay recorded cassettes through
+`charm.land/fantasy/v2/fantasytest/cassette`: this module's path is outside
+`charm.land/fantasy/v2`, so Go's internal rule keeps it away from
+`internal/cassette`.

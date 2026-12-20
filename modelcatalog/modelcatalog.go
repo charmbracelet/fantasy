@@ -9,10 +9,10 @@
 // rejects. Every function here answers from the catalog alone: no network,
 // no provider quirks, no default catalog of its own.
 //
-// This is a separate module so a program that never reads a catalog links
-// no part of catwalk. Compression beyond gzip stays the caller's
-// dependency: SetCompress takes brotli or dictionary compressors from the
-// caller instead of importing transport/brotli.
+// It is an optional package so a program that never imports it links no
+// part of catwalk. Compression beyond gzip stays the caller's dependency:
+// SetCompress takes brotli or dictionary compressors from the caller
+// instead of importing transport/brotli.
 package modelcatalog
 
 import (

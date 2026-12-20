@@ -5,7 +5,6 @@ go 1.27.0
 require (
 	charm.land/fantasy v0.48.5
 	charm.land/fantasy/v2 v2.0.0-00010101000000-000000000000
-	charm.land/fantasy/v2/adapters/bedrock/awsauth v0.0.0-00010101000000-000000000000
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/aws/aws-sdk-go-v2 v1.51.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
@@ -82,5 +81,3 @@ require (
 )
 
 replace charm.land/fantasy/v2 => ..
-
-replace charm.land/fantasy/v2/adapters/bedrock/awsauth => ../adapters/bedrock/awsauth

@@ -48,7 +48,7 @@ jobs:
       # go vet with and without the live tag; the live build only compiles.
       - name: Vet
         run: |
-          for m in . adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat modelcatalog; do
+          for m in . v1compat; do
             (cd "$m" && go vet ./... && go vet -tags live ./...)
           done
           # The benchmark harness measures peak memory with getrusage, which
@@ -57,8 +57,10 @@ jobs:
             (cd benchmarks && go vet ./... && go vet -tags live ./...)
           fi
         shell: bash
-      # go test ./... at the root never enters the nested modules, and the
-      # race pass skips the allocation-budget tests (build tag !race).
+      # go test ./... covers the root module (including the optional
+      # awsauth, googleauth, brotli and modelcatalog packages) but never
+      # enters the nested modules, and the race pass skips the
+      # allocation-budget tests (build tag !race).
       - name: Test
         run: |
           go test -race -count=1 ./...
@@ -66,9 +68,7 @@ jobs:
           go test -count=1 ./internal/gates -run 'TestStdlibOnly|TestNoDeadCodeKillers|TestTestSupportStaysInTests'
           go test -count=1 ./internal/cassette -run 'TestNoSecrets|TestNoStagingHosts|TestLoadAll|TestRecordReplay'
           go test -count=1 ./internal/benchfixture -run 'TestRecorded'
-          for m in adapters/bedrock/awsauth adapters/vertex/googleauth transport/brotli v1compat modelcatalog; do
-            (cd "$m" && go test -race -count=1 ./...)
-          done
+          (cd v1compat && go test -race -count=1 ./...)
           if [ "$RUNNER_OS" != "Windows" ]; then
             (cd benchmarks && go test -count=1 ./...)
           fi
@@ -93,5 +93,4 @@ jobs:
             done)
           }
           fuzz .
-          fuzz transport/brotli
         shell: bash

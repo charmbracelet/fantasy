@@ -1,6 +1,6 @@
 // Package gates holds CI checks that keep fantasy small: no third-party
-// dependencies in the core module, no patterns that defeat dead-code
-// elimination, and binary size budgets.
+// dependencies outside the optional integration packages, no patterns that
+// defeat dead-code elimination, and binary size budgets.
 package gates
 
 import (
@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,19 +35,146 @@ func goCmd(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
+// optional are the root module's optional integration packages: the only
+// packages allowed to import third-party code. The value lists the module
+// prefixes each may import directly. Every other package in the root
+// module, tests included, is stdlib-only besides the module itself, and
+// each optional package is linked only by a program that imports it, so
+// the size gates and TestNoDeadCodeKillers see the core as stdlib-only
+// still.
+var optional = map[string][]string{
+	"charm.land/fantasy/v2/adapters/bedrock/awsauth":   {"github.com/aws/aws-sdk-go-v2", "github.com/aws/smithy-go"},
+	"charm.land/fantasy/v2/adapters/vertex/googleauth": {"golang.org/x/oauth2", "cloud.google.com/go/compute/metadata"},
+	"charm.land/fantasy/v2/modelcatalog":               {"charm.land/catwalk/v3", "github.com/charmbracelet/x/etag"},
+	"charm.land/fantasy/v2/transport/brotli":           {"github.com/molecule-man/go-brrr"},
+}
+
+// owner names the package a go list entry belongs to: an entry may be the
+// plain package, its test variant ("pkg [pkg.test]"), its external test
+// package ("pkg_test [pkg.test]") or the test binary ("pkg.test").
+func owner(entry string) string {
+	name, test, ok := strings.Cut(entry, " ")
+	if ok {
+		name = strings.TrimSuffix(strings.TrimPrefix(test, "["), "]") // "pkg.test"
+	}
+	name = strings.TrimSuffix(name, ".test")
+	return strings.TrimSuffix(name, "_test") // an external test package
+}
+
 func TestStdlibOnly(t *testing.T) {
-	out := goCmd(t, root, "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./...")
-	for _, p := range strings.Fields(out) {
-		if !strings.HasPrefix(p, "charm.land/fantasy/v2") {
-			t.Errorf("core module depends on %s", p)
+	var opts []string
+	for p := range optional {
+		opts = append(opts, p)
+	}
+	slices.Sort(opts)
+
+	stdlib := map[string]bool{}
+	for _, p := range strings.Fields(goCmd(t, root, "list", "std")) {
+		stdlib[p] = true
+	}
+	const self = "charm.land/fantasy/v2"
+	inModule := func(p string) bool {
+		p = strings.TrimSuffix(p, "_test") // an external test package
+		return p == self || strings.HasPrefix(p, self+"/")
+	}
+
+	// linked is every third-party package the optional packages and their
+	// tests reach, with the modules that provide them.
+	allowed, providers := map[string]bool{}, map[string]bool{}
+	for line := range strings.Lines(goCmd(t, root, append([]string{"list", "-deps", "-test", "-f", "{{if not .Standard}}{{.ImportPath}} {{.Module.Path}}{{end}}"}, opts...)...)) {
+		f := strings.Fields(line)
+		if len(f) == 2 && !strings.HasPrefix(f[0], "[") && !inModule(f[0]) {
+			allowed[f[0]], providers[f[1]] = true, true
 		}
+	}
+
+	// Direct imports are pinned to each optional package's listed module
+	// prefixes; other packages may not import third-party code at all.
+	direct := goCmd(t, root, append([]string{"list", "-test", "-f", "{{.ImportPath}} {{join .Imports \" \"}}"}, opts...)...)
+	for line := range strings.Lines(direct) {
+		entry, imports, _ := strings.Cut(strings.TrimSpace(line), " ")
+		o := owner(entry)
+		prefixes, ok := optional[o]
+		if !ok {
+			t.Errorf("%s: not an optional package", entry)
+			continue
+		}
+		for _, imp := range strings.Fields(imports) {
+			if strings.HasPrefix(imp, "[") { // the package's own test binary
+				continue
+			}
+			if stdlib[imp] || inModule(imp) {
+				continue
+			}
+			if !slices.ContainsFunc(prefixes, func(p string) bool { return imp == p || strings.HasPrefix(imp, p+"/") }) {
+				t.Errorf("%s imports %s, not under %v", entry, imp, prefixes)
+			}
+		}
+	}
+
+	// Nothing else in the module may depend on a third-party package, even
+	// through a test, and the optional packages may reach only the ones
+	// their listed modules bring.
+	out := goCmd(t, root, "list", "-test", "-f", "{{.ImportPath}}{{range .Deps}} {{.}}{{end}}", "./...")
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		_, opt := optional[owner(f[0])]
+		for _, dep := range f[1:] {
+			if strings.HasPrefix(dep, "[") {
+				continue // the package's own test binary, listed with -test
+			}
+			if stdlib[dep] || inModule(dep) {
+				continue
+			}
+			if !opt {
+				t.Errorf("%s depends on %s", f[0], dep)
+			} else if !allowed[dep] {
+				t.Errorf("%s depends on %s, which no optional package may import", f[0], dep)
+			}
+		}
+	}
+
+	// go.mod requires only those modules and what they reach in the module
+	// graph, which includes platform-specific ones go list does not load here.
+	graph := map[string][]string{}
+	for line := range strings.Lines(goCmd(t, root, "mod", "graph")) {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		a, _, _ := strings.Cut(f[0], "@")
+		b, _, _ := strings.Cut(f[1], "@")
+		graph[a] = append(graph[a], b)
+	}
+	linked := map[string]bool{}
+	var visit func(string)
+	visit = func(m string) {
+		if linked[m] {
+			return
+		}
+		linked[m] = true
+		for _, dep := range graph[m] {
+			visit(dep)
+		}
+	}
+	for m := range providers {
+		visit(m)
 	}
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(mod, []byte("require")) {
-		t.Errorf("core go.mod has requirements:\n%s", mod)
+	for line := range strings.Lines(string(mod)) {
+		f := strings.Fields(line)
+		if len(f) < 2 || !strings.HasPrefix(line, "\t") {
+			continue // not a requirement
+		}
+		if !linked[f[0]] {
+			t.Errorf("go.mod requires %s, which no optional package links", f[0])
+		}
 	}
 }
 

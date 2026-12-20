@@ -1,5 +1,5 @@
 // Package awsauth authorizes Bedrock requests with credentials from the
-// AWS SDK's default chain. It is its own module so only programs that
+// AWS SDK's default chain. It is an optional package: only programs that
 // import it pay for aws-sdk-go-v2.
 package awsauth
 

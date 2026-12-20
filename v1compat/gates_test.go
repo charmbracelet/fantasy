@@ -20,9 +20,10 @@ func goList(t *testing.T, dir string, args ...string) []string {
 
 // TestCoreIsV1Free: nothing in the v2 module, tests included, depends on v1
 // or on this package, so a v2 program that never imports v1compat links
-// none of it, and the v2 module's go.mod has no requirement on v1.
+// none of it, and the v2 module's go.mod has no requirement on v1 or on this
+// module.
 func TestCoreIsV1Free(t *testing.T) {
-	const v1Path, self = "charm.land/fantasy", "charm.land/fantasy/v2/v1compat"
+	const v1Path, self = "charm.land/fantasy", "charm.land/fantasy/v1compat"
 	for _, flags := range [][]string{{"-deps"}, {"-deps", "-test"}} {
 		for _, p := range goList(t, "..", append(flags, "-f", "{{.ImportPath}}", "./...")...) {
 			p, _, _ = strings.Cut(p, " ") // "pkg [pkg.test]"
@@ -35,8 +36,13 @@ func TestCoreIsV1Free(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(mod), "charm.land/fantasy ") || strings.Contains(string(mod), "require") {
-		t.Errorf("core go.mod: %s", mod)
+	// The v2 module requires the optional integration packages' third-party
+	// dependencies; none of them may be v1 or this module.
+	for line := range strings.SplitSeq(string(mod), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && (f[0] == v1Path || f[0] == self) {
+			t.Errorf("core go.mod requires %s", f[0])
+		}
 	}
 	// Control: this module does see both.
 	var v1Seen, v2Seen bool

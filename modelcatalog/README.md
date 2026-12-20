@@ -44,43 +44,8 @@ for _, p := range embedded.GetAll() { // or catwalk.New().GetProviders(...)
   installs gzip from the core, or the caller's compressor for anything else.
 
 Reading a catalog pulls in `charm.land/catwalk/v3` and its
-`github.com/charmbracelet/x/etag` requirement. It is a separate module so a
-v2 program that never reads a catalog links neither, and brotli stays the
-caller's dependency (this module never imports `transport/brotli`).
-
-## This module cannot be fetched yet
-
-`go.mod` has
-
-```
-replace charm.land/fantasy/v2 => ../
-```
-
-and requires `charm.land/fantasy/v2 v2.0.0-00010101000000-000000000000`, a
-placeholder. A `replace` is read only in the main module, so **a consumer's
-`go get charm.land/fantasy/v2/modelcatalog` fails** until
-`charm.land/fantasy/v2` has a real tag the requirement can name. At release
-the replace becomes that tag. Inside this repository the module builds and
-tests as is (`cd modelcatalog && go test ./...`).
-
-## Releasing
-
-modelcatalog is a nested module of the repository whose root module is
-`charm.land/fantasy/v2`, so its tags carry the directory as a prefix:
-
-```
-modelcatalog/v0.1.0
-```
-
-(`modelcatalog/vX.Y.Z`; the module path is
-`charm.land/fantasy/v2/modelcatalog`.) The steps, once v2 is tagged:
-
-1. Tag `charm.land/fantasy/v2` (`vX.Y.Z`) first.
-2. In `modelcatalog/go.mod`, require that tag instead of the placeholder and
-   delete the `replace`, then run `go mod tidy` so `go.sum` gains the
-   `charm.land/fantasy/v2` lines; without them this module's tests fail from
-   the module cache.
-3. Keep local development working with a `go.work` at the repository root
-   (`go work init . ./v1compat ./modelcatalog`): it carries the local
-   replacement the `go.mod` no longer has.
-4. Tag `modelcatalog/vX.Y.Z`.
+`github.com/charmbracelet/x/etag` requirement. modelcatalog is an optional
+package of the root module, so a v2 program that never imports it links
+neither, and brotli stays the caller's dependency (this package never
+imports `transport/brotli`). Its tests run with the rest of the root
+module: `go test ./modelcatalog/...` from the repository root.

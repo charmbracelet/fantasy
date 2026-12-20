@@ -15,7 +15,7 @@ import (
 	"charm.land/fantasy/v2/api/generatecontent"
 	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/api/responses"
-	"charm.land/fantasy/v2/internal/cassette"
+	"charm.land/fantasy/v2/fantasytest/cassette"
 )
 
 // target is a v1 providertests model: a cassette directory and the v2 API

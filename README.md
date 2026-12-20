@@ -196,15 +196,16 @@ for ev, err := range upstream.Stream(ctx, req) {
 }
 ```
 
-## Separate modules
+## Optional integrations and separate modules
 
-The core module is stdlib-only. Heavy or optional integrations live in nested modules so nothing links them unless imported:
+The root module is stdlib-only except for four optional integration packages. Each links its third-party dependencies only when imported, so a program that never imports one pays nothing for it:
 
-- `adapters/bedrock/awsauth` — AWS SigV4 credential loading
-- `adapters/vertex/googleauth` — Google ADC token source
-- `transport/brotli` — Brotli and RFC 9842 shared-dictionary request compression
-- `modelcatalog` — maps a Charm Catwalk v3 catalog onto `fantasy.ReasoningConfig` and `transport.Client.Compress`
-- `v1compat` — implements v1 `fantasy.LanguageModel` over a v2 `fantasy.Model`
+- `adapters/bedrock/awsauth` — AWS SigV4 credential loading (`aws-sdk-go-v2`)
+- `adapters/vertex/googleauth` — Google ADC token source (`golang.org/x/oauth2`)
+- `transport/brotli` — Brotli and RFC 9842 shared-dictionary request compression (`go-brrr`)
+- `modelcatalog` — maps a Charm Catwalk v3 catalog onto `fantasy.ReasoningConfig` and `transport.Client.Compress` (`catwalk/v3`)
+
+`v1compat` — implements v1 `fantasy.LanguageModel` over a v2 `fantasy.Model` — is a separate nested module (`charm.land/fantasy/v1compat`), because it requires fantasy v1 and the v2 module must never depend on it.
 
 ## Middleware
 

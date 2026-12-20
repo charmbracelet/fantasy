@@ -66,7 +66,7 @@ PKGS="./adapters/bedrock ./agent ./api/chatcompletions ./api/converse ./api/gene
 for p in $PKGS; do
   go test -c -o "$OUT/bin/$(echo "${p#./}" | tr / _).test" "$p" || exit 1
 done
-(cd transport/brotli && go test -c -o "$OUT/bin/transport_brotli.test" .) || exit 1   # separate module
+(cd transport/brotli && go test -c -o "$OUT/bin/transport_brotli.test" .) || exit 1   # root module, in its own directory
 (cd benchmarks && go test -c -o "$OUT/bin/comparison.test" ./bench) || exit 1        # separate module
 ls "$OUT/bin" | wc -l   # 14
 ```

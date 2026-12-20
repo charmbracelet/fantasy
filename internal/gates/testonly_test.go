@@ -48,8 +48,8 @@ func TestTestSupportStaysInTests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mods) < 7 {
-		t.Fatalf("found modules %v; want the core and its nested modules", mods)
+	if len(mods) < 3 {
+		t.Fatalf("found modules %v; want the core and its nested modules (v1compat, benchmarks)", mods)
 	}
 	for _, dir := range mods {
 		rel, _ := filepath.Rel(root, dir)

@@ -127,3 +127,26 @@ func TestServerStreamFailKinds(t *testing.T) {
 		}
 	}
 }
+
+// TestServerStreamKeepaliveBeforeStart: a keepalive before Start writes
+// nothing in SSE mode, so a gateway can still fail over before its first
+// chunk; once Start has been called it is written as an SSE comment.
+func TestServerStreamKeepaliveBeforeStart(t *testing.T) {
+	var out strings.Builder
+	e := NewStreamEncoder(&out, StreamOptions{AltSSE: true})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("keepalive before Start wrote:\n%s", out.String())
+	}
+	if err := e.Start(fantasy.ResponseInfo{ID: "r1", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), ": keepalive") {
+		t.Fatalf("keepalive after Start not written:\n%s", out.String())
+	}
+}

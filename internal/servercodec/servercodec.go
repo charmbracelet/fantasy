@@ -12,6 +12,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"net/http"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -128,13 +129,43 @@ func (c *Carry) Complete(full string, sent int) string {
 type Flusher struct {
 	flusher  interface{ Flush() }
 	flushErr interface{ Flush() error }
+	// wrapped marks a flusher found through an Unwrap chain rather than
+	// on w itself: sse.Writer only flushes w directly, so AfterEvent must
+	// flush this one too.
+	wrapped bool
 }
 
-// NewFlusher probes w for Flush() and Flush() error.
+// NewFlusher probes w for Flush() and Flush() error. A tracked writer that
+// only implements Write and Unwrap (the http.ResponseController pattern)
+// is unwrapped, through Unwrap() http.ResponseWriter or Unwrap() io.Writer,
+// until a flush method is found. The walk is bounded so a cyclic chain
+// cannot loop forever.
 func NewFlusher(w io.Writer) Flusher {
 	f := Flusher{}
 	f.flusher, _ = w.(interface{ Flush() })
 	f.flushErr, _ = w.(interface{ Flush() error })
+	if f.flusher != nil || f.flushErr != nil {
+		return f
+	}
+	for range 16 {
+		switch u := w.(type) {
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = u.Unwrap()
+		case interface{ Unwrap() io.Writer }:
+			w = u.Unwrap()
+		default:
+			return f
+		}
+		if w == nil {
+			return f
+		}
+		f.flusher, _ = w.(interface{ Flush() })
+		f.flushErr, _ = w.(interface{ Flush() error })
+		if f.flusher != nil || f.flushErr != nil {
+			f.wrapped = true
+			return f
+		}
+	}
 	return f
 }
 
@@ -151,10 +182,15 @@ func (f Flusher) Flush() error {
 }
 
 // AfterEvent flushes w only when its Flush reports an error, for a writer
-// that sse.Writer does not flush itself.
+// that sse.Writer does not flush itself. A flusher found through Unwrap is
+// flushed here even without an error: sse.Writer never sees it. A directly
+// flushable w is not flushed twice.
 func (f Flusher) AfterEvent() error {
 	if f.flushErr != nil {
 		return f.flushErr.Flush()
+	}
+	if f.wrapped && f.flusher != nil {
+		f.flusher.Flush()
 	}
 	return nil
 }

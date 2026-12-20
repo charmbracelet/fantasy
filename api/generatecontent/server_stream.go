@@ -46,7 +46,9 @@ type StreamOptions struct {
 // Finish writes the last chunk: finishReason on an empty model turn
 // (MAX_TOKENS for a cut-off reply, the API's own reason when the finish
 // carries one), usageMetadata, modelVersion and responseId. EventKeepalive
-// is an SSE comment (in SSE mode; the array framing has no room for one).
+// is an SSE comment (in SSE mode; the array framing has no room for one),
+// written once Start has been called: before it the comment is dropped, so a
+// pre-output keepalive cannot commit the stream ahead of a failover.
 // Fail writes the API's error envelope, {"error": {...}}, as one more
 // chunk of the stream's framing, and closes it. An event that breaks the
 // stream contract (Start twice, a part started or ended twice, a delta
@@ -162,7 +164,7 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 			e.usage = e.usage.Merge(*ev.Usage)
 		}
 	case fantasy.EventKeepalive:
-		if e.opts.AltSSE {
+		if e.opts.AltSSE && e.started {
 			return e.wrote(e.sse.Comment("keepalive"))
 		}
 	case fantasy.EventFinish:

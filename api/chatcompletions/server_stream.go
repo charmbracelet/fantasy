@@ -18,6 +18,10 @@ import (
 // data: [DONE]. From then on the stream is finished or failed: Start, Event,
 // Finish and Fail return an error without writing.
 //
+// EventKeepalive is written as an SSE comment once Start has written the
+// initial role delta; before that it is dropped, so a pre-output keepalive
+// cannot commit the response ahead of a failover.
+//
 // A rune split across two deltas of one part is held until that part's next
 // delta completes it; each part holds its own, so interleaved parts never
 // mix their runes. When a tool call's end brings its whole input, the input
@@ -70,10 +74,13 @@ const (
 )
 
 // NewStreamEncoder returns a server-side SSE encoder. ID overrides both a
-// generated ID and the later Start info ID. Usage appends the final usage
-// chunk with choices:[] after the finish chunk.
+// generated ID and the later Start info ID; Model overrides the model of
+// Start's info on every chunk. Usage appends the final usage chunk with
+// choices:[] after the finish chunk; UsageOnFinish with Usage off puts the
+// usage on the finish chunk instead. UsageExtraFunc, when set, computes the
+// usage object's extra members from the final usage at Finish.
 func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
-	e := &StreamEncoder{opts: opts, id: opts.ID, created: serverCreated(opts.Created), sse: sse.NewWriter(w), parts: make(map[int]*partState), buf: make([]byte, 0, 256), flush: servercodec.NewFlusher(w)}
+	e := &StreamEncoder{opts: opts, id: opts.ID, model: opts.Model, created: serverCreated(opts.Created), sse: sse.NewWriter(w), parts: make(map[int]*partState), buf: make([]byte, 0, 256), flush: servercodec.NewFlusher(w)}
 	e.id = servercodec.NewID("chatcmpl-", e.id, false)
 	return e
 }
@@ -98,7 +105,9 @@ func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
 	if e.opts.ID == "" && info.ID != "" {
 		e.id = info.ID
 	}
-	e.model = info.Model
+	if e.opts.Model == "" {
+		e.model = info.Model
+	}
 	if e.started {
 		return nil
 	}
@@ -162,6 +171,9 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 			e.usage = e.usage.Merge(*ev.Usage)
 		}
 	case fantasy.EventKeepalive:
+		if !e.started {
+			return nil
+		}
 		return e.write(e.sse.Comment("keepalive"))
 	case fantasy.EventFinish:
 		return e.Finish(ev)
@@ -263,6 +275,8 @@ func (e *StreamEncoder) flushToolArguments(p *partState, call *fantasy.ToolCall)
 // Finish writes the finish chunk, the optional usage chunk, and [DONE]. A
 // truncated Invalid tool call always forces finish_reason:length so the
 // receiver retains its partial arguments instead of trying to run them.
+// With UsageOnFinish and Usage off, the usage object rides on the finish
+// chunk itself and no trailing choices:[] chunk is written.
 func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	if err := e.state.Err(API); err != nil {
 		return err
@@ -277,15 +291,25 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	if e.truncated {
 		finish = "length"
 	}
-	if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{}, finish: finish, hasFinish: true}); err != nil {
-		return err
-	}
 	if ev.Usage != nil {
 		e.usage = e.usage.Merge(*ev.Usage)
 	}
+	extra := e.opts.UsageExtra
+	if e.opts.UsageExtraFunc != nil {
+		extra = e.opts.UsageExtraFunc(e.usage)
+	}
+	var usage *Usage
+	if e.opts.UsageOnFinish && !e.opts.Usage {
+		u := serverUsage(e.usage)
+		u.Extra = extra
+		usage = &u
+	}
+	if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{}, finish: finish, hasFinish: true, usage: usage}); err != nil {
+		return err
+	}
 	if e.opts.Usage {
 		u := serverUsage(e.usage)
-		u.Extra = e.opts.UsageExtra
+		u.Extra = extra
 		if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, usage: &u, noChoices: true}); err != nil {
 			return err
 		}

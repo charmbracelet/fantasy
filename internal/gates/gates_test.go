@@ -157,7 +157,7 @@ var budgets = map[string]int64{
 	"hyper":                 358 << 10, // 352 KiB
 	"server":                462 << 10, // 455 KiB
 	"servermessages":        480 << 10, // 472 KiB
-	"serverresponses":       532 << 10, // 522.43 KiB
+	"serverresponses":       536 << 10, // 534 KiB, re-measured after servercodec.NewFlusher's Unwrap probing
 	"servergeneratecontent": 528 << 10, // 516.64 KiB
 	"serverconverse":        536 << 10, // 530 KiB
 }

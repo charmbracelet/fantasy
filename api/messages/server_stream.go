@@ -64,10 +64,13 @@ type StreamOptions struct {
 // provider part is decided at its start, as a client's is, and written only
 // when Provider.From with the API.
 //
-// EventKeepalive is written as a ping event. A ping that arrives while a
-// reasoning part is held is written when that part's block opens, right
-// after its content_block_start, as a ping held for any other part is; if
-// the part writes no block it stays held for the next block or the finish.
+// EventKeepalive is written as a ping event. Unlike the other SSE server
+// encoders, a ping before any output is not dropped: message_start is
+// written for it, opening the stream, so a gateway that may still fail over
+// before the first output holds its keepalives itself. A ping that arrives
+// while a reasoning part is held is written when that part's block opens,
+// right after its content_block_start, as a ping held for any other part is;
+// if the part writes no block it stays held for the next block or the finish.
 // Finish writes message_stop and
 // ends the stream: after it, as after Fail, Start, Event, Finish and Fail
 // return an error without writing. Flush still flushes.

@@ -428,3 +428,76 @@ func TestServerStreamRejectsBadEvents(t *testing.T) {
 		t.Errorf("part started twice accepted")
 	}
 }
+
+// TestServerStreamSkipForeignProvider: a provider part another API made is
+// refused by default; with SkipForeignProvider it is skipped without an
+// output item, the output indexes stay dense, and the stream finishes.
+func TestServerStreamSkipForeignProvider(t *testing.T) {
+	foreign := &fantasy.Provider{
+		Producer: fantasy.ProducerOf("messages", "claude-x"),
+		Type:     "web_search_tool_result",
+		Data:     jsontext.Value(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}`),
+	}
+	events := []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "resp_f", Model: "gpt-x"}},
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: foreign}},
+		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: foreign}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Index: 1, Delta: "hi"},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "hi"}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	}
+	// Default: the foreign provider part fails the stream.
+	e := NewStreamEncoder(io.Discard, StreamOptions{})
+	if err := e.Start(fantasy.ResponseInfo{ID: "resp_f", Model: "gpt-x"}); err != nil {
+		t.Fatal(err)
+	}
+	err := e.Event(events[1])
+	if err == nil || fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+		t.Fatalf("default: foreign provider error = %v, want ErrInvalidRequest", err)
+	}
+	// SkipForeignProvider: skipped, no item, output index stays dense.
+	wire, again := encodeEvents(t, events, StreamOptions{SkipForeignProvider: true})
+	if bytes.Contains(wire, []byte("web_search_tool_result")) || bytes.Contains(wire, []byte("srvtoolu_1")) {
+		t.Errorf("foreign provider item written:\n%s", wire)
+	}
+	want := []string{
+		EventCreated, EventInProgress,
+		EventItemAdded, EventContentPartAdded, EventTextDelta, EventTextDone, EventContentPartDone, EventItemDone,
+		EventCompleted,
+	}
+	if got := wireEvents(t, wire); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("events %v, want %v", got, want)
+	}
+	if !bytes.Contains(wire, []byte(`"output_index":0`)) || bytes.Contains(wire, []byte(`"output_index":1`)) {
+		t.Errorf("the skipped part consumed an output index:\n%s", wire)
+	}
+	r := gather(t, again)
+	if r.Text() != "hi" || len(r.Message.Parts) != 1 {
+		t.Errorf("client read %+v", r)
+	}
+}
+
+// TestServerStreamKeepaliveBeforeStart: a keepalive before Start writes
+// nothing, so a gateway can still fail over before response.created; once
+// Start has run it is written as an SSE comment.
+func TestServerStreamKeepaliveBeforeStart(t *testing.T) {
+	var out strings.Builder
+	e := NewStreamEncoder(&out, StreamOptions{Model: "gpt-x"})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("keepalive before Start wrote:\n%s", out.String())
+	}
+	if err := e.Start(fantasy.ResponseInfo{ID: "resp_k"}); err != nil {
+		t.Fatal(err)
+	}
+	before := out.Len()
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String()[before:], ": keepalive") {
+		t.Fatalf("keepalive after Start not written:\n%s", out.String()[before:])
+	}
+}

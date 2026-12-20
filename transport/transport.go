@@ -87,11 +87,13 @@ type Client struct {
 // request bodies are always closed.
 //
 // A compressed body answered with 415 (RFC 7694: unsupported content
-// coding, decided before any work) is sent once more uncompressed;
-// servers must answer 415, not 400, to an encoding they cannot read. A
-// generic 400 is never replayed: it may be about the request itself. The
-// only other resend is one an Observer asks for on a 400 or 415, such as
-// a dictionary miss.
+// coding, decided before any work) falls back: the next compressor in a
+// Chain, or the plain body; servers must answer 415, not 400, to an
+// encoding they cannot read. A generic 400 is never replayed: it may be
+// about the request itself. The only other resend is one an Observer asks
+// for on a 400 or 415, such as a dictionary miss, and a Chain keeps at
+// most one of those before advancing, then falls to plain, so a persistent
+// 415 is bounded.
 func (c *Client) Post(ctx context.Context, api, path string, body []byte, header http.Header, release func()) (*http.Response, error) {
 	return c.post(ctx, api, path, body, header, release, c.Header)
 }
@@ -136,7 +138,7 @@ func (c *Client) post(ctx context.Context, api, path string, body []byte, header
 	url := strings.TrimSuffix(c.BaseURL, "/") + path
 	comp := c.Compress
 	obs, _ := comp.(Observer)
-	resent := false // the body has already been sent once more
+	retried := false // an Observer already asked for its one resend
 	var resp *http.Response
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
@@ -185,14 +187,21 @@ func (c *Client) post(ctx context.Context, api, path string, body []byte, header
 		// Drain so the connection is reused for the resend.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		if !retry || resent {
-			// A plain 415 means the server cannot read the coding: send it
-			// plain. A resend the Observer asked for is compressed as Observe
-			// has now decided; should that fail the same way, the last
-			// resend is plain.
-			comp = nil
+		if retry && !retried {
+			retried = true
+		} else {
+			// A plain 415 means the server cannot read the coding, and a
+			// second rejection after the Observer's resend means trying
+			// again is futile: move to the next compressor, or plain once
+			// the chain is done. Only one Observer resend happens per
+			// request, so every further rejection advances a member and
+			// reaches plain: a server answering 415 forever cannot loop.
+			if next, ok := comp.(interface{ next() Compressor }); ok {
+				comp = next.next()
+			} else {
+				comp = nil
+			}
 		}
-		resent = true
 	}
 	if resp.StatusCode/100 == 2 {
 		return resp, nil
@@ -202,25 +211,33 @@ func (c *Client) post(ctx context.Context, api, path string, body []byte, header
 	return nil, &StatusError{Status: resp.StatusCode, Header: resp.Header, Body: b}
 }
 
+var (
+	errBaseURL      = errors.New("BaseURL must be an absolute http or https URL")
+	errBaseQuery    = errors.New("BaseURL must not have a query")
+	errBaseFragment = errors.New("BaseURL must not have a fragment")
+	errPathSlash    = errors.New("path must begin with /")
+	errRedirects    = errors.New("stopped after 10 redirects")
+)
+
 // checkTarget reports a BaseURL or path that cannot make a request URL.
 func checkTarget(baseURL, path string) error {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Opaque != "" {
-		return errors.New("BaseURL must be an absolute http or https URL")
+		return errBaseURL
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.New("BaseURL must be an absolute http or https URL")
+		return errBaseURL
 	}
 	// The request URL is BaseURL + path, so a query or fragment would
 	// swallow the path or move it into the fragment.
 	if strings.Contains(baseURL, "?") {
-		return errors.New("BaseURL must not have a query")
+		return errBaseQuery
 	}
 	if strings.Contains(baseURL, "#") {
-		return errors.New("BaseURL must not have a fragment")
+		return errBaseFragment
 	}
 	if path == "" || path[0] != '/' {
-		return errors.New("path must begin with /")
+		return errPathSlash
 	}
 	return nil
 }
@@ -247,7 +264,7 @@ var defaultHTTP = &http.Client{CheckRedirect: sameOrigin}
 // cross-origin redirect is returned to the caller as the 3xx response.
 func sameOrigin(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
+		return errRedirects
 	}
 	if req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
 		return http.ErrUseLastResponse

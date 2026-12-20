@@ -40,6 +40,31 @@ func (f ModelFunc) Stream(ctx context.Context, req *Request) iter.Seq2[Event, er
 	return f(ctx, req)
 }
 
+// DynamicModel returns a Model that calls resolve on every Stream call to
+// choose the model to send to. The choice can change between calls, and
+// between retry attempts of a WithRetry wrapper, which calls Stream again
+// for each attempt. If resolve returns an error, the stream yields it; a
+// nil Model with no error is an error too. Describe returns the zero
+// Description, since the model is not known until resolve runs.
+func DynamicModel(resolve func(ctx context.Context) (Model, error)) Model {
+	return dynamicModel(resolve)
+}
+
+type dynamicModel func(ctx context.Context) (Model, error)
+
+func (f dynamicModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, error] {
+	m, err := f(ctx)
+	if err == nil && m == nil {
+		err = errors.New("fantasy: DynamicModel resolved a nil Model")
+	}
+	if err != nil {
+		return func(yield func(Event, error) bool) {
+			yield(Event{}, err)
+		}
+	}
+	return m.Stream(ctx, req)
+}
+
 // Middleware wraps a Model. A wrapper should be a type with an
 // Unwrap() Model method returning the model it wraps, as errors use
 // Unwrap() error, so Describe and other optional interfaces are found

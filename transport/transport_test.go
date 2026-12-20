@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -323,5 +327,341 @@ func TestErrorWrapperTypedNil(t *testing.T) {
 				t.Fatalf("ErrorWrapper = %v (%T), want the wrapper of quota", got, got)
 			}
 		})
+	}
+}
+
+// chainMock is a stand-in compressor: it tags the body with "<enc>:" so
+// the server can tell encodings apart and recover the plain body without
+// a real codec.
+type chainMock struct {
+	enc   string
+	min   int
+	calls atomic.Int32
+}
+
+func (m *chainMock) Compress(_ *http.Request, body []byte) ([]byte, string, bool) {
+	m.calls.Add(1)
+	if len(body) < m.min {
+		return nil, "", false
+	}
+	out := make([]byte, 0, len(body)+len(m.enc)+1)
+	out = append(out, m.enc...)
+	out = append(out, ':')
+	out = append(out, body...)
+	return out, m.enc, true
+}
+
+// chainObserver adds Observer to chainMock. retry is called on every
+// response and decides whether to ask for one more compressed resend.
+type chainObserver struct {
+	chainMock
+	observes atomic.Int32
+	retry    func(*http.Response) bool
+}
+
+func (o *chainObserver) Observe(_ *http.Request, _ []byte, resp *http.Response) bool {
+	o.observes.Add(1)
+	return o.retry(resp)
+}
+
+// chainLog records the Content-Encoding of every request the server saw.
+type chainLog struct {
+	mu  sync.Mutex
+	got []string
+}
+
+func (l *chainLog) encodings() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.got)
+}
+
+// chainServer answers a chainMock body: status decides by encoding and
+// how many times that encoding was seen (1-based), 0 meaning accept and
+// echo the plain body. It counts attempts per encoding too.
+func chainServer(t *testing.T, log *chainLog, status func(enc string, n int) int) (*httptest.Server, func(enc string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	seen := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		enc := r.Header.Get("Content-Encoding")
+		mu.Lock()
+		seen[enc]++
+		n := seen[enc]
+		mu.Unlock()
+		log.mu.Lock()
+		log.got = append(log.got, enc)
+		log.mu.Unlock()
+		raw, _ := io.ReadAll(r.Body)
+		if code := status(enc, n); code != 0 {
+			http.Error(w, "refused", code)
+			return
+		}
+		if enc != "" {
+			prefix := []byte(enc + ":")
+			if !bytes.HasPrefix(raw, prefix) {
+				t.Errorf("body for %q lacks its tag: %q", enc, raw)
+				return
+			}
+			raw = raw[len(prefix):]
+		}
+		w.Write(raw)
+	}))
+	t.Cleanup(srv.Close)
+	count := func(enc string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen[enc]
+	}
+	return srv, count
+}
+
+func TestChainConstruction(t *testing.T) {
+	a, b := &chainMock{enc: "a"}, &chainMock{enc: "b"}
+	if Chain() != nil || Chain(nil, nil) != nil {
+		t.Fatal("empty Chain should be nil")
+	}
+	if Chain(a) != Compressor(a) || Chain(nil, a, nil) != Compressor(a) {
+		t.Fatal("single non-nil Chain should return it directly")
+	}
+	nested := Chain(Chain(a, b), nil, a)
+	if nested == nil || nested == Compressor(a) {
+		t.Fatal("multi-member Chain should be a chain")
+	}
+	body := []byte("hello")
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	// Direct Compress uses the first member that accepts the body.
+	out, enc, ok := nested.Compress(req, body)
+	if !ok || enc != "a" || string(out) != "a:hello" {
+		t.Fatalf("Compress = %q %q %v", out, enc, ok)
+	}
+	// A member below its threshold declines and the next one encodes.
+	skip := &chainMock{enc: "skip", min: 100}
+	fallback := Chain(skip, b)
+	out, enc, ok = fallback.Compress(req, body)
+	if !ok || enc != "b" || string(out) != "b:hello" {
+		t.Fatalf("fallback Compress = %q %q %v", out, enc, ok)
+	}
+	// None accepting means send plain.
+	none := Chain(&chainMock{enc: "x", min: 100}, &chainMock{enc: "y", min: 100})
+	if out, enc, ok := none.Compress(req, body); ok || out != nil || enc != "" {
+		t.Fatalf("all declined: %q %q %v", out, enc, ok)
+	}
+}
+
+func TestPostChainFallback(t *testing.T) {
+	body := bytes.Repeat([]byte("abcdefgh"), 64)
+	for _, tc := range []struct {
+		name   string
+		chain  func() (Compressor, *chainMock, *chainMock) // compressors for call-count checks
+		status func(enc string, n int) int
+		want   []string
+		code   int // expected StatusError status; 0 means success
+	}{
+		{
+			name: "415 falls back to next member",
+			chain: func() (Compressor, *chainMock, *chainMock) {
+				br, gz := &chainMock{enc: "br"}, &chainMock{enc: "gzip"}
+				return Chain(br, gz), br, gz
+			},
+			status: func(enc string, _ int) int {
+				if enc == "br" {
+					return 415
+				}
+				return 0
+			},
+			want: []string{"br", "gzip"},
+		},
+		{
+			name: "415 through chain to plain",
+			chain: func() (Compressor, *chainMock, *chainMock) {
+				br, gz := &chainMock{enc: "br"}, &chainMock{enc: "gzip"}
+				return Chain(br, gz), br, gz
+			},
+			status: func(enc string, _ int) int {
+				if enc != "" {
+					return 415
+				}
+				return 0
+			},
+			want: []string{"br", "gzip", ""},
+		},
+		{
+			name: "declining first member uses next",
+			chain: func() (Compressor, *chainMock, *chainMock) {
+				first, gz := &chainMock{enc: "br", min: len(body) + 1}, &chainMock{enc: "gzip"}
+				return Chain(first, gz), first, gz
+			},
+			status: func(enc string, _ int) int { return 0 },
+			want:   []string{"gzip"},
+		},
+		{
+			name: "nested chain order",
+			chain: func() (Compressor, *chainMock, *chainMock) {
+				br, gz := &chainMock{enc: "br"}, &chainMock{enc: "gzip"}
+				return Chain(Chain(br, &chainMock{enc: "zstd"}), gz), br, gz
+			},
+			status: func(enc string, _ int) int {
+				if enc != "" {
+					return 415
+				}
+				return 0
+			},
+			want: []string{"br", "zstd", "gzip", ""},
+		},
+		{
+			name: "persistent 415 is bounded",
+			chain: func() (Compressor, *chainMock, *chainMock) {
+				br, gz := &chainMock{enc: "br"}, &chainMock{enc: "gzip"}
+				return Chain(br, &chainMock{enc: "zstd"}, gz), br, gz
+			},
+			status: func(string, int) int { return 415 },
+			want:   []string{"br", "zstd", "gzip", ""},
+			code:   415,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			comp, a, b := tc.chain()
+			log := &chainLog{}
+			srv, count := chainServer(t, log, tc.status)
+			c := &Client{BaseURL: srv.URL, Compress: comp}
+			resp, err := c.Post(t.Context(), "test", "/", body, nil, nil)
+			if tc.code == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				echo, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if !bytes.Equal(echo, body) {
+					t.Fatalf("server saw a different body")
+				}
+			} else if se, ok := err.(*StatusError); !ok || se.Status != tc.code {
+				t.Fatalf("got %v", err)
+			}
+			if got := log.encodings(); !slices.Equal(got, tc.want) {
+				t.Fatalf("encodings %q, want %q", got, tc.want)
+			}
+			total := 0
+			for _, enc := range tc.want {
+				total += count(enc)
+			}
+			if a.calls.Load()+b.calls.Load() > 10 || total != len(tc.want) {
+				t.Fatalf("attempts %d, Compress calls %d/%d", total, a.calls.Load(), b.calls.Load())
+			}
+		})
+	}
+}
+
+// An Observer member still gets its one resend on a 400 (a dictionary
+// miss) before the chain advances, and advancing falls to the next member
+// on a 415 rather than straight to plain.
+func TestPostChainObserver(t *testing.T) {
+	body := bytes.Repeat([]byte("abcdefgh"), 64)
+
+	// 400 dictionary miss: recompress with the same member and succeed.
+	var retried atomic.Bool
+	obs := &chainObserver{chainMock: chainMock{enc: "dcb"}, retry: func(resp *http.Response) bool {
+		return resp.StatusCode == http.StatusBadRequest && retried.CompareAndSwap(false, true)
+	}}
+	gz := &chainMock{enc: "gzip"}
+	log := &chainLog{}
+	srv, _ := chainServer(t, log, func(enc string, n int) int {
+		if enc == "dcb" && n == 1 {
+			return 400
+		}
+		return 0
+	})
+	c := &Client{BaseURL: srv.URL, Compress: Chain(obs, gz)}
+	resp, err := c.Post(t.Context(), "test", "/", body, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !bytes.Equal(echo, body) {
+		t.Fatal("server saw a different body")
+	}
+	if got, want := log.encodings(), []string{"dcb", "dcb"}; !slices.Equal(got, want) {
+		t.Fatalf("encodings %q, want %q", got, want)
+	}
+	if obs.calls.Load() != 2 || gz.calls.Load() != 0 {
+		t.Fatalf("Compress calls dcb=%d gzip=%d", obs.calls.Load(), gz.calls.Load())
+	}
+
+	// Observer retry is spent, then a 415 advances to the next member.
+	retried.Store(false)
+	obs = &chainObserver{chainMock: chainMock{enc: "dcb"}, retry: func(resp *http.Response) bool {
+		return resp.StatusCode == http.StatusBadRequest && retried.CompareAndSwap(false, true)
+	}}
+	gz = &chainMock{enc: "gzip"}
+	log = &chainLog{}
+	srv, _ = chainServer(t, log, func(enc string, n int) int {
+		switch {
+		case enc == "dcb" && n == 1:
+			return 400
+		case enc == "dcb":
+			return 415
+		}
+		return 0
+	})
+	c = &Client{BaseURL: srv.URL, Compress: Chain(obs, gz)}
+	resp, err = c.Post(t.Context(), "test", "/", body, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got, want := log.encodings(), []string{"dcb", "dcb", "gzip"}; !slices.Equal(got, want) {
+		t.Fatalf("encodings %q, want %q", got, want)
+	}
+	if obs.calls.Load() != 2 || gz.calls.Load() != 1 {
+		t.Fatalf("Compress calls dcb=%d gzip=%d", obs.calls.Load(), gz.calls.Load())
+	}
+
+	// An Observer later in the chain still gets its one resend after an
+	// earlier member was rejected with 415.
+	retried.Store(false)
+	br := &chainMock{enc: "br"}
+	obs = &chainObserver{chainMock: chainMock{enc: "dcb"}, retry: func(resp *http.Response) bool {
+		return resp.StatusCode == http.StatusBadRequest && retried.CompareAndSwap(false, true)
+	}}
+	log = &chainLog{}
+	srv, _ = chainServer(t, log, func(enc string, n int) int {
+		switch {
+		case enc == "br":
+			return 415
+		case enc == "dcb" && n == 1:
+			return 400
+		}
+		return 0
+	})
+	c = &Client{BaseURL: srv.URL, Compress: Chain(br, obs)}
+	resp, err = c.Post(t.Context(), "test", "/", body, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got, want := log.encodings(), []string{"br", "dcb", "dcb"}; !slices.Equal(got, want) {
+		t.Fatalf("encodings %q, want %q", got, want)
+	}
+	if br.calls.Load() != 1 || obs.calls.Load() != 2 {
+		t.Fatalf("Compress calls br=%d dcb=%d", br.calls.Load(), obs.calls.Load())
+	}
+
+	// A persistent 415 with an Observer that always asks for a resend is
+	// still bounded: one resend, the next member, then plain.
+	obs = &chainObserver{chainMock: chainMock{enc: "dcb"}, retry: func(*http.Response) bool { return true }}
+	gz = &chainMock{enc: "gzip"}
+	log = &chainLog{}
+	srv, _ = chainServer(t, log, func(string, int) int { return 415 })
+	c = &Client{BaseURL: srv.URL, Compress: Chain(obs, gz)}
+	_, err = c.Post(t.Context(), "test", "/", body, nil, nil)
+	if se, ok := err.(*StatusError); !ok || se.Status != 415 {
+		t.Fatalf("got %v", err)
+	}
+	if got, want := log.encodings(), []string{"dcb", "dcb", "gzip", ""}; !slices.Equal(got, want) {
+		t.Fatalf("encodings %q, want %q", got, want)
+	}
+	if obs.calls.Load() != 2 || gz.calls.Load() != 1 {
+		t.Fatalf("Compress calls dcb=%d gzip=%d", obs.calls.Load(), gz.calls.Load())
 	}
 }

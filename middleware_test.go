@@ -129,8 +129,12 @@ func TestRetryAttemptsCap(t *testing.T) {
 	p := fast
 	p.Attempts = 3
 	_, err := drain(WithRetry(p)(s), t.Context(), &Request{})
-	if s.calls() != 3 || err != last {
-		t.Fatalf("%d calls, err %v; want 3 calls and the last error unwrapped", s.calls(), err)
+	var re *RetryError
+	if s.calls() != 3 || !errors.As(err, &re) || re.Attempts != 3 || re.Err != last {
+		t.Fatalf("%d calls, err %v; want 3 calls and RetryError{3, last}", s.calls(), err)
+	}
+	if !errors.Is(err, last) || errors.Is(err, ErrRateLimit) || KindOf(err) != ErrOverloaded {
+		t.Fatalf("RetryError hides the last error: %v", err)
 	}
 }
 

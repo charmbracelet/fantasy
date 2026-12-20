@@ -32,10 +32,86 @@ type Observer interface {
 	// Observe sees every response (status and headers only; it must not
 	// read the body) together with the plain body of that request.
 	// Returning true on a 400 or 415 to a compressed body asks for one
-	// more Compress before Post falls back to the plain body; return it
-	// only for a signal that the server rejected the encoding before doing
-	// any work (e.g. a dictionary miss), never for a generic 400.
+	// more Compress before Post falls back to the next compressor or the
+	// plain body; return it only for a signal that the server rejected the
+	// encoding before doing any work (e.g. a dictionary miss), never for
+	// a generic 400.
 	Observe(req *http.Request, body []byte, resp *http.Response) (retry bool)
+}
+
+// Chain returns a Compressor that tries cs in order, skipping nils. An
+// empty chain (or one holding only nils) returns nil, meaning no
+// compression; a single remaining compressor is returned as is. Nested
+// chains are flattened.
+//
+// Used as Client.Compress, a chain falls through: on a 415 (Unsupported
+// Media Type) or an Observer-requested 400, the first rejection after one
+// Observer resend (a dictionary miss, say) moves to the next member, and
+// the body is sent plain once every member is done. At most one Observer
+// resend happens per request, then each rejection advances a member, so a
+// server answering 415 forever cannot loop. Used directly, Compress
+// returns the first member's successful encoding, and Observe forwards
+// responses to every Observer member.
+func Chain(cs ...Compressor) Compressor {
+	out := make([]Compressor, 0, len(cs))
+	for _, c := range cs {
+		switch c := c.(type) {
+		case nil:
+		case chain:
+			for _, sub := range c {
+				if sub != nil {
+					out = append(out, sub)
+				}
+			}
+		default:
+			out = append(out, c)
+		}
+	}
+	switch len(out) {
+	case 0:
+		return nil
+	case 1:
+		return out[0]
+	}
+	return chain(out)
+}
+
+// chain is an ordered fallback list. It is a named slice rather than a
+// struct so its runtime type stays small in binaries that link
+// Client.Post without using Chain.
+type chain []Compressor
+
+func (c chain) Compress(req *http.Request, body []byte) ([]byte, string, bool) {
+	for _, comp := range c {
+		if out, enc, ok := comp.Compress(req, body); ok {
+			return out, enc, true
+		}
+	}
+	return nil, "", false
+}
+
+// Observe forwards the response to each Observer member, reporting
+// whether any asked for one more resend.
+func (c chain) Observe(req *http.Request, body []byte, resp *http.Response) bool {
+	retry := false
+	for _, comp := range c {
+		if o, ok := comp.(Observer); ok && o.Observe(req, body, resp) {
+			retry = true
+		}
+	}
+	return retry
+}
+
+// next returns the rest of the chain after its first member, or nil
+// when there is no fallback and the body should be sent plain.
+func (c chain) next() Compressor {
+	if len(c) > 2 {
+		return c[1:]
+	}
+	if len(c) == 2 {
+		return c[1]
+	}
+	return nil
 }
 
 // Gzip compresses bodies of at least MinCompressSize with gzip level 6.

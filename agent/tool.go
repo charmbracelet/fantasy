@@ -76,10 +76,14 @@ func contextError(err error) error {
 }
 
 // Result is what a tool returns. Parts (text and file parts) go to the
-// model; Meta stays with the app and is never sent.
+// model; Meta stays with the app and is never sent. Halt asks the agent
+// to end the run after the current step, as ErrHalt does, while still
+// answering the call with its Parts as a successful result (IsError is
+// false): the model sees the output, and no further step runs.
 type Result struct {
 	Parts []fantasy.Part
 	Meta  any
+	Halt  bool
 }
 
 // Text returns a result holding one text part.
@@ -109,6 +113,9 @@ type Tool struct {
 	// Cache marks a cache breakpoint after this tool's spec, as
 	// fantasy.ToolSpec.Cache does.
 	Cache *fantasy.CacheHint
+	// Meta is app-owned metadata (an MCP server name, say). Spec ignores
+	// it, it is never sent to a model, and With preserves it.
+	Meta any
 }
 
 // Spec describes t to the model.
@@ -152,6 +159,11 @@ func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context
 		panic(fmt.Sprintf("agent.NewTool %q: invalid schema: %v", name, err))
 	}
 	return Tool{Name: name, Description: desc, Schema: sch, Run: func(ctx context.Context, c fantasy.ToolCall) (Result, error) {
+		// A direct tool.Run call outside an agent has no enclosing batch
+		// injecting the call, so do it here too.
+		if _, ok := CallFromContext(ctx); !ok {
+			ctx = withCall(ctx, c)
+		}
 		var in In
 		if err := decodeToolInput(c.Input, shape, &in); err != nil {
 			return Result{}, err
@@ -242,6 +254,23 @@ func deny(d Decision) error {
 		d.Reason = ErrDenied.Error()
 	}
 	return &denial{reason: d.Reason, halt: d.Halt}
+}
+
+// callKey holds the fantasy.ToolCall being run for CallFromContext.
+type callKey struct{}
+
+// CallFromContext returns the tool call being run: the call an agent
+// dispatched (after Repair and any Policy rewrite), or the one passed to
+// Tool.Run directly. Its ID and raw Input are available to a handler that
+// needs more than its decoded input, such as an MCP proxy forwarding the
+// original arguments. ok is false when ctx is not from a tool run.
+func CallFromContext(ctx context.Context) (fantasy.ToolCall, bool) {
+	c, ok := ctx.Value(callKey{}).(fantasy.ToolCall)
+	return c, ok
+}
+
+func withCall(ctx context.Context, c fantasy.ToolCall) context.Context {
+	return context.WithValue(ctx, callKey{}, c)
 }
 
 type confirmKey struct{}

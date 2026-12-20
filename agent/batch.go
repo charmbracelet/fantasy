@@ -238,9 +238,9 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 		b.finish(i, Result{}, contextError(err))
 		return
 	}
-	cctx := ctx
+	cctx := withCall(ctx, *c)
 	if b.a.Confirm != nil || b.confirm != nil {
-		cctx = context.WithValue(ctx, confirmKey{}, confirmFunc(func(ctx context.Context, req any) error {
+		cctx = context.WithValue(cctx, confirmKey{}, confirmFunc(func(ctx context.Context, req any) error {
 			return b.ask(ctx, *c, req)
 		}))
 	}
@@ -277,7 +277,7 @@ func gate(ctx context.Context, wait chan struct{}) {
 // settle records call i's answer and returns its ToolDone. Errors wrapping
 // context.Canceled or context.DeadlineExceeded become typed ErrCanceled.
 func (b *batch) settle(i int, r Result, err error) ToolDone {
-	if err != nil && errors.Is(err, ErrHalt) {
+	if r.Halt || err != nil && errors.Is(err, ErrHalt) {
 		b.halt.Store(true)
 	}
 	err = contextError(err)

@@ -2,6 +2,7 @@ package fantasy
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"math/rand/v2"
 	"time"
@@ -50,6 +51,25 @@ type Retry struct {
 	Usage Usage
 }
 
+// RetryError is the error WithRetry returns when retries happened and the
+// last attempt failed. Attempts counts every call made, the first
+// included; Err is the last attempt's error. Unwrap returns Err, so
+// KindOf, errors.Is and errors.As still see the underlying error. With a
+// single attempt the error is returned bare, not wrapped.
+type RetryError struct {
+	Attempts int
+	Err      error
+}
+
+func (e *RetryError) Error() string {
+	if e.Err == nil {
+		return fmt.Sprintf("failed after %d attempts", e.Attempts)
+	}
+	return fmt.Sprintf("failed after %d attempts: %v", e.Attempts, e.Err)
+}
+
+func (e *RetryError) Unwrap() error { return e.Err }
+
 // WithRetry retries failed calls, but only before output: once a part
 // starts (or Finish arrives), a later error ends the stream as is, so
 // callers never see a response restart. Until then EventStart and
@@ -59,8 +79,9 @@ type Retry struct {
 // because APIs send both as soon as the response opens (message_start,
 // the first chat chunk) and can still report overload or a rejected
 // request after that. EventKeepalive is passed on as it comes, since it
-// is neither output nor part of the response. The last error is returned
-// unwrapped, so KindOf and RetryAfter still work on it.
+// is neither output nor part of the response. When retries happened, the
+// last error is returned wrapped in *RetryError (Unwrap exposes it, so
+// KindOf and RetryAfter still work); a single attempt returns it bare.
 //
 // It never retries after output, whatever the hook says: a refusal
 // (EventFinish with FinishContentFilter) or an error mid-response has
@@ -97,6 +118,9 @@ func (m *retryModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, 
 			}
 			next, wait := m.decide(ctx, Retry{Request: req, Err: err, Attempt: attempt, Usage: usage})
 			if next == nil {
+				if attempt > 1 {
+					err = &RetryError{Attempts: attempt, Err: err}
+				}
 				yield(Event{}, err)
 				return
 			}

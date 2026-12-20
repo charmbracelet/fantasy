@@ -11,6 +11,9 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy/v2/adapters/bedrock"
@@ -31,6 +34,9 @@ type Config struct {
 // Auth authorizes with a Bedrock API key as a bearer token, or with SigV4.
 type Auth struct {
 	// Region is the signing region; pass it to the bedrock constructors.
+	// For a Lazy Auth it is the region known when the Auth was built; the
+	// region actually signed for is SigningRegion, which may refine it once
+	// credentials resolve (for example from a shared config profile).
 	Region string
 
 	bearer  string
@@ -38,6 +44,18 @@ type Auth struct {
 	signer  *v4.Signer
 	service string
 	now     func() time.Time
+
+	lazy     *lazyAuth
+	resolved atomic.Pointer[Auth]
+}
+
+// lazyAuth holds the inputs Lazy defers until the first request and the
+// mutex that serializes resolution.
+type lazyAuth struct {
+	mu     sync.Mutex
+	o      Config
+	optFns []func(*config.LoadOptions) error
+	load   func(context.Context, Config, ...func(*config.LoadOptions) error) (*Auth, error)
 }
 
 var _ transport.Authorizer = (*Auth)(nil)
@@ -51,6 +69,11 @@ var _ transport.Authorizer = (*Auth)(nil)
 func (a *Auth) SigningRegion() string {
 	if a == nil {
 		return ""
+	}
+	if a.lazy != nil {
+		if r := a.resolved.Load(); r != nil {
+			return r.Region
+		}
 	}
 	return a.Region
 }
@@ -73,6 +96,34 @@ func Default(ctx context.Context, o Config, optFns ...func(*config.LoadOptions) 
 		return nil, err
 	}
 	return New(cfg, o)
+}
+
+// Lazy returns an Auth that resolves credentials through Default on its
+// first Authorize call instead of now. Building provider clients therefore
+// does not block on the credential chain (IMDS, SSO, shared files) and does
+// not fail before a request is made; a request reports the credential error
+// only when it is sent.
+//
+// Region is set to o.Region, then AWS_REGION/AWS_DEFAULT_REGION, then
+// us-east-1, so SigningRegion works before the first request. A bearer key
+// (AWS_BEARER_TOKEN_BEDROCK or o.APIKey) still short-circuits at
+// construction because reading it costs nothing.
+//
+// Resolution happens once under a mutex; a failure is not cached, so a
+// later request retries (for example after `aws sso login`).
+func Lazy(o Config, optFns ...func(*config.LoadOptions) error) *Auth {
+	region := cmp.Or(o.Region, bedrock.Region(), bedrock.DefaultRegion)
+	if a := bearerAuth(region, o); a != nil {
+		return a
+	}
+	return &Auth{
+		Region: region,
+		lazy: &lazyAuth{
+			o:      o,
+			optFns: slices.Clone(optFns),
+			load:   Default,
+		},
+	}
 }
 
 // New builds an Auth from an existing aws.Config, with the same
@@ -110,6 +161,48 @@ func NewSigV4(creds aws.CredentialsProvider, region string) *Auth {
 
 // Authorize implements transport.Authorizer.
 func (a *Auth) Authorize(ctx context.Context, req *http.Request, body []byte) error {
+	if a.lazy != nil {
+		r := a.resolved.Load()
+		if r == nil {
+			var err error
+			r, err = a.resolve(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		err := r.authorize(ctx, req, body)
+		if err != nil {
+			// A cached provider can fail before credentials appear (IMDS,
+			// expired SSO); drop it so the next request reloads the chain.
+			a.resolved.CompareAndSwap(r, nil)
+		}
+		return err
+	}
+	return a.authorize(ctx, req, body)
+}
+
+// resolve loads credentials once and caches them; a failed load leaves the
+// Auth unresolved so the next Authorize retries.
+func (a *Auth) resolve(ctx context.Context) (*Auth, error) {
+	l := a.lazy
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r := a.resolved.Load(); r != nil {
+		return r, nil
+	}
+	load := l.load
+	if load == nil {
+		load = Default
+	}
+	r, err := load(ctx, l.o, l.optFns...)
+	if err != nil {
+		return nil, err
+	}
+	a.resolved.Store(r)
+	return r, nil
+}
+
+func (a *Auth) authorize(ctx context.Context, req *http.Request, body []byte) error {
 	if a.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+a.bearer)
 		return nil

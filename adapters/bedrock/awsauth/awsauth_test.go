@@ -2,16 +2,20 @@ package awsauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/smithy-go/auth/bearer"
 	"github.com/aws/smithy-go/logging"
@@ -389,5 +393,193 @@ func TestNilAuthSigningRegion(t *testing.T) {
 				t.Errorf("got %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+// TestLazyDefersLoader checks that Lazy builds an Auth without loading
+// config, and that the first Authorize resolves exactly once.
+func TestLazyDefersLoader(t *testing.T) {
+	var loads atomic.Int32
+	a := Lazy(Config{Region: "eu-west-1"})
+	a.lazy.load = func(context.Context, Config, ...func(*config.LoadOptions) error) (*Auth, error) {
+		loads.Add(1)
+		return NewSigV4(credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""), "eu-west-1"), nil
+	}
+	if loads.Load() != 0 {
+		t.Fatal("Lazy loaded credentials before Authorize")
+	}
+	if got := a.SigningRegion(); got != "eu-west-1" {
+		t.Fatalf("SigningRegion before Authorize = %q", got)
+	}
+	for i := range 2 {
+		req, body := bedrockRequest(t)
+		if err := a.Authorize(context.Background(), req, body); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(req.Header.Get("Authorization"), "/eu-west-1/bedrock/aws4_request") {
+			t.Fatalf("request %d: %s", i, req.Header.Get("Authorization"))
+		}
+	}
+	if loads.Load() != 1 {
+		t.Fatalf("loads = %d, want 1", loads.Load())
+	}
+}
+
+// TestLazyDefersLoadOptions checks that optFns are not applied until the
+// first Authorize, i.e. config.LoadDefaultConfig is not called by Lazy.
+func TestLazyDefersLoadOptions(t *testing.T) {
+	isolate(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+	t.Setenv("AWS_REGION", "us-east-1")
+	var calls atomic.Int32
+	a := Lazy(Config{}, func(*config.LoadOptions) error { calls.Add(1); return nil })
+	if calls.Load() != 0 {
+		t.Fatal("Lazy applied load options before Authorize")
+	}
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("load option calls = %d, want 1", calls.Load())
+	}
+}
+
+// TestLazyConcurrentAuthorize checks that concurrent first requests resolve
+// once and sign cleanly (run with -race).
+func TestLazyConcurrentAuthorize(t *testing.T) {
+	var loads atomic.Int32
+	a := Lazy(Config{Region: "us-east-1"})
+	a.lazy.load = func(context.Context, Config, ...func(*config.LoadOptions) error) (*Auth, error) {
+		loads.Add(1)
+		time.Sleep(10 * time.Millisecond) // widen the resolution window
+		return NewSigV4(credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""), "us-east-1"), nil
+	}
+	errs := make(chan error, 64)
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, err := http.NewRequest("POST", "https://bedrock.us-east-1.amazonaws.com/model/x/invoke", nil)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if err := a.Authorize(context.Background(), req, []byte("{}")); err != nil {
+				errs <- err
+				return
+			}
+			if req.Header.Get("Authorization") == "" {
+				errs <- errors.New("no signature")
+			}
+			if got := a.SigningRegion(); got != "us-east-1" {
+				errs <- fmt.Errorf("SigningRegion = %q", got)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if loads.Load() != 1 {
+		t.Fatalf("loads = %d, want 1", loads.Load())
+	}
+}
+
+// TestLazyRetriesAfterFailure checks that a failed resolution is not cached:
+// the next Authorize retries and succeeds once credentials appear.
+func TestLazyRetriesAfterFailure(t *testing.T) {
+	var loads atomic.Int32
+	var haveCreds atomic.Bool
+	a := Lazy(Config{Region: "us-east-1"})
+	a.lazy.load = func(context.Context, Config, ...func(*config.LoadOptions) error) (*Auth, error) {
+		loads.Add(1)
+		if !haveCreds.Load() {
+			return nil, errors.New("no credentials yet")
+		}
+		return NewSigV4(credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""), "us-east-1"), nil
+	}
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err == nil {
+		t.Fatal("first Authorize succeeded without credentials")
+	}
+	if loads.Load() != 1 {
+		t.Fatalf("loads after failure = %d, want 1", loads.Load())
+	}
+	haveCreds.Store(true)
+	req, body = bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatalf("retry after credentials appeared: %v", err)
+	}
+	if loads.Load() != 2 {
+		t.Fatalf("loads after retry = %d, want 2", loads.Load())
+	}
+	req, body = bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatal(err)
+	}
+	if loads.Load() != 2 {
+		t.Fatalf("loads after success = %d, want 2 (cached)", loads.Load())
+	}
+}
+
+// TestLazyRetriesWithDefaultLoader exercises the real Default loader: no
+// credentials fail the first request, then environment credentials let the
+// second request succeed.
+func TestLazyRetriesWithDefaultLoader(t *testing.T) {
+	isolate(t)
+	a := Lazy(Config{})
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err == nil {
+		t.Fatal("first Authorize succeeded without credentials")
+	}
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+	t.Setenv("AWS_REGION", "us-east-1")
+	req, body = bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatalf("retry after credentials appeared: %v", err)
+	}
+	if !strings.Contains(req.Header.Get("Authorization"), "Credential=AKID/") {
+		t.Fatal(req.Header.Get("Authorization"))
+	}
+}
+
+// TestLazySigningRegionBeforeAuthorize checks the region is known before
+// any credentials resolve, so bedrock constructors can build the host.
+func TestLazySigningRegionBeforeAuthorize(t *testing.T) {
+	isolate(t)
+	t.Setenv("AWS_REGION", "ap-northeast-1")
+	a := Lazy(Config{})
+	if got := a.SigningRegion(); got != "ap-northeast-1" {
+		t.Fatalf("SigningRegion = %q", got)
+	}
+	if got := bedrock.NewMessages("", a).Transport.BaseURL; got != bedrock.BaseURL("ap-northeast-1") {
+		t.Fatalf("NewMessages base URL = %s", got)
+	}
+	a = Lazy(Config{Region: "eu-west-1"})
+	if got := a.SigningRegion(); got != "eu-west-1" {
+		t.Fatalf("explicit SigningRegion = %q", got)
+	}
+}
+
+// TestLazyBearerShortCircuits checks a key already present skips the lazy
+// loader entirely, matching Default.
+func TestLazyBearerShortCircuits(t *testing.T) {
+	isolate(t)
+	t.Setenv(bedrock.EnvAPIKey, "bedrock-key")
+	a := Lazy(Config{Region: "us-west-2"})
+	if a.lazy != nil || a.bearer != "bedrock-key" {
+		t.Fatalf("%+v", a)
+	}
+	req, body := bedrockRequest(t)
+	if err := a.Authorize(context.Background(), req, body); err != nil {
+		t.Fatal(err)
+	}
+	if req.Header.Get("Authorization") != "Bearer bedrock-key" {
+		t.Fatal(req.Header.Get("Authorization"))
 	}
 }

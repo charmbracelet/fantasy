@@ -6,6 +6,8 @@ package googleauth
 import (
 	"context"
 	"net/http"
+	"sync"
+	"sync/atomic"
 
 	"charm.land/fantasy/v2/adapters/vertex"
 	"charm.land/fantasy/v2/transport"
@@ -15,10 +17,24 @@ import (
 
 // Auth authorizes with access tokens from an oauth2.TokenSource.
 type Auth struct {
-	// ProjectID is the credentials' project, when they name one.
+	// ProjectID is the credentials' project, when they name one. For a Lazy
+	// Auth it is empty until the credentials resolve; call Project to
+	// resolve and read it safely, or read the field after a successful
+	// Token or Authorize call.
 	ProjectID string
 
 	ts oauth2.TokenSource
+
+	lazy     *lazyAuth
+	resolved atomic.Pointer[Auth]
+}
+
+// lazyAuth holds the refresh context Lazy keeps and the mutex that
+// serializes finding default credentials.
+type lazyAuth struct {
+	mu   sync.Mutex
+	ctx  context.Context
+	find func(context.Context, ...string) (*google.Credentials, error)
 }
 
 var _ transport.Authorizer = (*Auth)(nil)
@@ -28,23 +44,92 @@ var _ transport.Authorizer = (*Auth)(nil)
 // cloud-platform scope. ctx is kept for token refreshes, so it must
 // outlive the client: not a request context.
 func Default(ctx context.Context) (*Auth, error) {
-	creds, err := google.FindDefaultCredentials(ctx, vertex.Scope)
+	return newAuth(ctx, google.FindDefaultCredentials)
+}
+
+func newAuth(ctx context.Context, find func(context.Context, ...string) (*google.Credentials, error)) (*Auth, error) {
+	creds, err := find(ctx, vertex.Scope)
 	if err != nil {
 		return nil, err
 	}
 	return &Auth{ProjectID: creds.ProjectID, ts: creds.TokenSource}, nil
 }
 
+// Lazy returns an Auth that finds Application Default Credentials on its
+// first Token or Authorize call instead of now. Building provider clients
+// therefore does not block on ADC (files, gcloud, the metadata server) and
+// does not fail before a request is made; a request reports the credential
+// error only when it is sent.
+//
+// ctx is kept for token refreshes, as for Default, so it must outlive the
+// client: not a request context. A nil ctx becomes context.Background.
+//
+// Resolution happens once under a mutex; a failure is not cached, so a
+// later call retries. ProjectID is populated once resolution succeeds.
+func Lazy(ctx context.Context) *Auth {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &Auth{lazy: &lazyAuth{ctx: ctx, find: google.FindDefaultCredentials}}
+}
+
 // New authorizes with tokens from ts, cached until they near expiry.
 func New(ts oauth2.TokenSource) *Auth { return &Auth{ts: oauth2.ReuseTokenSource(nil, ts)} }
 
-// Token returns a current access token; it is a vertex.TokenFunc.
-func (a *Auth) Token(context.Context) (string, error) {
-	t, err := a.ts.Token()
+// Project resolves the credentials if needed and returns their project id,
+// which may be empty when the credentials do not name one.
+func (a *Auth) Project(context.Context) (string, error) {
+	r, err := a.resolve()
 	if err != nil {
 		return "", err
 	}
+	return r.ProjectID, nil
+}
+
+// Token returns a current access token; it is a vertex.TokenFunc.
+func (a *Auth) Token(context.Context) (string, error) {
+	r, err := a.resolve()
+	if err != nil {
+		return "", err
+	}
+	t, err := r.ts.Token()
+	if err != nil {
+		// The source can fail before usable credentials appear; drop it so
+		// the next call finds default credentials again.
+		if a.lazy != nil {
+			a.resolved.CompareAndSwap(r, nil)
+		}
+		return "", err
+	}
 	return t.AccessToken, nil
+}
+
+// resolve finds default credentials once and caches them; a failed find
+// leaves the Auth unresolved so the next call retries.
+func (a *Auth) resolve() (*Auth, error) {
+	if a.lazy == nil {
+		return a, nil
+	}
+	if r := a.resolved.Load(); r != nil {
+		return r, nil
+	}
+	l := a.lazy
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r := a.resolved.Load(); r != nil {
+		return r, nil
+	}
+	find := l.find
+	if find == nil {
+		find = google.FindDefaultCredentials
+	}
+	r, err := newAuth(l.ctx, find)
+	if err != nil {
+		return nil, err
+	}
+	a.ProjectID = r.ProjectID
+	a.resolved.Store(r)
+	return r, nil
 }
 
 // Authorize implements transport.Authorizer.

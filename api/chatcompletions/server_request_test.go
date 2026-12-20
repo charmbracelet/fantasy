@@ -78,6 +78,30 @@ func TestDecodeRequest(t *testing.T) {
 	}
 }
 
+func TestDecodeRequestReasoningAlias(t *testing.T) {
+	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning":"thought"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := r.Messages[0].Parts
+	if len(parts) != 1 || parts[0].Kind != fantasy.PartReasoning || parts[0].Reasoning == nil || parts[0].Reasoning.Text != "thought" {
+		t.Fatalf("reasoning alias: %+v", parts)
+	}
+	if !parts[0].Reasoning.From(API, "m") {
+		t.Errorf("producer %q", parts[0].Reasoning.Producer)
+	}
+
+	// Both fields present: reasoning_content wins cleanly.
+	r, err = DecodeRequest([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning":"alias","reasoning_content":"primary"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts = r.Messages[0].Parts
+	if len(parts) != 1 || parts[0].Reasoning == nil || parts[0].Reasoning.Text != "primary" {
+		t.Fatalf("both reasoning fields: %+v", parts)
+	}
+}
+
 func TestDecodeRequestReasoningDetails(t *testing.T) {
 	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning_details":[{"type":"reasoning.text","text":"think","id":"r1"},{"type":"reasoning.encrypted","data":"c2ln","id":"r2"}]}]}`))
 	if err != nil {
@@ -458,6 +482,7 @@ func TestDecodeRequestRejectsLossyMessages(t *testing.T) {
 		{"assistant-image", `{"model":"m","messages":[{"role":"assistant","content":[{"type":"image_url","image_url":{"url":"https://x/a.png"}}]}]}`, "messages[0].content", "assistant"},
 		{"user-tool_calls", `{"model":"m","messages":[{"role":"user","content":"hi","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}]}`, "messages[0].tool_calls", "user"},
 		{"tool-reasoning", `{"model":"m","messages":[{"role":"tool","tool_call_id":"c","content":"ok","reasoning_content":"r"}]}`, "messages[0].reasoning_content", "tool"},
+		{"tool-reasoning-alias", `{"model":"m","messages":[{"role":"tool","tool_call_id":"c","content":"ok","reasoning":"r"}]}`, "messages[0].reasoning", "tool"},
 		{"assistant-tool_call_id", `{"model":"m","messages":[{"role":"assistant","content":"hi","tool_call_id":"zz"}]}`, "messages[0].tool_call_id", "assistant"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

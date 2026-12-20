@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -505,4 +506,105 @@ func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
 			t.Fatalf("calls %+v", calls)
 		}
 	})
+}
+
+func TestServerStreamCreated(t *testing.T) {
+	run := func(t *testing.T, opts StreamOptions) []int64 {
+		t.Helper()
+		var out bytes.Buffer
+		e := NewStreamEncoder(&out, opts)
+		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+			t.Fatal(err)
+		}
+		var created []int64
+		for _, ev := range strings.Split(out.String(), "\n\n") {
+			data, ok := strings.CutPrefix(ev, "data: ")
+			if !ok || data == "[DONE]" {
+				continue
+			}
+			var chunk struct {
+				Created *int64 `json:"created"`
+			}
+			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+				t.Fatalf("chunk %q: %v", data, err)
+			}
+			if chunk.Created == nil {
+				t.Fatalf("chunk missing created: %s", data)
+			}
+			created = append(created, *chunk.Created)
+		}
+		if len(created) < 3 {
+			t.Fatalf("got %d chunks, want at least start, delta and finish", len(created))
+		}
+		return created
+	}
+
+	stamped := run(t, StreamOptions{ID: "x", Usage: true})
+	for _, c := range stamped[1:] {
+		if stamped[0] <= 0 {
+			t.Fatalf("created = %d, want > 0", stamped[0])
+		}
+		if c != stamped[0] {
+			t.Fatalf("created changed across chunks: %v", stamped)
+		}
+	}
+	explicit := run(t, StreamOptions{ID: "x", Usage: true, Created: 1700000000})
+	for _, c := range explicit {
+		if c != 1700000000 {
+			t.Fatalf("created = %d, want the explicit 1700000000 (%v)", c, explicit)
+		}
+	}
+}
+
+func TestServerStreamUsageExtra(t *testing.T) {
+	var out bytes.Buffer
+	extra := map[string]jsontext.Value{
+		"cost":      jsontext.Value(`{"usd":0.01,"hypercredits":2}`),
+		"remaining": jsontext.Value(`{"hypercredits":100}`),
+	}
+	e := NewStreamEncoder(&out, StreamOptions{ID: "x", Usage: true, Created: 1700000000, UsageExtra: extra})
+	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 3, OutputTokens: 4, CostUSD: 0.01}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+		t.Fatal(err)
+	}
+	var usageChunk []byte
+	for _, ev := range strings.Split(out.String(), "\n\n") {
+		if data, ok := strings.CutPrefix(ev, "data: "); ok && strings.Contains(data, `"usage"`) {
+			usageChunk = []byte(data)
+		}
+	}
+	if usageChunk == nil {
+		t.Fatalf("no usage chunk in:\n%s", out.String())
+	}
+	if !jsontext.Value(usageChunk).IsValid() {
+		t.Fatalf("invalid JSON (duplicate member?): %s", usageChunk)
+	}
+	if n := bytes.Count(usageChunk, []byte(`"cost"`)); n != 1 {
+		t.Fatalf("cost written %d times: %s", n, usageChunk)
+	}
+	var chunk struct {
+		Usage map[string]any `json:"usage"`
+	}
+	if err := json.Unmarshal(usageChunk, &chunk); err != nil {
+		t.Fatal(err)
+	}
+	cost, ok := chunk.Usage["cost"].(map[string]any)
+	if !ok || cost["usd"] != 0.01 || cost["hypercredits"] != float64(2) {
+		t.Fatalf("usage.cost = %#v", chunk.Usage["cost"])
+	}
+	remaining, ok := chunk.Usage["remaining"].(map[string]any)
+	if !ok || remaining["hypercredits"] != float64(100) {
+		t.Fatalf("usage.remaining = %#v", chunk.Usage["remaining"])
+	}
 }

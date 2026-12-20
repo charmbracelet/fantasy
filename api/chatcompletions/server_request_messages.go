@@ -39,11 +39,11 @@ func (d *requestDecoder) message(index int) {
 	var role string
 	var content serverContent
 	var hasContent bool
-	var reasoning string
+	var reasoning, reasoningAlias string
 	var details []fantasy.Part
 	var calls []fantasy.Part
 	var callID string
-	var hasReasoning, hasToolCalls, hasToolCallID bool
+	var hasReasoning, hasReasoningAlias, hasToolCalls, hasToolCallID bool
 	var badMember string
 	for k := s.first(); k != nil; k = s.next() {
 		name := string(k)
@@ -56,6 +56,12 @@ func (d *requestDecoder) message(index int) {
 		case "reasoning_content":
 			hasReasoning = true
 			reasoning = s.str("")
+		case "reasoning":
+			// Alias for reasoning_content used by Kimi, Moonshot,
+			// OpenRouter and DeepSeek clients. When both are present,
+			// reasoning_content wins below.
+			hasReasoningAlias = true
+			reasoningAlias = s.str("")
 		case "reasoning_details":
 			details = d.reasoningDetails(where + ".reasoning_details")
 		case "tool_calls":
@@ -92,6 +98,10 @@ func (d *requestDecoder) message(index int) {
 			d.fail(where+".reasoning_content", role+" message member reasoning_content is only valid on assistant messages")
 			return
 		}
+		if hasReasoningAlias {
+			d.fail(where+".reasoning", role+" message member reasoning is only valid on assistant messages")
+			return
+		}
 		if hasToolCalls {
 			d.fail(where+".tool_calls", role+" message member tool_calls is only valid on assistant messages")
 			return
@@ -113,6 +123,9 @@ func (d *requestDecoder) message(index int) {
 		}
 		d.req.Messages = append(d.req.Messages, fantasy.Message{Role: fantasy.RoleUser, Parts: contentParts(content)})
 	case RoleAssistant:
+		if reasoning == "" {
+			reasoning = reasoningAlias
+		}
 		hasOther := reasoning != "" || len(details) > 0 || len(calls) > 0
 		if hasContent {
 			d.textContent(content, where, "assistant message content can only hold text")

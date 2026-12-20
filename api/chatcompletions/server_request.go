@@ -20,9 +20,9 @@ import (
 // replay. System and developer content must be text. Known message members
 // that fantasy.Message cannot carry (name, refusal, annotations,
 // function_call) are rejected with ErrInvalidRequest rather than silently
-// dropped, so a gateway never forwards a falsified history. reasoning_details
-// decode to Reasoning parts and replay as reasoning_content: their wire
-// shape is the one admitted loss. Unknown message and content-part members
+// dropped, so a gateway never forwards a falsified history. reasoning_content
+// (or its reasoning alias) and reasoning_details decode to Reasoning parts
+// and replay as reasoning_content: their wire shape is the one admitted loss. Unknown message and content-part members
 // are dropped. File, audio, unknown content parts and unknown assistant
 // calls become producer-scoped Provider parts.
 //

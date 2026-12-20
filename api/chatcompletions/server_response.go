@@ -2,17 +2,34 @@ package chatcompletions
 
 import (
 	"strings"
+	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/internal/servercodec"
 )
 
+// serverCreated returns created, or the current unix time when it is zero.
+func serverCreated(created int64) int64 {
+	if created == 0 {
+		return time.Now().Unix()
+	}
+	return created
+}
+
 // EncodeResponse encodes a collected fantasy response as one OpenAI
-// chat.completion JSON object. Provider-only parts have no portable response
-// representation and are omitted. An Invalid tool call retains its partial
-// arguments and forces finish_reason:length.
+// chat.completion JSON object, with created set to the current Unix time.
+// Provider-only parts have no portable response representation and are
+// omitted. An Invalid tool call retains its partial arguments and forces
+// finish_reason:length.
 func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
+	return EncodeResponseWith(resp, StreamOptions{})
+}
+
+// EncodeResponseWith is EncodeResponse with server options: Created sets the
+// response's created timestamp (zero means now), and UsageExtra writes extra
+// members into the usage object.
+func EncodeResponseWith(resp *fantasy.Response, opts StreamOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
@@ -47,6 +64,7 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 	o := e.Object(nil)
 	o.StrAlways("id", servercodec.NewID("chatcmpl-", resp.Info.ID, false))
 	o.Str("object", "chat.completion")
+	o.Int("created", serverCreated(opts.Created))
 	o.Str("model", resp.Info.Model)
 	if o.Name("choices") {
 		e.List(1, func(int) {
@@ -59,8 +77,9 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 			co.End()
 		})
 	}
-	if !resp.Usage.IsZero() && o.Name("usage") {
+	if (!resp.Usage.IsZero() || len(opts.UsageExtra) > 0) && o.Name("usage") {
 		u := serverUsage(resp.Usage)
+		u.Extra = opts.UsageExtra
 		e.serverUsage(&u)
 	}
 	o.End()

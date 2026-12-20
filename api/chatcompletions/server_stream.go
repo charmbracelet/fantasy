@@ -25,11 +25,12 @@ import (
 // (the end of a text or reasoning part, or Finish) the held bytes go out as
 // they are.
 type StreamEncoder struct {
-	opts  StreamOptions
-	sse   *sse.Writer
-	id    string
-	model string
-	usage fantasy.Usage
+	opts    StreamOptions
+	sse     *sse.Writer
+	id      string
+	created int64
+	model   string
+	usage   fantasy.Usage
 	// started marks the initial assistant-role delta written.
 	started   bool
 	nextTool  int
@@ -72,7 +73,7 @@ const (
 // generated ID and the later Start info ID. Usage appends the final usage
 // chunk with choices:[] after the finish chunk.
 func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
-	e := &StreamEncoder{opts: opts, id: opts.ID, sse: sse.NewWriter(w), parts: make(map[int]*partState), buf: make([]byte, 0, 256), flush: servercodec.NewFlusher(w)}
+	e := &StreamEncoder{opts: opts, id: opts.ID, created: serverCreated(opts.Created), sse: sse.NewWriter(w), parts: make(map[int]*partState), buf: make([]byte, 0, 256), flush: servercodec.NewFlusher(w)}
 	e.id = servercodec.NewID("chatcmpl-", e.id, false)
 	return e
 }
@@ -102,7 +103,7 @@ func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
 		return nil
 	}
 	e.started = true
-	return e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{Role: RoleAssistant}})
+	return e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{Role: RoleAssistant}})
 }
 
 // Event writes a delta, opens a tool call, or records usage for Finish.
@@ -206,7 +207,7 @@ func (e *StreamEncoder) emitText(reasoning bool, s string) error {
 	if reasoning {
 		d = &Delta{ReasoningContent: s}
 	}
-	return e.chunk(&serverChunk{id: e.id, model: e.model, delta: d})
+	return e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: d})
 }
 
 func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments bool) error {
@@ -228,13 +229,13 @@ func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments boo
 		}
 	}
 	p.started = true
-	return e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}})
+	return e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}})
 }
 
 func (e *StreamEncoder) emitToolArgument(p *partState, argument string) error {
 	argument = servercodec.ValidUTF8(argument)
 	wire := ToolCall{Index: &p.index, Function: FunctionCall{Arguments: argument}}
-	if err := e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}}); err != nil {
+	if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}}); err != nil {
 		return err
 	}
 	p.sent += len(argument)
@@ -276,7 +277,7 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	if e.truncated {
 		finish = "length"
 	}
-	if err := e.chunk(&serverChunk{id: e.id, model: e.model, delta: &Delta{}, finish: finish, hasFinish: true}); err != nil {
+	if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{}, finish: finish, hasFinish: true}); err != nil {
 		return err
 	}
 	if ev.Usage != nil {
@@ -284,7 +285,8 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	}
 	if e.opts.Usage {
 		u := serverUsage(e.usage)
-		if err := e.chunk(&serverChunk{id: e.id, model: e.model, usage: &u, noChoices: true}); err != nil {
+		u.Extra = e.opts.UsageExtra
+		if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, usage: &u, noChoices: true}); err != nil {
 			return err
 		}
 	}
@@ -300,7 +302,7 @@ func (e *StreamEncoder) Fail(err error) error {
 	}
 	e.state = servercodec.Failed
 	body, _ := serverError(err)
-	if err := e.chunk(&serverChunk{id: e.id, model: e.model, noChoices: true, failure: &body}); err != nil {
+	if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, noChoices: true, failure: &body}); err != nil {
 		return err
 	}
 	return e.done()
@@ -337,6 +339,7 @@ func (e *StreamEncoder) write(err error) error {
 
 type serverChunk struct {
 	id, model string
+	created   int64
 	delta     *Delta
 	finish    string
 	hasFinish bool
@@ -349,6 +352,7 @@ func (e *enc) serverChunk(c *serverChunk) {
 	o := e.Object(nil)
 	o.StrAlways("id", c.id)
 	o.Str("object", "chat.completion.chunk")
+	o.Int("created", c.created)
 	o.Str("model", c.model)
 	if o.Name("choices") {
 		if c.noChoices {
@@ -425,7 +429,7 @@ func serverUsage(u fantasy.Usage) Usage {
 }
 
 func (e *enc) serverUsage(u *Usage) {
-	o := e.Object(nil)
+	o := e.Object(u.Extra)
 	o.Int("prompt_tokens", u.PromptTokens)
 	o.Int("completion_tokens", u.CompletionTokens)
 	o.Int("total_tokens", u.TotalTokens)

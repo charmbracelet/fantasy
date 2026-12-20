@@ -55,10 +55,19 @@ type Request struct {
 // StreamOptions configures a streamed response.
 type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitzero"`
-	// Usage and ID configure NewStreamEncoder. They are ignored by the
+	// Usage, ID, Created and UsageExtra configure the server-side encoders
+	// (NewStreamEncoder and EncodeResponseWith). They are ignored by the
 	// request encoder; IncludeUsage remains the wire request setting.
 	Usage bool   `json:"-"`
 	ID    string `json:"-"`
+	// Created sets the unix-second timestamp emitted as "created"; 0 means
+	// the current time. A stream stamps it once and reuses it on every chunk.
+	Created int64 `json:"-"`
+	// UsageExtra holds extra members written into the emitted usage object,
+	// such as Hyper's cost object and remaining hypercredits. A key replaces
+	// the modeled member of the same name (cost included) rather than
+	// duplicating it; a nil or empty value deletes it.
+	UsageExtra map[string]jsontext.Value `json:"-"`
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 }

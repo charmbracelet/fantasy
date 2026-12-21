@@ -755,3 +755,54 @@ func TestStreamPartErrorSerialization(t *testing.T) {
 		}
 	})
 }
+
+func TestToolWarningJSONRoundTrip(t *testing.T) {
+	warnings := []CallWarning{
+		{
+			Type:    CallWarningTypeUnsupportedTool,
+			Tool:    ProviderDefinedTool{ID: "example.lookup", Name: "lookup"},
+			Message: "tool is not supported",
+		},
+		{Type: CallWarningTypeUnsupportedSetting, Setting: "temperature"},
+	}
+
+	t.Run("response", func(t *testing.T) {
+		data, err := json.Marshal(Response{Warnings: warnings})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Response
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded.Warnings, warnings) {
+			t.Fatalf("got warnings %#v, want %#v", decoded.Warnings, warnings)
+		}
+	})
+
+	t.Run("stream part", func(t *testing.T) {
+		data, err := json.Marshal(StreamPart{Type: StreamPartTypeWarnings, Warnings: warnings})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded StreamPart
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded.Warnings, warnings) {
+			t.Fatalf("got warnings %#v, want %#v", decoded.Warnings, warnings)
+		}
+	})
+}
+
+func TestStreamPartReusesWarningTool(t *testing.T) {
+	tool := &ProviderDefinedTool{Name: "old"}
+	part := StreamPart{Warnings: []CallWarning{{Tool: tool, Message: "kept"}}}
+	data := []byte(`{"warnings":[{"tool":{"type":"provider-defined","data":{"name":"new"}}}]}`)
+	if err := json.Unmarshal(data, &part); err != nil {
+		t.Fatal(err)
+	}
+	if len(part.Warnings) != 1 || part.Warnings[0].Tool != tool || tool.Name != "new" || part.Warnings[0].Message != "kept" {
+		t.Fatalf("unexpected warning after update: %#v", part.Warnings)
+	}
+}

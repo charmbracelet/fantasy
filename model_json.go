@@ -3,6 +3,7 @@ package fantasy
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 )
 
 // UnmarshalJSON implements json.Unmarshaler for Call.
@@ -55,13 +56,57 @@ func (c *Call) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// callWarnings decodes the tagged tools in response and stream warnings.
+type callWarnings []CallWarning
+
+func (w *callWarnings) UnmarshalJSON(data []byte) error {
+	type warning struct {
+		CallWarning
+		Tool json.RawMessage `json:"tool"`
+	}
+	// StreamPart may be decoded into an existing slice. Preserve omitted fields.
+	items := make([]warning, len(*w))
+	for i := range items {
+		items[i].CallWarning = (*w)[i]
+	}
+	if err := json.Unmarshal(data, &items); err != nil {
+		return err
+	}
+	if items == nil {
+		*w = nil
+		return nil
+	}
+	warnings := make([]CallWarning, len(items))
+	for i, item := range items {
+		warnings[i] = item.CallWarning
+		if len(item.Tool) == 0 {
+			continue
+		}
+		// Keep encoding/json's behavior for a caller-supplied tool pointer.
+		v := reflect.ValueOf(warnings[i].Tool)
+		if string(item.Tool) == "null" || (v.Kind() == reflect.Pointer && !v.IsNil()) {
+			if err := json.Unmarshal(item.Tool, &warnings[i].Tool); err != nil {
+				return err
+			}
+			continue
+		}
+		tool, err := UnmarshalTool(item.Tool)
+		if err != nil {
+			return fmt.Errorf("failed to unmarshal tool in warning %d: %w", i, err)
+		}
+		warnings[i].Tool = tool
+	}
+	*w = warnings
+	return nil
+}
+
 // UnmarshalJSON implements json.Unmarshaler for Response.
 func (r *Response) UnmarshalJSON(data []byte) error {
 	var aux struct {
 		Content          json.RawMessage            `json:"content"`
 		FinishReason     FinishReason               `json:"finish_reason"`
 		Usage            Usage                      `json:"usage"`
-		Warnings         []CallWarning              `json:"warnings"`
+		Warnings         callWarnings               `json:"warnings"`
 		ProviderMetadata map[string]json.RawMessage `json:"provider_metadata"`
 	}
 
@@ -128,15 +173,19 @@ func (s *StreamPart) UnmarshalJSON(data []byte) error {
 	type alias StreamPart
 	aux := struct {
 		*alias
+		Warnings         callWarnings               `json:"warnings"`
 		Error            string                     `json:"error"`
 		ProviderMetadata map[string]json.RawMessage `json:"provider_metadata"`
 	}{
-		alias: (*alias)(s),
+		alias:    (*alias)(s),
+		Warnings: s.Warnings,
 	}
 
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
+
+	s.Warnings = aux.Warnings
 
 	// Unmarshal error string back to error type
 	if aux.Error != "" {

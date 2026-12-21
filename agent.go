@@ -105,8 +105,10 @@ type PrepareStepFunctionOptions struct {
 
 // PrepareStepResult contains the result of preparing a step in an agent execution.
 type PrepareStepResult struct {
-	Model           LanguageModel
-	Messages        []Message
+	Model    LanguageModel
+	Messages []Message
+	// System overrides the leading system message after Messages is applied.
+	// Nil leaves the prompt unchanged; an empty string removes that message.
 	System          *string
 	ToolChoice      *ToolChoice
 	ActiveTools     []string
@@ -479,6 +481,7 @@ func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, err
 			}
 			if prepared.System != nil {
 				stepSystemPrompt = *prepared.System
+				stepInputMessages = withStepSystemPrompt(stepInputMessages, stepSystemPrompt)
 			}
 			if prepared.ToolChoice != nil {
 				stepToolChoice = *prepared.ToolChoice
@@ -489,18 +492,6 @@ func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, err
 			disableAllTools = prepared.DisableAllTools
 			if prepared.Tools != nil {
 				stepTools = prepared.Tools
-			}
-		}
-
-		// Recreate prompt with potentially modified system prompt
-		if stepSystemPrompt != a.settings.systemPrompt {
-			stepPrompt, err := a.createPrompt(stepSystemPrompt, opts.Prompt, opts.Messages, opts.Files...)
-			if err != nil {
-				return nil, err
-			}
-			// Replace system message part, keep the rest
-			if len(stepInputMessages) > 0 && len(stepPrompt) > 0 {
-				stepInputMessages[0] = stepPrompt[0] // Replace system message
 			}
 		}
 
@@ -945,6 +936,7 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 			}
 			if prepared.System != nil {
 				stepSystemPrompt = *prepared.System
+				stepInputMessages = withStepSystemPrompt(stepInputMessages, stepSystemPrompt)
 			}
 			if prepared.ToolChoice != nil {
 				stepToolChoice = *prepared.ToolChoice
@@ -955,17 +947,6 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 			disableAllTools = prepared.DisableAllTools
 			if prepared.Tools != nil {
 				stepTools = prepared.Tools
-			}
-		}
-
-		// Recreate prompt with potentially modified system prompt
-		if stepSystemPrompt != a.settings.systemPrompt {
-			stepPrompt, err := a.createPrompt(stepSystemPrompt, call.Prompt, call.Messages, call.Files...)
-			if err != nil {
-				return nil, err
-			}
-			if len(stepInputMessages) > 0 && len(stepPrompt) > 0 {
-				stepInputMessages[0] = stepPrompt[0]
 			}
 		}
 
@@ -1020,7 +1001,7 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 			}
 
 			// Process the stream
-			result, err := a.processStepStream(ctx, stream, opts, steps, stepTools, stepExecProviderTools, stepInputMessages)
+			result, err := a.processStepStream(ctx, stream, opts, steps, stepTools, stepExecProviderTools, stepSystemPrompt, stepInputMessages)
 			if err != nil {
 				return stepExecutionResult{}, err
 			}
@@ -1216,6 +1197,18 @@ func (a *agent) validateToolCall(toolCall ToolCallContent, availableTools []Agen
 	return nil
 }
 
+// withStepSystemPrompt applies a system override without changing the prompt
+// reused by later steps or any messages supplied by PrepareStep.
+func withStepSystemPrompt(prompt Prompt, system string) Prompt {
+	if len(prompt) > 0 && prompt[0].Role == MessageRoleSystem {
+		prompt = prompt[1:]
+	}
+	if system == "" {
+		return prompt
+	}
+	return append(Prompt{NewSystemMessage(system)}, prompt...)
+}
+
 func (a *agent) createPrompt(system, prompt string, messages []Message, files ...FilePart) (Prompt, error) {
 	// Validation: empty prompt is only allowed when there are messages,
 	// no files to attach, and the last message is a user or tool message.
@@ -1380,7 +1373,7 @@ func WithOnRetry(callback OnRetryCallback) AgentOption {
 }
 
 // processStepStream processes a single step's stream and returns the step result.
-func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, opts AgentStreamCall, _ []StepResult, stepTools []AgentTool, execProviderTools []ExecutableProviderTool, stepInputMessages []Message) (stepExecutionResult, error) {
+func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, opts AgentStreamCall, _ []StepResult, stepTools []AgentTool, execProviderTools []ExecutableProviderTool, stepSystemPrompt string, stepInputMessages []Message) (stepExecutionResult, error) {
 	var stepContent []Content
 	var stepToolCalls []ToolCallContent
 	var stepUsage Usage
@@ -1674,7 +1667,7 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 			continue
 		}
 		// Validate and potentially repair the tool call
-		validatedToolCall := a.validateAndRepairToolCall(ctx, toolCall, stepTools, execProviderTools, a.settings.systemPrompt, stepInputMessages, opts.RepairToolCall)
+		validatedToolCall := a.validateAndRepairToolCall(ctx, toolCall, stepTools, execProviderTools, stepSystemPrompt, stepInputMessages, opts.RepairToolCall)
 		stepToolCalls = append(stepToolCalls, validatedToolCall)
 		insertContent(at, validatedToolCall)
 		inserted++

@@ -327,27 +327,30 @@ type AgentStreamCall struct {
 // AgentResult represents the result of an agent execution.
 type AgentResult struct {
 	Steps []StepResult
-	// Final response. When the last step is tool-only (no text content),
-	// this is the response from the most recent step that contained text,
-	// so callers always see meaningful output without walking Steps manually.
+	// Final response. A normal step without text can fall back to the most
+	// recent text-bearing step. An abnormal final step keeps its own
+	// response, including the finish reason and warnings.
 	Response   Response
 	TotalUsage Usage
 }
 
-// finalResponse picks the best Response from a slice of steps. It walks
-// backwards to find the most recent step with non-blank text content. If no
-// step has text content (e.g. all steps were tool calls), the last step's
-// response is returned as-is.
+// finalResponse keeps an abnormal final response intact; otherwise it
+// prefers the most recent response with non-blank text.
 func finalResponse(steps []StepResult) Response {
+	if len(steps) == 0 {
+		return Response{}
+	}
+	final := steps[len(steps)-1].Response
+	switch final.FinishReason {
+	case FinishReasonLength, FinishReasonError, FinishReasonContentFilter, FinishReasonOther, FinishReasonUnknown:
+		return final
+	}
 	for i := len(steps) - 1; i >= 0; i-- {
 		if hasNonBlankText(steps[i].Content) {
 			return steps[i].Response
 		}
 	}
-	if len(steps) > 0 {
-		return steps[len(steps)-1].Response
-	}
-	return Response{}
+	return final
 }
 
 // hasNonBlankText reports whether content contains at least one text block

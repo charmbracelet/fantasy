@@ -15,7 +15,6 @@ import (
 	"charm.land/fantasy/v2/api/generatecontent"
 	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/api/responses"
-	"charm.land/fantasy/v2/fantasytest/cassette"
 )
 
 // target is a v1 providertests model: a cassette directory and the v2 API
@@ -43,7 +42,7 @@ func (tg target) path(name string) string {
 
 // recorded model ids are in the cassettes' request bodies; the bridge needs
 // one only to fill Request.Model and Producers.
-func modelID(is []cassette.Interaction) string {
+func modelID(is []cassette) string {
 	body := is[0].Request.Body
 	if i := strings.Index(body, `"model":"`); i >= 0 {
 		return strings.SplitN(body[i+9:], `"`, 2)[0]
@@ -53,13 +52,13 @@ func modelID(is []cassette.Interaction) string {
 }
 
 // open builds the v2 client for the target over a replay of name's cassette.
-func (tg target) open(t testing.TB, name string, opts ...Option) (v1.LanguageModel, *cassette.Replayer, []cassette.Interaction) {
+func (tg target) open(t testing.TB, name string, opts ...Option) (v1.LanguageModel, *replayer, []cassette) {
 	t.Helper()
-	is, err := cassette.Load(tg.path(name))
+	is, err := loadCassette(tg.path(name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rp := cassette.NewReplayer(is)
+	rp := newReplayer(is)
 	hc := &http.Client{Transport: rp}
 	var m v2.Model
 	switch tg.api {
@@ -181,7 +180,7 @@ func TestAgentCassettes(t *testing.T) {
 					name += "_streaming"
 				}
 				t.Run(tg.suite+"/"+tg.model+"/"+name, func(t *testing.T) {
-					if _, err := cassette.Load(tg.path(name)); err != nil {
+					if _, err := loadCassette(tg.path(name)); err != nil {
 						t.Skip("no cassette")
 					}
 					runAgent(t, tg, sc, name, stream, nil)
@@ -250,7 +249,7 @@ func TestAnthropicRequests(t *testing.T) {
 						t.Fatal(err)
 					}
 					for i := range is {
-						for _, d := range cassette.BodyDiff(rp.Sent[i], []byte(is[i].Request.Body), "tool_choice", "stream") {
+						for _, d := range bodyDiff(rp.Sent[i], []byte(is[i].Request.Body), "tool_choice", "stream") {
 							t.Errorf("request %d: %s", i, d)
 						}
 					}

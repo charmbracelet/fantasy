@@ -7,8 +7,12 @@
 //   - Record and Replay capture HTTP traffic to cassette files and play it
 //     back offline, with credentials scrubbed. Set FANTASY_RECORD=1 to
 //     record.
-//   - Conformance runs fantasy's provider scenario suite against a Target,
-//     the same suite every in-tree API and adapter passes.
+//   - Turn.Seq turns a scripted reply into the stream a Model would send,
+//     for test models of your own.
 //
-// Import it only from _test.go files: it imports testing.
+// The provider conformance suite is its own package,
+// fantasytest/conformance: it runs fantasy's scenario suite against a
+// Target, the same suite every in-tree API and adapter passes.
+//
+// Import fantasytest only from _test.go files: it imports testing.
 package fantasytest

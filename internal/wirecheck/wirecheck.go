@@ -1,5 +1,5 @@
 // Package wirecheck holds the request-body checks in-repo conformance
-// targets add through fantasytest.Target.CheckRequests: assertions that
+// targets add through conformance.Target.CheckRequests: assertions that
 // need to know a wire format, which the generic suite does not.
 package wirecheck
 
@@ -9,14 +9,14 @@ import (
 	"encoding/json/v2"
 	"testing"
 
-	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 )
 
 // Default checks what every in-repo API puts on the wire: the output
 // schema as json_schema (chat completions, Responses, Messages,
 // Converse) or responseJsonSchema (generateContent).
 func Default(t *testing.T, scenario string, bodies [][]byte) {
-	if scenario == fantasytest.ScenarioStructuredOutput && !bytes.Contains(bodies[0], []byte(`"json_schema"`)) && !bytes.Contains(bodies[0], []byte(`"responseJsonSchema"`)) {
+	if scenario == conformance.ScenarioStructuredOutput && !bytes.Contains(bodies[0], []byte(`"json_schema"`)) && !bytes.Contains(bodies[0], []byte(`"responseJsonSchema"`)) {
 		t.Errorf("request lacks the output schema")
 	}
 }
@@ -26,7 +26,7 @@ func Default(t *testing.T, scenario string, bodies [][]byte) {
 // cache_control.
 func Anthropic(t *testing.T, scenario string, bodies [][]byte) {
 	Default(t, scenario, bodies)
-	if scenario != fantasytest.ScenarioCache {
+	if scenario != conformance.ScenarioCache {
 		return
 	}
 	for i, b := range bodies {

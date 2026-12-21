@@ -1,6 +1,7 @@
-package fantasytest
+package conformance
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"fmt"
 	"net/http"
@@ -12,7 +13,42 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/fantasytest"
 )
+
+// tb records failures instead of reporting them, so tests can assert
+// that a check fails. Cleanups run when the caller calls done.
+type tb struct {
+	testing.TB
+	errs     []string
+	cleanups []func()
+	skipped  bool
+}
+
+func (t *tb) Helper()                      {}
+func (t *tb) Errorf(f string, args ...any) { t.errs = append(t.errs, fmt.Sprintf(f, args...)) }
+func (t *tb) Fatalf(f string, args ...any) { t.Errorf(f, args...); panic(t) }
+func (t *tb) Skipf(f string, args ...any)  { t.skipped = true; panic(t) }
+func (t *tb) Cleanup(f func())             { t.cleanups = append(t.cleanups, f) }
+func (t *tb) Logf(string, ...any)          {}
+func (t *tb) Failed() bool                 { return len(t.errs) > 0 }
+func (t *tb) Skipped() bool                { return t.skipped }
+func (t *tb) failed(sub string) bool {
+	return slices.ContainsFunc(t.errs, func(e string) bool { return strings.Contains(e, sub) })
+}
+func (t *tb) done() {
+	for _, f := range slices.Backward(t.cleanups) {
+		f()
+	}
+}
+func (t *tb) run(f func()) {
+	defer func() {
+		if r := recover(); r != nil && r != t {
+			panic(r)
+		}
+	}()
+	f()
+}
 
 // TestConformanceFake runs every scenario in Direct mode against a model
 // that makes no HTTP requests: a Fake whose Reply answers the way a
@@ -25,14 +61,16 @@ func TestConformanceFake(t *testing.T) {
 		Direct: true,
 		Key:    "good-key",
 		New: func(key string, _ http.RoundTripper) fantasy.Model {
-			return &Fake{API: "fake", Reply: func(n int, req *fantasy.Request) Turn { return reply(key, n, req) }}
+			return &fantasytest.Fake{API: "fake", Reply: func(_ context.Context, n int, req *fantasy.Request) fantasytest.Turn {
+				return reply(key, n, req)
+			}}
 		},
 		Reasoning:    ReasoningSigned,
 		ReportsCache: true,
 		UnknownModel: UnknownModel{Model: "fake-nope", Kind: fantasy.ErrNotFound},
-		// The opt-in citations scenario: the Fake marks the request the
-		// way a WebSearch hook adds an API's search tool.
-		OptIn:     []string{ScenarioCitations},
+		OptIn:        []string{ScenarioCitations},
+		// The Fake marks the request the way a WebSearch hook adds an API's
+		// search tool.
 		WebSearch: func(req *fantasy.Request) { req.SetOption(fakeSearch{}) },
 	})
 }
@@ -62,9 +100,11 @@ func call(name string, args string) fantasy.Part {
 }
 
 // reply plays a model that follows the scenarios' instructions.
-func reply(key string, n int, req *fantasy.Request) Turn {
+func reply(key string, n int, req *fantasy.Request) fantasytest.Turn {
 	usage := fantasy.Usage{InputTokens: 50, OutputTokens: 5}
-	text := func(s string) Turn { return Turn{Parts: []fantasy.Part{fantasy.TextPart(s)}, Usage: usage} }
+	text := func(s string) fantasytest.Turn {
+		return fantasytest.Turn{Parts: []fantasy.Part{fantasy.TextPart(s)}, Usage: usage}
+	}
 	last := req.Messages[len(req.Messages)-1]
 	prompt := last.Text()
 	hasFile := slices.ContainsFunc(last.Parts, func(p fantasy.Part) bool { return p.Kind == fantasy.PartFile })
@@ -74,12 +114,12 @@ func reply(key string, n int, req *fantasy.Request) Turn {
 	}
 	switch {
 	case key == "invalid-key":
-		return Turn{Err: &fantasy.Error{Kind: fantasy.ErrAuth, API: "fake", Status: 401, Message: "invalid key"}}
+		return fantasytest.Turn{Err: &fantasy.Error{Kind: fantasy.ErrAuth, API: "fake", Status: 401, Message: "invalid key"}}
 	case req.Model == "fake-nope":
-		return Turn{Err: &fantasy.Error{Kind: fantasy.ErrNotFound, API: "fake", Status: 404, Message: "no such model"}}
+		return fantasytest.Turn{Err: &fantasy.Error{Kind: fantasy.ErrNotFound, API: "fake", Status: 404, Message: "no such model"}}
 	case hasSearch(req) && n == 0:
 		// A cited answer: the Fake fills the Producer in at PartEnd.
-		return Turn{Parts: []fantasy.Part{{Kind: fantasy.PartText, Text: "Tokyo has about 14 million residents [1].", Annotations: []fantasy.Annotation{{
+		return fantasytest.Turn{Parts: []fantasy.Part{{Kind: fantasy.PartText, Text: "Tokyo has about 14 million residents [1].", Annotations: []fantasy.Annotation{{
 			Type: "url_citation", URL: "https://example.com/tokyo", Title: "Tokyo population", Start: 27, End: 39,
 			Raw: jsontext.Value(`{"type":"url_citation","url":"https://example.com/tokyo","title":"Tokyo population","start_index":27,"end_index":39}`),
 		}}}}, Usage: usage}
@@ -92,7 +132,7 @@ func reply(key string, n int, req *fantasy.Request) Turn {
 	case req.Output != nil:
 		return text(`{"name":"Alice","age":30}`)
 	case req.ToolChoice.Name == "save_note":
-		return Turn{Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{Name: "save_note", Input: jsontext.Value(`{"text":"1,2,3,4,5`), Invalid: true})},
+		return fantasytest.Turn{Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{Name: "save_note", Input: jsontext.Value(`{"text":"1,2,3,4,5`), Invalid: true})},
 			Finish: fantasy.FinishLength, Usage: fantasy.Usage{InputTokens: 50, OutputTokens: int64(req.MaxTokens)}}
 	case hasFile:
 		return text("star")
@@ -104,9 +144,9 @@ func reply(key string, n int, req *fantasy.Request) Turn {
 		}
 		return t
 	case tools["weather"]:
-		return Turn{Parts: []fantasy.Part{call("weather", `{"location":"Florence, Italy"}`)}, Usage: usage}
+		return fantasytest.Turn{Parts: []fantasy.Part{call("weather", `{"location":"Florence, Italy"}`)}, Usage: usage}
 	case tools["multiply"]:
-		return Turn{Parts: []fantasy.Part{call("add", `{"a":2,"b":3}`), call("multiply", `{"a":2,"b":3}`)}, Usage: usage}
+		return fantasytest.Turn{Parts: []fantasy.Part{call("add", `{"a":2,"b":3}`), call("multiply", `{"a":2,"b":3}`)}, Usage: usage}
 	case tools["add"] && req.Reasoning != nil:
 		nums := numbers(prompt)
 		if len(nums) == 1 { // "add 10 to that result": the result is the last answer
@@ -118,7 +158,7 @@ func reply(key string, n int, req *fantasy.Request) Turn {
 			}
 		}
 		think := fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "Use the add tool.", Signature: fmt.Appendf(nil, "sig-%d", n)}}
-		return Turn{Parts: []fantasy.Part{think, call("add", fmt.Sprintf(`{"a":%d,"b":%d}`, nums[0], nums[1]))}, Usage: usage}
+		return fantasytest.Turn{Parts: []fantasy.Part{think, call("add", fmt.Sprintf(`{"a":%d,"b":%d}`, nums[0], nums[1]))}, Usage: usage}
 	case req.MaxTokens <= 8:
 		t := text("The ocean is vast and")
 		t.Finish, t.Usage.OutputTokens = fantasy.FinishLength, 8
@@ -136,7 +176,7 @@ func reply(key string, n int, req *fantasy.Request) Turn {
 }
 
 func TestConformanceRejectsTargets(t *testing.T) {
-	newModel := func(string, http.RoundTripper) fantasy.Model { return &Fake{} }
+	newModel := func(string, http.RoundTripper) fantasy.Model { return &fantasytest.Fake{} }
 	empty := t.TempDir()
 	// The wording of a missing directory is the operating system's.
 	_, statErr := os.Stat("testdata/casettes-typo")
@@ -147,8 +187,13 @@ func TestConformanceRejectsTargets(t *testing.T) {
 		"Target.New is nil":               {Direct: true},
 		"exactly one of Target.Dir":       {New: newModel},
 		"exactly one of Target.Dir ":      {New: newModel, Direct: true, Dir: empty},
-		missingDir:                        {New: newModel, Dir: "testdata/casettes-typo"},
-		"no cassettes in":                 {New: newModel, Dir: empty},
+		missingDir:                        {New: newModel, Dir: "testdata/casettes-typo", API: "fake", Model: "m"},
+		"no cassettes in":                 {New: newModel, Dir: empty, API: "fake", Model: "m"},
+		"Target.API is empty":             {New: newModel, Direct: true, Model: "m"},
+		"Target.Model is empty":           {New: newModel, Direct: true, API: "fake"},
+		"Kind is set without a Model":     {New: newModel, Direct: true, API: "fake", Model: "m", UnknownModel: UnknownModel{Kind: fantasy.ErrNotFound}},
+		"Model is set without a Kind":     {New: newModel, Direct: true, API: "fake", Model: "m", UnknownModel: UnknownModel{Model: "x"}},
+		"is not a ReasoningMode":          {New: newModel, Direct: true, API: "fake", Model: "m", Reasoning: ReasoningMode(9)},
 	} {
 		rec := &tb{TB: t}
 		rec.run(func() { validate(rec, &tg, scenarios()) })
@@ -157,7 +202,7 @@ func TestConformanceRejectsTargets(t *testing.T) {
 		}
 	}
 	rec := &tb{TB: t}
-	validate(rec, &Target{New: newModel, Direct: true, Skip: map[string]string{ScenarioCache: "n/a"}}, scenarios())
+	validate(rec, &Target{New: newModel, Direct: true, API: "fake", Model: "m", Skip: map[string]string{ScenarioCache: "n/a"}}, scenarios())
 	if len(rec.errs) > 0 {
 		t.Errorf("valid target: %q", rec.errs)
 	}
@@ -184,5 +229,5 @@ func TestConformancePreconditionsNeedNoCassette(t *testing.T) {
 		t.Fatalf("want 3 scenarios with preconditions, skip %v", skip)
 	}
 	Conformance(t, Target{Dir: dir, API: "fake", Model: "m", Skip: skip,
-		New: func(string, http.RoundTripper) fantasy.Model { return &Fake{} }})
+		New: func(string, http.RoundTripper) fantasy.Model { return &fantasytest.Fake{} }})
 }

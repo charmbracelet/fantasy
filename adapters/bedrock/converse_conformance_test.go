@@ -8,7 +8,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/bedrock"
 	"charm.land/fantasy/v2/api/converse"
-	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
 	"charm.land/fantasy/v2/transport"
@@ -24,12 +24,12 @@ const (
 
 // converseTarget is a Converse conformance target; cassettes go to
 // testdata/cassettes/v2/<name>.
-func converseTarget(name, model string, skip map[string]string) fantasytest.Target {
+func converseTarget(name, model string, skip map[string]string) conformance.Target {
 	if skip == nil {
 		skip = map[string]string{}
 	}
 	skip["cache"] = skipCache
-	return fantasytest.Target{
+	return conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/" + name,
 		API:   converse.API,
 		Model: model,
@@ -38,15 +38,15 @@ func converseTarget(name, model string, skip map[string]string) fantasytest.Targ
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
-		UnknownModel:  fantasytest.UnknownModel{Model: "us.amazon.does-not-exist-v1:0", Kind: fantasy.ErrInvalidRequest}, // 400 ValidationException "The provided model identifier is invalid."
+		UnknownModel:  conformance.UnknownModel{Model: "us.amazon.does-not-exist-v1:0", Kind: fantasy.ErrInvalidRequest}, // 400 ValidationException "The provided model identifier is invalid."
 		CheckRequests: wirecheck.Default,
 		Skip:          skip,
 	}
 }
 
 // signed marks a target whose reasoning carries replayable signatures.
-func signed(t fantasytest.Target) fantasytest.Target {
-	t.Reasoning = fantasytest.ReasoningSigned
+func signed(t conformance.Target) conformance.Target {
+	t.Reasoning = conformance.ReasoningSigned
 	return t
 }
 
@@ -54,7 +54,7 @@ func signed(t fantasytest.Target) fantasytest.Target {
 // with go test -tags live -run ConverseConformance ./adapters/bedrock.
 func TestConverseConformance(t *testing.T) {
 	testenv.Live(t)
-	for _, tg := range []fantasytest.Target{
+	for _, tg := range []conformance.Target{
 		signed(converseTarget("converse-claude-haiku-4-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0", nil)),
 		converseTarget("converse-nova-micro", "us.amazon.nova-micro-v1:0", map[string]string{
 			"thinking_tool": skipThinking, "thinking_persist": skipThinking, "image": skipImage,
@@ -73,6 +73,6 @@ func TestConverseConformance(t *testing.T) {
 		}),
 	} {
 		tg.Key = testenv.LiveKey(t, "FANTASY_BEDROCK_API_KEY")
-		t.Run(filepath.Base(tg.Dir), func(t *testing.T) { fantasytest.Conformance(t, tg) })
+		t.Run(filepath.Base(tg.Dir), func(t *testing.T) { conformance.Conformance(t, tg) })
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/bedrock"
 	"charm.land/fantasy/v2/api/responses"
-	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
 	"charm.land/fantasy/v2/transport"
@@ -21,7 +21,7 @@ const skipLunaThinking = "gpt-6 on Bedrock spends no reasoning tokens on 'What i
 // record with go test -tags live -run ConformanceResponses ./adapters/bedrock.
 func TestConformanceResponses(t *testing.T) {
 	testenv.Live(t)
-	fantasytest.Conformance(t, fantasytest.Target{
+	conformance.Conformance(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/bedrock-responses-gpt-6-luna",
 		API:   responses.API,
 		Model: "global.openai.gpt-6-luna",
@@ -31,9 +31,9 @@ func TestConformanceResponses(t *testing.T) {
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
-		UnknownModel:  fantasytest.UnknownModel{Model: "global.openai.gpt-nope", Kind: fantasy.ErrInvalidRequest}, // 400 "The provided model identifier is invalid."
+		UnknownModel:  conformance.UnknownModel{Model: "global.openai.gpt-nope", Kind: fantasy.ErrInvalidRequest}, // 400 "The provided model identifier is invalid."
 		CheckRequests: wirecheck.Default,
-		Reasoning:     fantasytest.ReasoningSigned, // reasoning items go back by ID and encrypted content
+		Reasoning:     conformance.ReasoningSigned, // reasoning items go back by ID and encrypted content
 		MinTokens:     1024,
 		Skip: map[string]string{
 			"thinking_tool":    skipLunaThinking,

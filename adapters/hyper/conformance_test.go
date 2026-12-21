@@ -13,6 +13,7 @@ import (
 	"charm.land/fantasy/v2/adapters/hyper"
 	"charm.land/fantasy/v2/api/chatcompletions"
 	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 	"charm.land/fantasy/v2/internal/cassette"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
@@ -58,11 +59,11 @@ func TestConformance(t *testing.T) {
 	noMax := "Hyper ignores max_tokens for reasoning models: 8 tokens asked, hundreds returned with finish stop"
 	noStop := "Hyper ignores stop: the reply counts on to 10 with finish stop"
 	noSchema := "Hyper ignores response_format json_schema: the reply is prose"
-	targets := []fantasytest.Target{
+	targets := []conformance.Target{
 		{
 			// Prism routes each request; prism-flash went to qwen3.8-flash.
 			Dir: "../../testdata/cassettes/v2/hyper-prism-flash", Model: "prism-flash",
-			Reasoning: fantasytest.ReasoningText, MinTokens: 1024, ReportsCache: true,
+			Reasoning: conformance.ReasoningText, MinTokens: 1024, ReportsCache: true,
 			Skip: map[string]string{"max_tokens": noMax, "max_tokens_tool": noMax},
 		},
 		{
@@ -77,14 +78,14 @@ func TestConformance(t *testing.T) {
 		tg.New = client
 		tg.CheckRequests = wirecheck.Default
 		tg.Upstream = up
-		tg.UnknownModel = fantasytest.UnknownModel{Model: "no-such-model", Kind: fantasy.ErrNotFound} // 404 "model not found: no-such-model"
+		tg.UnknownModel = conformance.UnknownModel{Model: "no-such-model", Kind: fantasy.ErrNotFound} // 404 "model not found: no-such-model"
 		tg.Skip["stop_sequences"] = noStop
 		tg.Skip["structured_output"] = noSchema
 		t.Run(filepath.Base(tg.Dir), func(t *testing.T) {
 			if !fantasytest.Recording() {
 				t.Parallel()
 			}
-			fantasytest.Conformance(t, tg)
+			conformance.Conformance(t, tg)
 		})
 	}
 }

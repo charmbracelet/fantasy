@@ -354,23 +354,14 @@ func TestSignatureWaitsForItsPart(t *testing.T) {
 // TestMetadata: the hook sees the response's id, headers and cost before v1
 // sees the end of it, on both paths, and not for a failed stream.
 func TestMetadata(t *testing.T) {
-	info := &v2.ResponseInfo{ID: "r1", Model: "served", Header: http.Header{"X-Prism-Model-Id": {"m"}}}
-	turn := fantasytest.Turn{Parts: []v2.Part{v2.TextPart("a")}, Usage: v2.Usage{InputTokens: 3, OutputTokens: 1, CostUSD: 0.25}}
+	turn := fantasytest.Turn{
+		Parts: []v2.Part{v2.TextPart("a")},
+		Usage: v2.Usage{InputTokens: 3, OutputTokens: 1, CostUSD: 0.25},
+		Info:  &v2.ResponseInfo{ID: "r1", Model: "served", Header: http.Header{"X-Prism-Model-Id": {"m"}}},
+	}
 	mk := func(turn fantasytest.Turn, got *[]v2.ResponseInfo, cost *[]float64) v1.LanguageModel {
-		inner := &fantasytest.Fake{Turns: []fantasytest.Turn{turn}}
-		m := v2.ModelFunc(func(ctx context.Context, r *v2.Request) iter.Seq2[v2.Event, error] {
-			return func(yield func(v2.Event, error) bool) {
-				for ev, err := range inner.Stream(ctx, r) {
-					if ev.Kind == v2.EventStart {
-						ev.Info = info
-					}
-					if !yield(ev, err) {
-						return
-					}
-				}
-			}
-		})
-		return LanguageModel(m, WithMetadata(func(i v2.ResponseInfo, u v2.Usage) { *got = append(*got, i); *cost = append(*cost, u.CostUSD) }))
+		f := &fantasytest.Fake{Turns: []fantasytest.Turn{turn}}
+		return LanguageModel(f, WithMetadata(func(i v2.ResponseInfo, u v2.Usage) { *got = append(*got, i); *cost = append(*cost, u.CostUSD) }))
 	}
 	var got []v2.ResponseInfo
 	var cost []float64
@@ -401,12 +392,13 @@ func TestMetadata(t *testing.T) {
 // TestMetadataFinishMessage: FinishRaw and FinishMessage on the finish event
 // reach the metadata hook on both paths.
 func TestMetadataFinishMessage(t *testing.T) {
-	m := v2.ModelFunc(func(ctx context.Context, r *v2.Request) iter.Seq2[v2.Event, error] {
-		return func(yield func(v2.Event, error) bool) {
-			_ = yield(v2.Event{Kind: v2.EventStart, Info: &v2.ResponseInfo{ID: "r"}}, nil) &&
-				yield(v2.Event{Kind: v2.EventFinish, Finish: v2.FinishUnknown, Info: &v2.ResponseInfo{FinishRaw: "MALFORMED_FUNCTION_CALL", FinishMessage: "bad call"}}, nil)
+	m := &fantasytest.Fake{Reply: func(_ context.Context, _ int, _ *v2.Request) fantasytest.Turn {
+		return fantasytest.Turn{
+			Info:       &v2.ResponseInfo{ID: "r"},
+			Finish:     v2.FinishUnknown,
+			FinishInfo: &v2.ResponseInfo{FinishRaw: "MALFORMED_FUNCTION_CALL", FinishMessage: "bad call"},
 		}
-	})
+	}}
 	var got []v2.ResponseInfo
 	lm := LanguageModel(m, WithMetadata(func(i v2.ResponseInfo, _ v2.Usage) { got = append(got, i) }))
 	drain(t, lm, v1.Call{})

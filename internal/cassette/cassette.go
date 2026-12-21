@@ -1,7 +1,6 @@
 // Package cassette records and replays HTTP interactions as JSON files.
 // It is the storage under fantasytest.Record and Replay; tests that read
-// recordings field by field use it directly. The files under
-// testdata/cassettes were partly converted from fantasy v1's VCR yaml.
+// recordings field by field use it directly.
 package cassette
 
 import (
@@ -48,7 +47,7 @@ func (i *Interaction) IsStream() bool {
 	return false
 }
 
-// Load reads a converted cassette.
+// Load reads a cassette file.
 func Load(path string) ([]Interaction, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -59,13 +58,36 @@ func Load(path string) ([]Interaction, error) {
 }
 
 // Replayer is an http.RoundTripper that answers requests with recorded
-// responses, in order. Sent holds the bodies it received, for comparing
-// against the recorded requests.
+// responses, in order. It keeps what it received in Sent, the bodies, and
+// Requests, the whole requests, for comparing against the recorded ones.
 type Replayer struct {
 	mu           sync.Mutex
 	interactions []Interaction
 	next         int
-	Sent         [][]byte
+	// Sent holds the body of each request received, in order. Requests
+	// has the same requests whole.
+	Sent [][]byte
+
+	sent []SentRequest
+}
+
+// SentRequest is one request a Replayer received.
+type SentRequest struct {
+	Method string
+	URL    string
+	Header http.Header
+	Body   []byte
+}
+
+// Requests returns copies of the requests received so far, in order.
+func (r *Replayer) Requests() []SentRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := slices.Clone(r.sent)
+	for i := range out {
+		out[i].Header = out[i].Header.Clone()
+	}
+	return out
 }
 
 // NewReplayer returns a Replayer over is.
@@ -74,17 +96,19 @@ func NewReplayer(is []Interaction) *Replayer { return &Replayer{interactions: is
 func (r *Replayer) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Every request is kept, the ones past the recording too, so a
+	// caller comparing counts sees them.
+	body, err := readBody(req)
+	if err != nil {
+		return nil, err
+	}
+	r.Sent = append(r.Sent, body)
+	r.sent = append(r.sent, SentRequest{Method: req.Method, URL: req.URL.String(), Header: req.Header.Clone(), Body: body})
 	if r.next >= len(r.interactions) {
 		return nil, fmt.Errorf("cassette: unexpected request %d to %s", r.next, req.URL)
 	}
 	in := &r.interactions[r.next]
 	r.next++
-	var body []byte
-	if req.Body != nil {
-		body, _ = io.ReadAll(req.Body)
-		req.Body.Close()
-	}
-	r.Sent = append(r.Sent, body)
 	h := make(http.Header, len(in.Response.Headers))
 	for k, v := range in.Response.Headers {
 		h[http.CanonicalHeaderKey(k)] = v

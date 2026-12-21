@@ -12,6 +12,7 @@ import (
 	"charm.land/fantasy/v2/api/generatecontent"
 	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
 	"charm.land/fantasy/v2/transport"
@@ -40,7 +41,7 @@ func static(key string) transport.Authorizer {
 // with go test -tags live -run Conformance ./adapters/vertex.
 func TestConformanceGemini(t *testing.T) {
 	testenv.Live(t)
-	fantasytest.Conformance(t, fantasytest.Target{
+	conformance.Conformance(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/vertex-gemini",
 		API:   generatecontent.API,
 		Model: "gemini-3.1-flash-lite",
@@ -50,9 +51,9 @@ func TestConformanceGemini(t *testing.T) {
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
-		UnknownModel:  fantasytest.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},
+		UnknownModel:  conformance.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},
 		CheckRequests: wirecheck.Default,
-		Reasoning:     fantasytest.ReasoningSignedBinary,
+		Reasoning:     conformance.ReasoningSignedBinary,
 		MinTokens:     1024,
 		Skip: map[string]string{
 			"max_tokens_tool": "Gemini sends no partial function call when cut off",
@@ -68,7 +69,7 @@ func TestConformanceExpress(t *testing.T) {
 	if !fantasytest.Recording() {
 		t.Skip("live only: no vertex-gemini-express cassettes yet; record with -tags live and a Vertex express key in FANTASY_VERTEX_API_KEY")
 	}
-	fantasytest.Conformance(t, fantasytest.Target{
+	conformance.Conformance(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/vertex-gemini-express",
 		API:   generatecontent.API,
 		Model: "gemini-3.1-flash-lite",
@@ -78,9 +79,9 @@ func TestConformanceExpress(t *testing.T) {
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
-		UnknownModel:  fantasytest.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},
+		UnknownModel:  conformance.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},
 		CheckRequests: wirecheck.Default,
-		Reasoning:     fantasytest.ReasoningSignedBinary,
+		Reasoning:     conformance.ReasoningSignedBinary,
 		MinTokens:     1024,
 		Skip: map[string]string{
 			"max_tokens_tool": "Gemini sends no partial function call when cut off",
@@ -93,7 +94,7 @@ func TestConformanceExpress(t *testing.T) {
 // (vertexai.allowedPartnerModelFeatures) disallows structured_outputs.
 func TestConformanceAnthropic(t *testing.T) {
 	testenv.Live(t)
-	fantasytest.Conformance(t, fantasytest.Target{
+	conformance.Conformance(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/vertex-anthropic",
 		API:   messages.API,
 		Model: "claude-haiku-4-5@20251001",
@@ -103,9 +104,9 @@ func TestConformanceAnthropic(t *testing.T) {
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
-		UnknownModel:  fantasytest.UnknownModel{Model: "claude-does-not-exist-1", Kind: fantasy.ErrNotFound},
+		UnknownModel:  conformance.UnknownModel{Model: "claude-does-not-exist-1", Kind: fantasy.ErrNotFound},
 		ReportsCache:  true,
 		CheckRequests: wirecheck.Anthropic,
-		Reasoning:     fantasytest.ReasoningSigned,
+		Reasoning:     conformance.ReasoningSigned,
 	})
 }

@@ -13,6 +13,7 @@ import (
 // the testing package and its flags into every binary.
 var testSupport = [...]string{
 	"charm.land/fantasy/v2/fantasytest",
+	"charm.land/fantasy/v2/fantasytest/conformance",
 	"charm.land/fantasy/v2/internal/enccache/cachetest",
 	"charm.land/fantasy/v2/internal/gateway/gatewaytest",
 	"charm.land/fantasy/v2/internal/testenv",

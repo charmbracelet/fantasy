@@ -63,7 +63,6 @@ A v2 program that does not import v1compat links none of it, which
 
 ## Tests
 
-The bridge tests replay recorded cassettes through
-`charm.land/fantasy/v2/fantasytest/cassette`: this module's path is outside
-`charm.land/fantasy/v2`, so Go's internal rule keeps it away from
-`internal/cassette`.
+The bridge tests replay recorded cassettes through a small private helper
+in `cassette_test.go`: this module's path is outside `charm.land/fantasy/v2`,
+so Go's internal rule keeps it away from v2's `internal/cassette`.

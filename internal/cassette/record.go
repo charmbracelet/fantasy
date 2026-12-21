@@ -30,11 +30,9 @@ type Recorder struct {
 }
 
 func (r *Recorder) RoundTrip(req *http.Request) (*http.Response, error) {
-	var body []byte
-	if req.Body != nil {
-		body, _ = io.ReadAll(req.Body)
-		req.Body.Close()
-		req.Body = io.NopCloser(bytes.NewReader(body))
+	body, err := readBody(req)
+	if err != nil {
+		return nil, err
 	}
 	next := r.Next
 	if next == nil {
@@ -84,16 +82,57 @@ func (r *Recorder) Len() int {
 	return len(r.interactions)
 }
 
-// Save writes the recorded interactions to path.
+// readBody reads req's body and replaces it with one over the bytes
+// read, so the request can go on to the next transport. It returns nil
+// for a request without a body. As http.RoundTripper requires, the
+// original body is closed, whether the read succeeds or not; a read
+// error is returned, not discarded.
+func readBody(req *http.Request) ([]byte, error) {
+	if req.Body == nil {
+		return nil, nil
+	}
+	b, err := io.ReadAll(req.Body)
+	closeErr := req.Body.Close()
+	req.Body = io.NopCloser(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	return b, closeErr
+}
+
+// Save writes the recorded interactions to path atomically: it writes a
+// temporary file beside it and renames that over path, so an interrupted
+// run leaves an existing cassette as it was, whole, rather than cut in
+// half or empty.
 func (r *Recorder) Save(path string) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	b, err := json.Marshal(r.interactions, json.Deterministic(true))
+	r.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(b)
+	cerr := tmp.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp.Name(), 0o644)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), path)
+	}
+	if werr != nil {
+		os.Remove(tmp.Name())
+		return werr
+	}
+	return nil
 }

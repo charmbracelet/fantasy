@@ -9,6 +9,7 @@ import (
 	"charm.land/fantasy/v2/adapters/bedrock"
 	"charm.land/fantasy/v2/api/chatcompletions"
 	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
 	"charm.land/fantasy/v2/transport"
@@ -23,7 +24,7 @@ func TestConformanceChat(t *testing.T) {
 		c.Transport.HTTP = &http.Client{Transport: rt}
 		return c
 	}
-	targets := []fantasytest.Target{
+	targets := []conformance.Target{
 		{
 			Dir: "../../testdata/cassettes/v2/bedrock-chat-gpt-oss-20b", Model: "openai.gpt-oss-20b-1:0",
 			// Bedrock writes gpt-oss reasoning inline as <reasoning> text.
@@ -32,7 +33,7 @@ func TestConformanceChat(t *testing.T) {
 				c.Options.ReasoningTags = &chatcompletions.Tags{Open: "<reasoning>", Close: "</reasoning>"}
 				return c
 			},
-			Reasoning: fantasytest.ReasoningText, MinTokens: 1024,
+			Reasoning: conformance.ReasoningText, MinTokens: 1024,
 			Skip: map[string]string{
 				"image":             "text-only model",
 				"parallel_tools":    "gpt-oss makes one call per turn: add, then multiply, in two steps",
@@ -55,12 +56,12 @@ func TestConformanceChat(t *testing.T) {
 		if tg.New == nil {
 			tg.New = newChat
 		}
-		tg.UnknownModel = fantasytest.UnknownModel{Model: "openai.gpt-oss-nope-1:0", Kind: fantasy.ErrInvalidRequest}
+		tg.UnknownModel = conformance.UnknownModel{Model: "openai.gpt-oss-nope-1:0", Kind: fantasy.ErrInvalidRequest}
 		t.Run(filepath.Base(tg.Dir), func(t *testing.T) {
 			if !fantasytest.Recording() {
 				t.Parallel()
 			}
-			fantasytest.Conformance(t, tg)
+			conformance.Conformance(t, tg)
 		})
 	}
 }

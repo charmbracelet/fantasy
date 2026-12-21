@@ -1,7 +1,6 @@
 package v1compat
 
 import (
-	"charm.land/fantasy/v2/fantasytest/cassette"
 	"context"
 	"maps"
 	"reflect"
@@ -227,7 +226,7 @@ func TestAgentThinking(t *testing.T) {
 			}
 			if rc.api == "messages" && !strings.Contains(rc.suite, "WithCacheControl") {
 				for i := range is {
-					for _, d := range cassette.BodyDiff(rp.Sent[i], []byte(is[i].Request.Body), "tool_choice", "stream") {
+					for _, d := range bodyDiff(rp.Sent[i], []byte(is[i].Request.Body), "tool_choice", "stream") {
 						t.Errorf("request %d: %s", i, d)
 					}
 				}

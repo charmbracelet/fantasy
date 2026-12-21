@@ -1,4 +1,4 @@
-package fantasytest
+package conformance
 
 import (
 	"bytes"
@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"iter"
 	"reflect"
 	"slices"
 	"strconv"
@@ -91,17 +92,14 @@ const maxSteps = 8
 func (e *env) run(a *agent.Agent, s *agent.State) []agent.Event {
 	e.T.Helper()
 	var evs []agent.Event
-	steps := 0
 	for ev, err := range a.Run(e.Context(), s) {
 		if err != nil {
 			e.T.Fatalf("agent run: %v", err)
 		}
 		evs = append(evs, ev)
-		if _, ok := ev.(agent.StepDone); ok {
-			if steps++; steps > maxSteps {
-				e.T.Fatalf("agent ran more than %d steps", maxSteps)
-			}
-		}
+	}
+	if steps := len(ofType[agent.StepDone](evs)); steps > maxSteps {
+		e.T.Fatalf("agent ran more than %d steps", maxSteps)
 	}
 	return evs
 }
@@ -112,6 +110,42 @@ func (e *env) agent(maxTokens int, system string, tools ...agent.Tool) *agent.Ag
 		a.Request.System = []fantasy.Part{fantasy.TextPart(system)}
 	}
 	return a
+}
+
+// parts yields every part of every message in msgs.
+func parts(msgs []fantasy.Message) iter.Seq[fantasy.Part] {
+	return func(yield func(fantasy.Part) bool) {
+		for _, m := range msgs {
+			for _, p := range m.Parts {
+				if !yield(p) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// ofType returns the events of evs that are a T.
+func ofType[T any](evs []agent.Event) []T {
+	var out []T
+	for _, ev := range evs {
+		if t, ok := ev.(T); ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// counting returns t with its Run wrapped to call ran before each call.
+// It counts runs; tools that are not Parallel run one at a time, so the
+// count needs no lock.
+func counting(t agent.Tool, ran func()) agent.Tool {
+	run := t.Run
+	t.Run = func(ctx context.Context, c fantasy.ToolCall) (agent.Result, error) {
+		ran()
+		return run(ctx, c)
+	}
+	return t
 }
 
 func contains(s, sub string) bool { return strings.Contains(strings.ToLower(s), strings.ToLower(sub)) }
@@ -158,16 +192,6 @@ func sentHas(body []byte, s string) bool {
 	return hit
 }
 
-func done(evs []agent.Event) []agent.ToolDone {
-	var out []agent.ToolDone
-	for _, ev := range evs {
-		if d, ok := ev.(agent.ToolDone); ok {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
 func textScenario(e *env) {
 	req := e.Request(64, fantasy.User("Reply with exactly the word: pineapple"))
 	r := e.generate(&req)
@@ -178,7 +202,7 @@ func textScenario(e *env) {
 		e.T.Errorf("usage %+v", r.Usage)
 	}
 	texts := 0
-	for _, p := range r.Message.Parts {
+	for p := range parts([]fantasy.Message{r.Message}) {
 		switch {
 		case p.Kind == fantasy.PartText:
 			texts++
@@ -218,10 +242,9 @@ type weatherIn struct {
 }
 
 func weatherTool(ran *int) agent.Tool {
-	return agent.NewTool("weather", "Get the current weather for a city.", func(_ context.Context, in weatherIn) (string, error) {
-		*ran++
+	return counting(agent.NewTool("weather", "Get the current weather for a city.", func(_ context.Context, in weatherIn) (string, error) {
 		return "40 C and sunny", nil
-	})
+	}), func() { *ran++ })
 }
 
 func toolScenario(e *env) {
@@ -229,7 +252,7 @@ func toolScenario(e *env) {
 	a := e.agent(1024, "You are a helpful assistant. Use the weather tool for weather questions.", weatherTool(&ran))
 	s := &agent.State{Messages: []fantasy.Message{fantasy.User("What's the weather in Florence, Italy?")}}
 	evs := e.run(a, s)
-	ds := done(evs)
+	ds := ofType[agent.ToolDone](evs)
 	if ran != 1 || len(ds) != 1 || ds[0].Call.Name != "weather" || ds[0].Call.Invalid || ds[0].Result.IsError {
 		e.T.Fatalf("ran %d, done %+v", ran, ds)
 	}
@@ -269,15 +292,9 @@ type calcIn struct {
 
 func calcTools(ran map[string]int) []agent.Tool {
 	op := func(name, desc string, f func(a, b int) int) agent.Tool {
-		t := agent.NewTool(name, desc, func(_ context.Context, in calcIn) (string, error) {
+		return counting(agent.NewTool(name, desc, func(_ context.Context, in calcIn) (string, error) {
 			return strconv.Itoa(f(in.A, in.B)), nil
-		})
-		run := t.Run
-		t.Run = func(ctx context.Context, c fantasy.ToolCall) (agent.Result, error) {
-			ran[name]++ // tools are not Parallel, so calls run one at a time
-			return run(ctx, c)
-		}
-		return t
+		}), func() { ran[name]++ })
 	}
 	return []agent.Tool{
 		op("add", "Add two integers.", func(a, b int) int { return a + b }),
@@ -319,19 +336,17 @@ func (e *env) thinkingAgent(ran map[string]int) *agent.Agent {
 // msgs: signatures for signed reasoning, the text otherwise.
 func (e *env) replayable(msgs []fantasy.Message) []string {
 	var out []string
-	for _, m := range msgs {
-		for _, p := range m.Parts {
-			if p.Kind != fantasy.PartReasoning {
-				continue
-			}
-			switch r := p.Reasoning; {
-			case e.Target.Reasoning == ReasoningSigned && len(r.Signature) > 0:
-				out = append(out, string(r.Signature))
-			case e.Target.Reasoning == ReasoningSignedBinary && len(r.Signature) > 0:
-				out = append(out, base64.StdEncoding.EncodeToString(r.Signature))
-			case e.Target.Reasoning == ReasoningText && strings.TrimSpace(r.Text) != "":
-				out = append(out, strings.TrimSpace(r.Text))
-			}
+	for p := range parts(msgs) {
+		if p.Kind != fantasy.PartReasoning {
+			continue
+		}
+		switch r := p.Reasoning; {
+		case e.Target.Reasoning == ReasoningSigned && len(r.Signature) > 0:
+			out = append(out, string(r.Signature))
+		case e.Target.Reasoning == ReasoningSignedBinary && len(r.Signature) > 0:
+			out = append(out, base64.StdEncoding.EncodeToString(r.Signature))
+		case e.Target.Reasoning == ReasoningText && strings.TrimSpace(r.Text) != "":
+			out = append(out, strings.TrimSpace(r.Text))
 		}
 	}
 	return out
@@ -345,7 +360,11 @@ func (e *env) thinkThenAdd(question, want string) *agent.State {
 	if ran["add"] == 0 || !strings.Contains(lastText(s), want) {
 		e.T.Fatalf("ran %v, answer %q", ran, lastText(s))
 	}
-	if !slices.ContainsFunc(s.Messages[1].Parts, func(p fantasy.Part) bool { return p.Kind == fantasy.PartReasoning }) {
+	var reasoned bool
+	for p := range parts(s.Messages[1:2]) {
+		reasoned = reasoned || p.Kind == fantasy.PartReasoning
+	}
+	if !reasoned {
 		e.T.Fatalf("first reply has no reasoning part: %+v", s.Messages[1])
 	}
 	// The reasoning goes back verbatim on the step after the tool.
@@ -514,10 +533,8 @@ func maxTokensToolScenario(e *env) {
 	s := &agent.State{Messages: []fantasy.Message{fantasy.User("Save a note whose text is every number from 1 to 200, separated by commas.")}}
 	evs := e.run(a, s)
 	var rd agent.ResponseDone
-	for _, ev := range evs {
-		if r, ok := ev.(agent.ResponseDone); ok {
-			rd = r
-		}
+	if r := ofType[agent.ResponseDone](evs); len(r) > 0 {
+		rd = r[0]
 	}
 	if rd.Response == nil || rd.Response.Finish != fantasy.FinishLength {
 		e.T.Fatalf("response %+v, want a length finish", rd.Response)
@@ -564,11 +581,9 @@ func unknownModelScenario(e *env) {
 
 // hasToolResult reports whether msgs answer call id with text.
 func hasToolResult(msgs []fantasy.Message, id, text string) bool {
-	for _, m := range msgs {
-		for _, p := range m.Parts {
-			if r := p.ToolResult; p.Kind == fantasy.PartToolResult && r.CallID == id && strings.Contains(fantasy.Message{Parts: r.Parts}.Text(), text) {
-				return true
-			}
+	for p := range parts(msgs) {
+		if r := p.ToolResult; p.Kind == fantasy.PartToolResult && r != nil && r.CallID == id && strings.Contains(fantasy.Message{Parts: r.Parts}.Text(), text) {
+			return true
 		}
 	}
 	return false
@@ -582,11 +597,9 @@ func carriesReasoning(msgs, want []fantasy.Message) bool {
 
 // reasoningOf collects the reasoning parts' payloads.
 func reasoningOf(msgs []fantasy.Message) (out []*fantasy.Reasoning) {
-	for _, m := range msgs {
-		for _, p := range m.Parts {
-			if p.Kind == fantasy.PartReasoning {
-				out = append(out, p.Reasoning)
-			}
+	for p := range parts(msgs) {
+		if p.Kind == fantasy.PartReasoning {
+			out = append(out, p.Reasoning)
 		}
 	}
 	return out
@@ -600,10 +613,8 @@ func carriesAnnotations(msgs []fantasy.Message, want []fantasy.Annotation) bool 
 
 // annotationsOf collects every part's annotations.
 func annotationsOf(msgs []fantasy.Message) (out []fantasy.Annotation) {
-	for _, m := range msgs {
-		for _, p := range m.Parts {
-			out = append(out, p.Annotations...)
-		}
+	for p := range parts(msgs) {
+		out = append(out, p.Annotations...)
 	}
 	return out
 }
@@ -632,14 +643,8 @@ func citationsScenario(e *env) {
 	if len(want) == 0 {
 		e.T.Fatalf("no annotations on the reply: %+v", r.Message)
 	}
-	producer := fantasy.ProducerOf(e.Target.API, req.Model)
-	for i, a := range want {
-		if a.From(e.Target.API, req.Model) {
-			continue
-		}
-		e.T.Errorf("annotation %d producer %q, want %q", i, a.Producer, producer)
-	}
-	// Each annotation's typed fields agree with its Raw object, read with
+	// Check has already verified each annotation's Type, Raw and Producer.
+	// The typed fields agree with the Raw object, read with
 	// a JSON package rather than the decoder that filled them.
 	for i, a := range want {
 		if a.Type == "" || !a.Raw.IsValid() {
@@ -674,24 +679,28 @@ func citationsScenario(e *env) {
 	}
 	if w := e.wire("annotations are not sent"); len(w) >= 2 {
 		for i, b := range w {
-			if names := memberNames(b, "citations", "annotations"); len(names) > 0 {
+			names, err := memberNames(b, "citations", "annotations")
+			if err != nil {
+				e.T.Errorf("request %d: %v", i, err)
+			}
+			if len(names) > 0 {
 				e.T.Errorf("request %d carries %v", i, names)
 			}
 		}
 	}
 }
 
-// memberNames decodes body as JSON and returns which of names it finds as
-// an object member, at any depth; a body that is not JSON is returned as
-// itself, so a caller fails rather than passes silently.
-func memberNames(body []byte, names ...string) []string {
+// memberNames decodes body as JSON and returns which of names it finds
+// as an object member, at any depth. A body that is not JSON it can walk
+// is an error, which the caller reports rather than passing silently.
+func memberNames(body []byte, names ...string) ([]string, error) {
 	var found []string
 	if err := walkJSON(body, func(s string, member bool) {
 		if member && slices.Contains(names, s) {
 			found = append(found, s)
 		}
 	}); err != nil {
-		return []string{"a body that is not JSON: " + err.Error()}
+		return nil, fmt.Errorf("request body is not JSON: %w", err)
 	}
-	return found
+	return found, nil
 }

@@ -3,6 +3,7 @@ package fantasytest
 import (
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"iter"
 	"strings"
@@ -15,23 +16,29 @@ import (
 // Check wraps m so that every stream it returns is checked with
 // CheckStream, for the model named in each request.
 func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
-	return check(t, api, m, nil)
+	return &checkedModel{t: t, api: api, m: m}
 }
 
 // CheckStream returns stream unchanged, failing t for every way its items
 // break the stream contract of fantasy.Model:
 //
-//  1. The first item is EventStart, or an error with a zero Event.
-//     EventStart appears once.
+//  1. The first item is EventStart, with Info, or an error with a zero
+//     Event. EventStart appears once.
 //  2. Parts open with EventPartStart at dense indexes, 0, 1, 2, in
-//     order. A tool call's PartStart carries its ID and Name.
+//     order, with a known kind: text, reasoning, tool call, provider,
+//     file or tool result. A tool call's PartStart carries its ID and
+//     Name; a PartStart carries no annotations, which belong on its
+//     PartEnd.
 //  3. Every PartStart gets exactly one EventPartEnd, which carries the
-//     complete part, of the same kind.
+//     complete part, of the same kind: a tool call with the ID and Name
+//     it started with, a file part with a File, a tool result part with
+//     a ToolResult.
 //  4. Deltas arrive only between their part's start and end, and match
 //     its kind: text, reasoning or tool input. The ended part's text,
 //     reasoning text or tool input equals its deltas joined.
 //  5. Tool call input is valid JSON. A call marked Invalid (cut off, or
-//     arguments that do not parse) holds its raw input as a JSON string.
+//     arguments that do not parse) holds its raw input as a JSON string,
+//     which is the text its deltas carried.
 //  6. Reasoning and provider parts come from this model: their Producer,
 //     ignoring a "#tag" suffix, is fantasy.ProducerOf(api, model), or for
 //     a gateway passing several formats through, ProducerOf(api+"/"+
@@ -41,25 +48,38 @@ func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
 //     parts, have a Type, valid JSON Raw and this model's Producer.
 //  7. EventFinish is last and appears once, after every part has ended.
 //  8. An error ends the stream: nothing follows it, and no EventFinish
-//     precedes it. Errors are *fantasy.Error.
+//     precedes it. Errors are *fantasy.Error. Anything that follows an
+//     error or EventFinish is reported once, however many items there are.
 //  9. EventKeepalive carries nothing but its Kind. It may come anywhere
 //     before the end, even before EventStart or a first-item error, and
 //     the rules above ignore it.
 //
 // A consumer that stops early is not a violation.
+//
+// Check returns a Model that wraps m: Describe and the optional interfaces
+// of m are still found through its Unwrap method.
 func CheckStream(t testing.TB, api, model string, stream iter.Seq2[fantasy.Event, error]) iter.Seq2[fantasy.Event, error] {
-	return checkStream(t, api, model, stream, nil)
+	return checkStream(t, api, model, stream)
 }
 
-func check(t testing.TB, api string, m fantasy.Model, log func([]fantasy.Event)) fantasy.Model {
-	return fantasy.ModelFunc(func(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
-		return checkStream(t, api, req.Model, m.Stream(ctx, req), log)
-	})
+// checkedModel is what Check returns: m's streams, checked.
+type checkedModel struct {
+	t   testing.TB
+	api string
+	m   fantasy.Model
 }
 
-func checkStream(t testing.TB, api, model string, stream iter.Seq2[fantasy.Event, error], log func([]fantasy.Event)) iter.Seq2[fantasy.Event, error] {
+func (c *checkedModel) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
+	return checkStream(c.t, c.api, req.Model, c.m.Stream(ctx, req))
+}
+
+// Unwrap exposes the model checked, as Middleware wrappers do, so
+// Describe and later optional interfaces still find it.
+func (c *checkedModel) Unwrap() fantasy.Model { return c.m }
+
+func checkStream(t testing.TB, api, model string, stream iter.Seq2[fantasy.Event, error]) iter.Seq2[fantasy.Event, error] {
 	return func(yield func(fantasy.Event, error) bool) {
-		c := &contract{t: t, api: api, log: log, model: model, open: map[int]*openPart{}}
+		c := &contract{t: t, api: api, model: model, open: map[int]*openPart{}}
 		defer c.done()
 		for ev, err := range stream {
 			c.add(ev, err)
@@ -71,22 +91,28 @@ func checkStream(t testing.TB, api, model string, stream iter.Seq2[fantasy.Event
 	}
 }
 
+// openPart is a part between its EventPartStart and EventPartEnd.
 type openPart struct {
 	kind  fantasy.PartKind
+	id    string // tool call ID and Name from PartStart, empty for the rest
+	name  string
 	delta strings.Builder
 }
 
 type contract struct {
-	t       testing.TB
-	api     string
-	log     func([]fantasy.Event)
-	model   string
-	events  []fantasy.Event
-	open    map[int]*openPart
-	next    int // next dense part index
-	n       int // items seen, keepalives excluded
-	err     error
-	finish  bool
+	t      testing.TB
+	api    string
+	log    func([]fantasy.Event)
+	model  string
+	events []fantasy.Event
+	open   map[int]*openPart
+	next   int // next dense part index
+	n      int // items seen, keepalives excluded
+	err    error
+	finish bool
+	// ended is set once the first item past an error or EventFinish is
+	// reported, so the rest are not reported again.
+	ended   bool
 	stopped bool
 }
 
@@ -97,10 +123,16 @@ func (c *contract) fail(format string, args ...any) {
 
 func (c *contract) add(ev fantasy.Event, err error) {
 	if c.err != nil || c.finish {
-		c.fail("item %d after the stream ended (%v, %v)", c.n+1, ev.Kind, err)
+		if !c.ended {
+			c.fail("item %d after the stream ended (%v, %v); later items are not reported", c.n+1, ev.Kind, err)
+			c.ended = true
+		}
+		return
 	}
 	if err == nil && ev.Kind == fantasy.EventKeepalive {
-		if ev != (fantasy.Event{Kind: fantasy.EventKeepalive}) {
+		bare := ev
+		bare.Kind = 0
+		if !isZeroEvent(bare) {
 			c.fail("EventKeepalive carrying data: %+v", ev)
 		}
 		return
@@ -111,7 +143,7 @@ func (c *contract) add(ev fantasy.Event, err error) {
 		if _, ok := errors.AsType[*fantasy.Error](err); !ok {
 			c.fail("error is %T, not *fantasy.Error: %v", err, err)
 		}
-		if c.n == 1 && ev != (fantasy.Event{}) {
+		if c.n == 1 && !isZeroEvent(ev) {
 			c.fail("first-item error with a non-zero event %+v", ev)
 		}
 		return
@@ -130,6 +162,9 @@ func (c *contract) add(ev fantasy.Event, err error) {
 		if !first {
 			c.fail("second EventStart")
 		}
+		if ev.Info == nil {
+			c.fail("EventStart without Info")
+		}
 		return
 	}
 	switch ev.Kind {
@@ -141,11 +176,23 @@ func (c *contract) add(ev fantasy.Event, err error) {
 			c.fail("PartStart %d without a part kind", ev.Index)
 			return
 		}
-		if ev.Part.Kind == fantasy.PartToolCall && (ev.Part.ToolCall == nil || ev.Part.ToolCall.ID == "" || ev.Part.ToolCall.Name == "") {
-			c.fail("tool call PartStart %d without ID and Name", ev.Index)
+		if !knownKind(ev.Part.Kind) {
+			c.fail("PartStart %d has unknown part kind %d", ev.Index, ev.Part.Kind)
+			return
+		}
+		if len(ev.Part.Annotations) > 0 {
+			c.fail("PartStart %d carries annotations; they belong on EventPartEnd", ev.Index)
+		}
+		p := &openPart{kind: ev.Part.Kind}
+		if ev.Part.Kind == fantasy.PartToolCall {
+			if ev.Part.ToolCall == nil || ev.Part.ToolCall.ID == "" || ev.Part.ToolCall.Name == "" {
+				c.fail("tool call PartStart %d without ID and Name", ev.Index)
+			} else {
+				p.id, p.name = ev.Part.ToolCall.ID, ev.Part.ToolCall.Name
+			}
 		}
 		c.next = max(c.next, ev.Index+1)
-		c.open[ev.Index] = &openPart{kind: ev.Part.Kind}
+		c.open[ev.Index] = p
 	case fantasy.EventTextDelta, fantasy.EventReasoningDelta, fantasy.EventToolInputDelta:
 		p := c.open[ev.Index]
 		var want fantasy.PartKind
@@ -190,6 +237,10 @@ func (c *contract) partEnd(ev fantasy.Event, p *openPart) {
 		c.fail("PartEnd %d part %+v does not match its start kind %v", ev.Index, part, p.kind)
 		return
 	}
+	if !knownKind(part.Kind) {
+		c.fail("PartEnd %d has unknown part kind %d", ev.Index, part.Kind)
+		return
+	}
 	d := p.delta.String()
 	switch part.Kind {
 	case fantasy.PartText:
@@ -214,11 +265,29 @@ func (c *contract) partEnd(ev fantasy.Event, p *openPart) {
 			c.fail("tool call part %d without valid JSON input: %+v", ev.Index, tc)
 			return
 		}
-		if tc.Invalid && tc.Input.Kind() != '"' {
-			c.fail("invalid tool call %d input %s is not a JSON string", ev.Index, tc.Input)
+		if tc.ID != p.id || tc.Name != p.name {
+			c.fail("tool call %d ends as %q %q, but started as %q %q", ev.Index, tc.ID, tc.Name, p.id, p.name)
 		}
-		if !tc.Invalid && d != "" && !sameJSON(tc.Input, jsontext.Value(d)) {
+		if tc.Invalid {
+			// The raw input is the cut-off text the deltas carried, quoted.
+			var raw string
+			if tc.Input.Kind() != '"' || json.Unmarshal(tc.Input, &raw) != nil {
+				c.fail("invalid tool call %d input %s is not a JSON string", ev.Index, tc.Input)
+			} else if d != "" && raw != d {
+				c.fail("invalid tool call %d input %q differs from its deltas %q", ev.Index, raw, d)
+			}
+		} else if d != "" && !sameJSON(tc.Input, jsontext.Value(d)) {
 			c.fail("tool call %d input %s differs from its deltas %s", ev.Index, tc.Input, d)
+		}
+	case fantasy.PartFile:
+		if part.File == nil {
+			c.fail("file part %d without File: %+v", ev.Index, part)
+			return
+		}
+	case fantasy.PartToolResult:
+		if part.ToolResult == nil {
+			c.fail("tool result part %d without ToolResult: %+v", ev.Index, part)
+			return
 		}
 	case fantasy.PartProvider:
 		pv := part.Provider
@@ -263,6 +332,18 @@ func (c *contract) done() {
 	if !c.stopped && c.err == nil && !c.finish {
 		c.fail("stream ended without EventFinish or an error")
 	}
+}
+
+// knownKind reports whether k is a PartKind this version defines.
+func knownKind(k fantasy.PartKind) bool {
+	return k >= fantasy.PartText && k <= fantasy.PartProvider
+}
+
+// isZeroEvent reports whether ev is the zero Event. It compares the
+// fields rather than the struct, so Event may gain slice or map fields.
+func isZeroEvent(ev fantasy.Event) bool {
+	return ev.Kind == 0 && ev.Index == 0 && ev.Delta == "" && ev.Part == nil &&
+		ev.Usage == nil && ev.Finish == 0 && ev.Info == nil
 }
 
 func sameJSON(a, b jsontext.Value) bool {

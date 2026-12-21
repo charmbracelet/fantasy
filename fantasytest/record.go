@@ -1,15 +1,12 @@
 package fantasytest
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -69,8 +66,9 @@ func IgnoreFields(paths ...string) Option {
 // Record returns a transport that sends requests through next (nil means
 // http.DefaultTransport) and, when the test ends, writes every request
 // and response to the cassette at path, creating its directory. A test
-// that failed or skipped writes nothing, so a broken run never replaces
-// a good recording.
+// that failed or was skipped writes nothing, so a broken run never
+// replaces a good recording. Neither does a test that sent no requests,
+// since there is nothing to record: an existing cassette is kept.
 //
 // What the cassette leaves out:
 //   - known credential headers, and any header whose name looks like one:
@@ -91,10 +89,13 @@ func Record(t testing.TB, path string, next http.RoundTripper, opts ...Option) h
 	o := collect(opts)
 	rec := &cassette.Recorder{Next: next, Redact: o.redact, Drop: o.ignoreHeaders}
 	t.Cleanup(func() {
-		// A skip after a real exchange (an API that rejects a feature)
-		// is an outcome worth replaying; a skip before any is not.
-		if t.Failed() || t.Skipped() && rec.Len() == 0 {
-			t.Logf("fantasytest: not writing %s: the test failed or skipped before any request", path)
+		t.Helper()
+		if t.Failed() || t.Skipped() {
+			t.Logf("fantasytest: not writing %s: the test failed or was skipped", path)
+			return
+		}
+		if rec.Len() == 0 {
+			t.Logf("fantasytest: not writing %s: the test sent no requests, so there is nothing to record", path)
 			return
 		}
 		if err := rec.Save(path); err != nil {
@@ -110,10 +111,10 @@ func Record(t testing.TB, path string, next http.RoundTripper, opts ...Option) h
 //
 // When the test ends, Replay fails it unless the requests it received
 // match the recorded ones: as many, each with the same method, URL and
-// headers, and the same body, JSON compared as values. Credentials are
-// scrubbed from both sides first, as Record scrubs them; IgnoreHeaders
-// and IgnoreFields leave out more. A request beyond the recording gets
-// an error instead of a response.
+// headers (compared without regard to case), and the same body, JSON
+// compared as values. Credentials are scrubbed from both sides first, as
+// Record scrubs them; IgnoreHeaders and IgnoreFields leave out more. A
+// request beyond the recording gets an error instead of a response.
 func Replay(t testing.TB, path string, opts ...Option) http.RoundTripper {
 	t.Helper()
 	o := collect(opts)
@@ -124,76 +125,36 @@ func Replay(t testing.TB, path string, opts ...Option) http.RoundTripper {
 	if err != nil {
 		t.Fatalf("fantasytest: load cassette: %v", err)
 	}
-	s := &spy{next: cassette.NewReplayer(is)}
+	rp := cassette.NewReplayer(is)
 	t.Cleanup(func() {
 		t.Helper()
-		checkRequests(t, path, s.sent(), is, &o)
+		checkRequests(t, path, rp.Requests(), is, &o)
 	})
-	return s
-}
-
-type sentRequest struct {
-	method, url string
-	header      http.Header
-	body        []byte
-}
-
-// spy keeps what the client sent, before the recorder or replayer reads
-// the body.
-type spy struct {
-	next http.RoundTripper
-	mu   sync.Mutex
-	reqs []sentRequest
-}
-
-func (s *spy) RoundTrip(req *http.Request) (*http.Response, error) {
-	var body []byte
-	if req.Body != nil {
-		var err error
-		if body, err = io.ReadAll(req.Body); err != nil {
-			return nil, err
-		}
-		req.Body.Close()
-		req.Body = io.NopCloser(bytes.NewReader(body))
-	}
-	s.mu.Lock()
-	s.reqs = append(s.reqs, sentRequest{req.Method, req.URL.String(), req.Header.Clone(), body})
-	s.mu.Unlock()
-	return s.next.RoundTrip(req)
-}
-
-func (s *spy) sent() []sentRequest {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.reqs)
-}
-
-func (s *spy) bodies() [][]byte {
-	var out [][]byte
-	for _, r := range s.sent() {
-		out = append(out, r.body)
-	}
-	return out
+	return rp
 }
 
 // checkRequests compares what replay sent with what was recorded. Both
 // sides are scrubbed, so cassettes recorded before a scrubbing rule
 // existed still match.
-func checkRequests(t testing.TB, path string, sent []sentRequest, rec []cassette.Interaction, o *options) {
+func checkRequests(t testing.TB, path string, sent []cassette.SentRequest, rec []cassette.Interaction, o *options) {
 	t.Helper()
 	if len(sent) != len(rec) {
 		t.Errorf("%s: sent %d requests, cassette has %d", path, len(sent), len(rec))
 	}
 	for i := range min(len(sent), len(rec)) {
 		s, r := &sent[i], &rec[i].Request
-		if su, ru := cassette.ScrubURL(s.url, o.redact...), cassette.ScrubURL(r.URL, o.redact...); s.method != r.Method || su != ru {
-			t.Errorf("request %d: %s %s, recorded %s %s", i, s.method, su, r.Method, ru)
+		if su, ru := cassette.ScrubURL(s.URL, o.redact...), cassette.ScrubURL(r.URL, o.redact...); s.Method != r.Method || su != ru {
+			t.Errorf("request %d: %s %s, recorded %s %s", i, s.Method, su, r.Method, ru)
 		}
-		if got, want := cassette.Scrub(s.header, o.ignoreHeaders...), cassette.Scrub(canonical(r.Headers), o.ignoreHeaders...); !reflect.DeepEqual(got, want) {
+		// Both sides are canonicalized: a header set straight on the map
+		// keeps the case it was given ("x-request-id"), where the recorder
+		// stored what http.Header.Set made ("X-Request-Id").
+		sh := canonical(s.Header)
+		if got, want := cassette.Scrub(sh, o.ignoreHeaders...), cassette.Scrub(canonical(r.Headers), o.ignoreHeaders...); !reflect.DeepEqual(got, want) {
 			t.Errorf("request %d headers:\n got %v\nwant %v", i, got, want)
 		}
-		ct := s.header.Get("Content-Type")
-		got, want := s.body, []byte(r.Body)
+		ct := sh.Get("Content-Type")
+		got, want := s.Body, []byte(r.Body)
 		if len(r.Body64) > 0 {
 			want = r.Body64
 		} else if utf8.Valid(got) {
@@ -205,10 +166,13 @@ func checkRequests(t testing.TB, path string, sent []sentRequest, rec []cassette
 	}
 }
 
+// canonical returns h with every header name in canonical form, merging
+// the values of names that differ only in case.
 func canonical(h map[string][]string) http.Header {
 	out := make(http.Header, len(h))
 	for k, v := range h {
-		out[http.CanonicalHeaderKey(k)] = v
+		c := http.CanonicalHeaderKey(k)
+		out[c] = append(out[c], v...)
 	}
 	return out
 }

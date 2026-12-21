@@ -8,6 +8,7 @@ import (
 	"iter"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 type tb struct {
 	testing.TB
 	errs     []string
+	logs     []string
 	cleanups []func()
 	skipped  bool
 }
@@ -28,9 +30,12 @@ func (t *tb) Errorf(f string, args ...any) { t.errs = append(t.errs, fmt.Sprintf
 func (t *tb) Fatalf(f string, args ...any) { t.Errorf(f, args...); panic(t) }
 func (t *tb) Skipf(f string, args ...any)  { t.skipped = true; panic(t) }
 func (t *tb) Cleanup(f func())             { t.cleanups = append(t.cleanups, f) }
-func (t *tb) Logf(string, ...any)          {}
-func (t *tb) Failed() bool                 { return len(t.errs) > 0 }
-func (t *tb) Skipped() bool                { return t.skipped }
+func (t *tb) Logf(f string, args ...any)   { t.logs = append(t.logs, fmt.Sprintf(f, args...)) }
+func (t *tb) logged(sub string) bool {
+	return slices.ContainsFunc(t.logs, func(l string) bool { return strings.Contains(l, sub) })
+}
+func (t *tb) Failed() bool  { return len(t.errs) > 0 }
+func (t *tb) Skipped() bool { return t.skipped }
 func (t *tb) failed(sub string) bool {
 	return slices.ContainsFunc(t.errs, func(e string) bool { return strings.Contains(e, sub) })
 }
@@ -46,6 +51,17 @@ func (t *tb) run(f func()) {
 		}
 	}()
 	f()
+}
+
+// events turns a list of events into a stream that ends after them.
+func events(evs ...fantasy.Event) iter.Seq2[fantasy.Event, error] {
+	return func(yield func(fantasy.Event, error) bool) {
+		for _, ev := range evs {
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
 }
 
 func drain(stream iter.Seq2[fantasy.Event, error]) (evs []fantasy.Event, err error) {
@@ -201,7 +217,64 @@ func TestCheckStreamCatches(t *testing.T) {
 		}
 	}
 
+	// The checks TestCheckStreamCatches' table has no room for: a part
+	// that is incomplete at its end, or not the one it started as, and
+	// a start that carries what belongs on the end.
+	info := &fantasy.ResponseInfo{Model: "m"}
+	startEv := fantasy.Event{Kind: fantasy.EventStart, Info: info}
+	fin := fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}
+	part := func(i int, start, end fantasy.Part, deltas ...string) []fantasy.Event {
+		evs := []fantasy.Event{{Kind: fantasy.EventPartStart, Index: i, Part: &start}}
+		for _, d := range deltas {
+			evs = append(evs, fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: i, Delta: d})
+		}
+		return append(evs, fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: &end})
+	}
+	kind := func(k fantasy.PartKind) fantasy.Part { return fantasy.Part{Kind: k} }
+	callStart := func(id, name string) fantasy.Part {
+		return fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: name}}
+	}
+	// quoted is raw as an Invalid tool call holds it: a JSON string.
+	quoted := func(raw string) jsontext.Value { return jsontext.Value(strconv.Quote(raw)) }
+	for want, mid := range map[string][]fantasy.Event{
+		"EventStart without Info":                          {{Kind: fantasy.EventStart}},
+		"unknown part kind 99":                             part(0, kind(99), kind(99)),
+		"file part 0 without File":                         part(0, kind(fantasy.PartFile), kind(fantasy.PartFile)),
+		"tool result part 0 without ToolResult":            part(0, kind(fantasy.PartToolResult), kind(fantasy.PartToolResult)),
+		"carries annotations; they belong on EventPartEnd": {{Kind: fantasy.EventPartStart, Part: &fantasy.Part{Kind: fantasy.PartText, Annotations: []fantasy.Annotation{{Type: "url_citation", Raw: jsontext.Value(`{}`)}}}}},
+		"ends as \"c2\" \"n\", but started as \"c\" \"n\"": part(0, callStart("c", "n"), fantasy.ToolCallPart(fantasy.ToolCall{ID: "c2", Name: "n", Input: jsontext.Value(`{}`)})),
+		"started as \"c\" \"n\"":                           part(0, fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "n"}}, fantasy.ToolCallPart(fantasy.ToolCall{ID: "c", Name: "n2", Input: jsontext.Value(`{}`)})),
+		"differs from its deltas": part(0, callStart("c", "n"),
+			fantasy.ToolCallPart(fantasy.ToolCall{ID: "c", Name: "n", Input: quoted(`{"a":1,`), Invalid: true}), `{"a":1`),
+	} {
+		rec := &tb{TB: t}
+		drain(CheckStream(rec, "fake", "m", events(cat(startEv, mid, fin)...)))
+		if !rec.failed(want) {
+			t.Errorf("%s: got failures %q", want, rec.errs)
+		}
+	}
+	// An invalid call's quoted input matches its deltas: valid.
+	{
+		rec := &tb{TB: t}
+		drain(CheckStream(rec, "fake", "m", events(cat(startEv, part(0, callStart("c", "n"),
+			fantasy.ToolCallPart(fantasy.ToolCall{ID: "c", Name: "n", Input: quoted(`{"a":1,`), Invalid: true}), `{"a":1,`), fin)...)))
+		if len(rec.errs) > 0 {
+			t.Errorf("a matching invalid call: %q", rec.errs)
+		}
+	}
+	// However many items follow the end, it is reported once.
 	rec := &tb{TB: t}
+	drain(CheckStream(rec, "fake", "m", events(startEv, fin, fin, fin, fin)))
+	if n := len(rec.errs); n != 1 || !rec.failed("after the stream ended") {
+		t.Errorf("trailing items: %d failures %q, want one", n, rec.errs)
+	}
+	rec = &tb{TB: t}
+	drain(CheckStream(rec, "fake", "m", events(startEv, fin)))
+	if len(rec.errs) > 0 {
+		t.Errorf("a well-formed stream: %q", rec.errs)
+	}
+
+	rec = &tb{TB: t}
 	drain(CheckStream(rec, "fake", "m", func(yield func(fantasy.Event, error) bool) { yield(fantasy.Event{}, errors.New("plain")) }))
 	if !rec.failed("not *fantasy.Error") {
 		t.Errorf("plain error: %q", rec.errs)
@@ -242,7 +315,7 @@ func TestCheckStreamCatches(t *testing.T) {
 func TestFakeReply(t *testing.T) {
 	f := &Fake{
 		Turns: []Turn{{Parts: []fantasy.Part{fantasy.TextPart("scripted")}}},
-		Reply: func(n int, req *fantasy.Request) Turn {
+		Reply: func(_ context.Context, n int, req *fantasy.Request) Turn {
 			return Turn{Parts: []fantasy.Part{fantasy.TextPart(fmt.Sprintf("reply %d to %s", n, req.Messages[0].Text()))}}
 		},
 	}
@@ -298,5 +371,57 @@ func TestCheckProducers(t *testing.T) {
 		if ok := len(rec.errs) == 0; ok != c.ok {
 			t.Errorf("%+v: failures %q", c, rec.errs)
 		}
+	}
+}
+
+// Check's Model does not hide the model it wraps: Describe finds it.
+func TestCheckUnwraps(t *testing.T) {
+	f := &Fake{API: "fake-api"}
+	if d := fantasy.Describe(Check(t, "fake", f)); d.API != "fake-api" {
+		t.Errorf("Describe through Check: %+v", d)
+	}
+}
+
+// Turn.Info and Turn.FinishInfo reach the stream as given, with the
+// defaults filled in where they leave fields empty.
+func TestFakeInfo(t *testing.T) {
+	turn := Turn{
+		Parts:      []fantasy.Part{fantasy.TextPart("a")},
+		Info:       &fantasy.ResponseInfo{Header: http.Header{"X-Prism-Model-Id": {"m"}}},
+		Finish:     fantasy.FinishUnknown,
+		FinishInfo: &fantasy.ResponseInfo{FinishRaw: "MALFORMED_FUNCTION_CALL", FinishMessage: "bad call"},
+	}
+	f := &Fake{Reply: func(_ context.Context, _ int, _ *fantasy.Request) Turn { return turn }}
+	r, err := fantasy.Generate(t.Context(), f, &fantasy.Request{Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := r.Info
+	if i.ID != "fake-1" || i.Model != "m" || i.Header.Get("X-Prism-Model-Id") != "m" || i.FinishRaw != "MALFORMED_FUNCTION_CALL" || i.FinishMessage != "bad call" {
+		t.Errorf("info %+v", i)
+	}
+	r, err = fantasy.Generate(t.Context(), f, &fantasy.Request{Model: "m"})
+	if err != nil || r.Info.ID != "fake-2" {
+		t.Errorf("second call: %+v %v", r.Info, err)
+	}
+}
+
+// Reply sees the call's context, and Seq builds the same stream for a
+// model that is not a Fake.
+func TestFakeReplyContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	f := &Fake{Reply: func(c context.Context, n int, _ *fantasy.Request) Turn {
+		if n == 0 && c != ctx {
+			t.Error("Reply got a context other than the call's")
+		}
+		cancel()
+		return Turn{Parts: []fantasy.Part{fantasy.TextPart("too late")}}
+	}}
+	_, err := fantasy.Text(ctx, f, &fantasy.Request{Model: "m"})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want the cancellation Reply made", err)
+	}
+	if _, err := fantasy.Text(t.Context(), f, &fantasy.Request{Model: "m"}); err != nil {
+		t.Errorf("second call: %v", err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy/v2/adapters/codex"
 	"charm.land/fantasy/v2/api/responses"
 	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
 )
@@ -29,7 +30,7 @@ func TestConformance(t *testing.T) {
 	if fantasytest.Recording() {
 		account = testenv.Key(t, "FANTASY_OPENAI_OAUTH_ACCOUNT_ID")
 	}
-	fantasytest.Conformance(t, fantasytest.Target{
+	conformance.Conformance(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/codex-gpt-6-luna",
 		API:   responses.API,
 		Model: "gpt-6-luna",
@@ -39,13 +40,13 @@ func TestConformance(t *testing.T) {
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
-		UnknownModel: fantasytest.UnknownModel{Model: "gpt-nope", Kind: fantasy.ErrNotFound}, // 400 model_not_found
+		UnknownModel: conformance.UnknownModel{Model: "gpt-nope", Kind: fantasy.ErrNotFound}, // 400 model_not_found
 		// Caching works but lags: back-to-back calls read nothing, a third
 		// call 5 s later read 8320 of 8404 tokens (checked live).
 		MinTokens:     16, // the API rejects max_output_tokens below 16
 		ReportsCache:  false,
 		CheckRequests: wirecheck.Default,
-		Reasoning:     fantasytest.ReasoningSigned, // reasoning items go back by ID and encrypted content
+		Reasoning:     conformance.ReasoningSigned, // reasoning items go back by ID and encrypted content
 		Skip: map[string]string{
 			"thinking_tool":    skipThinking,
 			"thinking_persist": skipThinking,

@@ -186,12 +186,17 @@ func TestRecordKeepsCassetteOfFailedTest(t *testing.T) {
 	}
 }
 
-func TestRecordSavesSkipAfterExchange(t *testing.T) {
+// A skipped test writes nothing, even after a real exchange, as the doc
+// on Record says; whatever cassette exists stays as it was.
+func TestRecordKeepsCassetteOfSkippedTest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"unsupported"}`, http.StatusBadRequest)
 	}))
 	defer srv.Close()
 	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	rec := &tb{TB: t}
 	rt := Record(rec, path, http.DefaultTransport)
 	req, _ := http.NewRequest("POST", srv.URL, strings.NewReader(`{}`))
@@ -202,8 +207,11 @@ func TestRecordSavesSkipAfterExchange(t *testing.T) {
 	resp.Body.Close()
 	rec.skipped = true
 	rec.done()
-	if _, err := os.Stat(path); err != nil {
-		t.Errorf("a skip after a recorded exchange wrote no cassette: %v", err)
+	if b, _ := os.ReadFile(path); string(b) != "old" {
+		t.Errorf("a skipped test replaced the cassette with %s", b)
+	}
+	if len(rec.errs) > 0 || !rec.logged("skipped") {
+		t.Errorf("skip: %q %q", rec.errs, rec.logs)
 	}
 }
 
@@ -215,5 +223,54 @@ func TestRecordSkipsSkippedTest(t *testing.T) {
 	rec.done()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("a skipped test wrote a cassette (%v)", err)
+	}
+}
+
+// A test that passes without sending a request has nothing to record, and
+// must not replace an existing cassette with an empty one.
+func TestRecordKeepsCassetteOfZeroRequestTest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte("good"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := &tb{TB: t}
+	Record(rec, path, nil)
+	rec.done()
+	if b, _ := os.ReadFile(path); string(b) != "good" {
+		t.Errorf("a test with no requests overwrote the cassette with %s", b)
+	}
+	if len(rec.errs) > 0 || !rec.logged("no requests") {
+		t.Errorf("zero requests: %q %q", rec.errs, rec.logs)
+	}
+}
+
+// A header set straight on a request's map keeps the case it was given,
+// while the recorder stores what http.Header.Set makes. Replay compares
+// the two regardless of case.
+func TestReplayHeaderCase(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{}`) }))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "c.json")
+	rec := &tb{TB: t}
+	raw := func(r *http.Request) { r.Header["x-request-id"] = []string{"raw-case"} }
+	send(t, Record(rec, path, nil), "POST", srv.URL, "application/json", `{}`, raw)
+	rec.done()
+	for name, o := range map[string]sendOpt{
+		"same raw case": raw,
+		"canonical":     header("X-Request-Id", "raw-case"),
+		"other case":    header("x-REQUEST-id", "raw-case"),
+	} {
+		rep := &tb{TB: t}
+		send(t, Replay(rep, path), "POST", srv.URL, "application/json", `{}`, o)
+		rep.done()
+		if len(rep.errs) > 0 {
+			t.Errorf("%s: replay failed: %q", name, rep.errs)
+		}
+	}
+	rep := &tb{TB: t}
+	send(t, Replay(rep, path), "POST", srv.URL, "application/json", `{}`, header("x-request-id", "other"))
+	rep.done()
+	if !rep.failed("headers") {
+		t.Errorf("a differing header value passed: %q", rep.errs)
 	}
 }

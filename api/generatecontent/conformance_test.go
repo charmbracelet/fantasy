@@ -9,7 +9,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/generatecontent"
-	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
 )
@@ -18,7 +18,7 @@ import (
 // go test -tags live -run Conformance ./api/generatecontent.
 func TestConformance(t *testing.T) {
 	testenv.Live(t)
-	fantasytest.Conformance(t, fantasytest.Target{
+	conformance.Conformance(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/gemini",
 		API:   generatecontent.API,
 		Model: "gemini-3.1-flash-lite",
@@ -28,9 +28,9 @@ func TestConformance(t *testing.T) {
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
-		UnknownModel:  fantasytest.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},
+		UnknownModel:  conformance.UnknownModel{Model: "gemini-does-not-exist-1", Kind: fantasy.ErrNotFound},
 		CheckRequests: wirecheck.Default,
-		Reasoning:     fantasytest.ReasoningSignedBinary,
+		Reasoning:     conformance.ReasoningSignedBinary,
 		MinTokens:     1024, // thoughts count against maxOutputTokens
 		Skip: map[string]string{
 			// Recorded live: maxOutputTokens 40 answers MAX_TOKENS with only an

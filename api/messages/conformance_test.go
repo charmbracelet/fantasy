@@ -14,6 +14,7 @@ import (
 	"charm.land/fantasy/v2/agent"
 	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/fantasytest/conformance"
 	"charm.land/fantasy/v2/internal/cassette"
 	"charm.land/fantasy/v2/internal/testenv"
 	"charm.land/fantasy/v2/internal/wirecheck"
@@ -25,7 +26,7 @@ const cassettes = "../../testdata/cassettes/v2/anthropic"
 // go test -tags live -run Conformance ./api/messages.
 func TestConformance(t *testing.T) {
 	testenv.Live(t)
-	fantasytest.Conformance(t, fantasytest.Target{
+	conformance.Conformance(t, conformance.Target{
 		Dir:   cassettes,
 		API:   messages.API,
 		Model: "claude-haiku-4-5-20251001",
@@ -35,16 +36,16 @@ func TestConformance(t *testing.T) {
 			c.Transport.HTTP = &http.Client{Transport: rt}
 			return c
 		},
-		UnknownModel:  fantasytest.UnknownModel{Model: "claude-does-not-exist-1", Kind: fantasy.ErrNotFound}, // 404 not_found_error
+		UnknownModel:  conformance.UnknownModel{Model: "claude-does-not-exist-1", Kind: fantasy.ErrNotFound}, // 404 not_found_error
 		ReportsCache:  true,
 		CheckRequests: wirecheck.Anthropic,
-		Reasoning:     fantasytest.ReasoningSigned,
+		Reasoning:     conformance.ReasoningSigned,
 		// The opt-in citations scenario replays citations.json, whose
 		// responses are the web search stream recorded for v1 as
 		// testdata/cassettes/TestAnthropicWebSearch/stream.json (Anthropic
 		// sent no citations for the v2 web_search recording); its requests
 		// are what this client sends for the scenario.
-		OptIn:     []string{fantasytest.ScenarioCitations},
+		OptIn:     []string{conformance.ScenarioCitations},
 		WebSearch: webSearch,
 	})
 }

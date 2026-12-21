@@ -19,7 +19,6 @@ import (
 	"charm.land/fantasy/providers/openai"
 	v2 "charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/fantasytest"
-	"charm.land/fantasy/v2/fantasytest/cassette"
 )
 
 // norm is a StreamPart reduced to what a consumer can observe, with the
@@ -277,7 +276,7 @@ func TestStreamOrderMatchesV1(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.suite+"/"+c.model+"/"+c.name, func(t *testing.T) {
 			bridged, _, is := c.open(t, c.name)
-			ref := native(c.target, cassette.NewReplayer(is), modelID(is))
+			ref := native(c.target, newReplayer(is), modelID(is))
 			for turn := range is {
 				want, got := relax(c.api, normalize(drain(t, ref, call)), normalize(drain(t, bridged, call)), seen)
 				want, got = canon(want), canon(got)

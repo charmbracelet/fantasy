@@ -1,8 +1,16 @@
-package fantasytest
+// Package conformance runs fantasy's provider scenario suite against a
+// Target, a Model behind some wire API. Every in-tree API and adapter
+// passes the same suite, so a Model that passes it can stand in for any
+// other in code that calls models.
+//
+// Import it only from _test.go files: it imports testing.
+package conformance
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
+	"io"
 	"iter"
 	"net/http"
 	"os"
@@ -12,11 +20,12 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/fantasytest"
 )
 
-// Scenario names, for Target.Skip. The set is fixed for v2: a Target
-// that passes today keeps passing, and any scenario added later will be
-// opt-in.
+// Scenario names, for Target.Skip. The default set is fixed for v2: a
+// Target that passes today keeps passing, and any scenario added later
+// will be opt-in.
 const (
 	ScenarioText              = "text"
 	ScenarioStreaming         = "streaming"
@@ -46,9 +55,9 @@ type Target struct {
 	// New builds the model with key, sending HTTP requests through rt.
 	// Models that make no HTTP requests may ignore rt.
 	New func(key string, rt http.RoundTripper) fantasy.Model
-	// API is the wire API name in the model's Producers.
+	// API is the wire API name in the model's Producers; required.
 	API string
-	// Model is the model id the scenarios request.
+	// Model is the model id the scenarios request; required.
 	Model string
 
 	// Dir holds the target's cassettes, one <scenario>.json each,
@@ -69,16 +78,18 @@ type Target struct {
 	// cassettes keep the URL the client built.
 	Upstream http.RoundTripper
 	// Options configure the recording and replay of every scenario.
-	Options []Option
+	Options []fantasytest.Option
 
 	// Reasoning says how the model's reasoning comes back and is replayed;
-	// ReasoningNone skips the thinking scenarios.
+	// ReasoningNone skips the thinking scenarios. Any other value is
+	// rejected.
 	Reasoning ReasoningMode
 	// MinTokens raises max_tokens in scenarios not about truncation, for
 	// models whose reasoning counts against it.
 	MinTokens int
 	// UnknownModel is what the API answers for a model it does not
-	// serve; the zero value skips the error_unknown_model scenario.
+	// serve, both a Model and a Kind; the zero value skips the
+	// error_unknown_model scenario.
 	UnknownModel UnknownModel
 	// ReportsCache means the API must report prompt cache usage.
 	ReportsCache bool
@@ -122,18 +133,6 @@ const (
 	ReasoningText
 )
 
-// Conformance runs the scenario suite against tg, one subtest per
-// scenario (the Scenario constants). Prompts ask for exact words or
-// numbers, so assertions do not depend on a model's phrasing. Every
-// stream is checked with Check, and assertions hold for the requests
-// and responses at the fantasy level, so any Model can pass. When the
-// model sends exactly one HTTP request per call, the scenarios also
-// check that what must reach the API (tool results, replayed reasoning)
-// is in the request bodies; replays also compare the requests with the
-// cassettes, as Replay does.
-//
-// Record a target's cassettes once with FANTASY_RECORD=1 and commit
-// them; plain go test replays them, in parallel.
 func Conformance(t *testing.T, tg Target) {
 	t.Helper()
 	scs := scenarios()
@@ -151,14 +150,11 @@ func Conformance(t *testing.T, tg Target) {
 					t.Skip(why)
 				}
 			}
-			if !tg.Direct && !Recording() {
+			if !tg.Direct && !fantasytest.Recording() {
 				t.Parallel()
 			}
 			e := newEnv(t, &tg, sc.name)
 			sc.run(e)
-			if e.wireSkips > 0 {
-				t.Logf("%s: %d wire check(s) skipped", sc.name, e.wireSkips)
-			}
 			if b := e.Sent(); tg.CheckRequests != nil && len(b) > 0 && !t.Failed() {
 				tg.CheckRequests(t, sc.name, b)
 			}
@@ -167,7 +163,8 @@ func Conformance(t *testing.T, tg Target) {
 }
 
 // validate fails t on a Target that would pass for the wrong reason: a
-// misspelled skip, no cassettes, or an unstated choice of live calls.
+// misspelled skip, no cassettes, an unstated choice of live calls, or a
+// required name left empty.
 func validate(t testing.TB, tg *Target, scs []scenario) {
 	t.Helper()
 	known := func(name string) bool {
@@ -189,7 +186,17 @@ func validate(t testing.TB, tg *Target, scs []scenario) {
 	// Direct and Dir are exclusive: exactly one of them must be set.
 	case tg.Direct == (tg.Dir != ""):
 		t.Fatalf("fantasytest: set exactly one of Target.Dir (cassettes) and Target.Direct")
-	case tg.Dir != "" && !Recording():
+	case tg.API == "":
+		t.Fatalf("fantasytest: Target.API is empty")
+	case tg.Model == "":
+		t.Fatalf("fantasytest: Target.Model is empty")
+	case tg.UnknownModel.Model == "" && tg.UnknownModel.Kind != 0:
+		t.Fatalf("fantasytest: Target.UnknownModel.Kind is set without a Model")
+	case tg.UnknownModel.Model != "" && tg.UnknownModel.Kind == 0:
+		t.Fatalf("fantasytest: Target.UnknownModel.Model is set without a Kind")
+	case tg.Reasoning > ReasoningText:
+		t.Fatalf("fantasytest: Target.Reasoning %d is not a ReasoningMode", tg.Reasoning)
+	case tg.Dir != "" && !fantasytest.Recording():
 		if m, _ := filepath.Glob(filepath.Join(tg.Dir, "*.json")); len(m) == 0 {
 			if _, err := os.Stat(tg.Dir); err != nil {
 				t.Fatalf("fantasytest: Target.Dir: %v", err)
@@ -213,53 +220,92 @@ type env struct {
 
 	key  string
 	rt   http.RoundTripper
-	spy  *spy
+	sent *capture
 	mu   sync.Mutex
 	reqs []fantasy.Request
 	logs [][]fantasy.Event
-	// wireSkips counts the wire-level assertions that could not be made
-	// because Wire had no one-to-one request bodies.
-	wireSkips int
 }
 
 func newEnv(t *testing.T, tg *Target, scenario string) *env {
 	e := &env{T: t, Target: tg, key: tg.Key}
-	path := filepath.Join(tg.Dir, scenario+".json")
 	var rt http.RoundTripper
-	switch {
-	case tg.Direct:
+	if tg.Direct {
 		rt = tg.Upstream
 		if rt == nil {
 			rt = http.DefaultTransport
 		}
-	case Recording():
-		rt = Record(t, path, tg.Upstream, tg.Options...)
-	default:
-		e.key = "replay-key"
-		rt = Replay(t, path, tg.Options...)
+	} else {
+		path := filepath.Join(tg.Dir, scenario+".json")
+		if fantasytest.Recording() {
+			rt = fantasytest.Record(t, path, tg.Upstream, tg.Options...)
+		} else {
+			e.key = "replay-key"
+			rt = fantasytest.Replay(t, path, tg.Options...)
+		}
 	}
-	e.spy = &spy{next: rt}
-	e.rt = e.spy
+	e.sent = &capture{next: rt}
+	e.rt = e.sent
 	e.Model = e.check(tg.New(e.key, e.rt))
 	return e
 }
 
-// check wraps m in the contract checker and logs each call's request and
-// events.
+// checked wraps the model under test: each call's request and events are
+// kept for the scenario's assertions, and its stream is checked against
+// the contract on fantasy.Model.
+type checked struct {
+	e *env
+	fantasy.Model
+}
+
 func (e *env) check(m fantasy.Model) fantasy.Model {
-	checked := check(e.T, e.Target.API, m, func(evs []fantasy.Event) {
-		e.mu.Lock()
-		e.logs = append(e.logs, evs)
-		e.mu.Unlock()
-	})
-	return fantasy.ModelFunc(func(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
-		r := *req
-		r.Messages = slices.Clone(req.Messages)
-		e.mu.Lock()
-		e.reqs = append(e.reqs, r)
-		e.mu.Unlock()
-		return checked.Stream(ctx, req)
-	})
+	return &checked{e: e, Model: fantasytest.Check(e.T, e.Target.API, m)}
+}
+
+func (c *checked) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
+	c.e.mu.Lock()
+	c.e.reqs = append(c.e.reqs, *req.Clone())
+	c.e.mu.Unlock()
+	return func(yield func(fantasy.Event, error) bool) {
+		var evs []fantasy.Event
+		for ev, err := range c.Model.Stream(ctx, req) {
+			evs = append(evs, ev)
+			if !yield(ev, err) {
+				return
+			}
+		}
+		c.e.mu.Lock()
+		c.e.logs = append(c.e.logs, evs)
+		c.e.mu.Unlock()
+	}
+}
+
+// Unwrap exposes the model checked, so Describe and the optional
+// interfaces of the model under test are found through the wrapper.
+func (c *checked) Unwrap() fantasy.Model { return c.Model }
+
+// capture keeps the body of each request sent through it, for the
+// wire-level assertions.
+type capture struct {
+	next   http.RoundTripper
+	mu     sync.Mutex
+	bodies [][]byte
+}
+
+func (c *capture) RoundTrip(req *http.Request) (*http.Response, error) {
+	var body []byte
+	if req.Body != nil {
+		var err error
+		if body, err = io.ReadAll(req.Body); err != nil {
+			req.Body.Close()
+			return nil, err
+		}
+		req.Body.Close()
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	c.mu.Lock()
+	c.bodies = append(c.bodies, body)
+	c.mu.Unlock()
+	return c.next.RoundTrip(req)
 }
 
 // Client returns a model built with key instead of the real one, over the
@@ -273,33 +319,28 @@ func (e *env) Request(maxTokens int, msgs ...fantasy.Message) fantasy.Request {
 }
 
 // Sent returns the HTTP request bodies sent so far.
-func (e *env) Sent() [][]byte { return e.spy.bodies() }
-
-// Wire returns the HTTP request bodies when there is exactly one per
-// model call, so body i belongs to call i; otherwise nil, and wire-level
-// assertions do not apply.
-func (e *env) Wire() [][]byte {
-	b := e.Sent()
-	if len(b) == 0 || len(b) != len(e.Requests()) {
-		return nil
-	}
-	return b
+func (e *env) Sent() [][]byte {
+	e.sent.mu.Lock()
+	defer e.sent.mu.Unlock()
+	return slices.Clone(e.sent.bodies)
 }
 
-// wire is Wire for a scenario that asserts on the wire: it returns the
-// bodies, or nil after recording the skipped assertion. A target replaying
-// its own cassettes does send HTTP requests, so there a missing or
-// mismatched set of bodies means the assertion would pass without
-// checking anything, and it fails the scenario instead.
+// wire returns the HTTP request bodies for a scenario that asserts on the
+// wire, or nil when the assertion cannot be made: it holds only when there
+// is exactly one HTTP request per model call, so body i belongs to call i.
+// A target replaying its own cassettes does send HTTP requests, so there
+// a missing or mismatched set of bodies means the assertion would pass
+// without checking anything, and it fails the scenario instead; a Direct
+// run or a recording that sent none merely logs the skip.
 func (e *env) wire(what string) [][]byte {
-	if w := e.Wire(); w != nil {
-		return w
+	b := e.Sent()
+	if len(b) > 0 && len(b) == len(e.Requests()) {
+		return b
 	}
-	e.wireSkips++
-	if e.Target.Dir != "" && !Recording() {
-		e.T.Errorf("cannot check that %s on the wire: %d HTTP requests for %d model calls", what, len(e.Sent()), len(e.Requests()))
+	if e.Target.Dir != "" && !fantasytest.Recording() {
+		e.T.Errorf("cannot check that %s on the wire: %d HTTP requests for %d model calls", what, len(b), len(e.Requests()))
 	} else {
-		e.T.Logf("wire check skipped (%s): %d HTTP requests for %d model calls", what, len(e.Sent()), len(e.Requests()))
+		e.T.Logf("wire check skipped (%s): %d HTTP requests for %d model calls", what, len(b), len(e.Requests()))
 	}
 	return nil
 }

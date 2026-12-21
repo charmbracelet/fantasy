@@ -14,20 +14,21 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// localLLM stands in for a third-party Model: a client for one
-// OpenAI-compatible server, written outside fantasy on top of its
-// chatcompletions package, with a default model of its own.
+// localLLM is a Model a third party might write: a client for one
+// OpenAI-compatible server, over the chatcompletions package.
 type localLLM struct {
-	c     *chatcompletions.Client
+	*chatcompletions.Client
 	model string
 }
 
-func newLocalLLM(baseURL, model, key string, rt http.RoundTripper) *localLLM {
+// newLocalLLM stands in for a third-party Model, built on the
+// chatcompletions package, with a default model of its own.
+func newLocalLLM(baseURL, key string, rt http.RoundTripper) *localLLM {
 	c := &chatcompletions.Client{Transport: transport.Client{BaseURL: baseURL, HTTP: &http.Client{Transport: rt}}}
 	if key != "" {
 		c.Transport.Auth = transport.Bearer(key)
 	}
-	return &localLLM{c: c, model: model}
+	return &localLLM{Client: c, model: "qwen2.5:0.5b"}
 }
 
 func (m *localLLM) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
@@ -36,40 +37,7 @@ func (m *localLLM) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[f
 		r.Model = m.model
 		req = &r
 	}
-	return m.c.Stream(ctx, req)
-}
-
-// localTarget describes localLLM serving qwen2.5:0.5b through Ollama.
-// Its cassettes were recorded once against the server with
-// FANTASY_RECORD=1 go test and are replayed by plain go test.
-func localTarget() fantasytest.Target {
-	return fantasytest.Target{
-		Dir:   "../testdata/cassettes/v2/ollama-qwen2.5-0.5b",
-		API:   chatcompletions.API,
-		Model: "qwen2.5:0.5b",
-		New: func(key string, rt http.RoundTripper) fantasy.Model {
-			return newLocalLLM("http://127.0.0.1:11434/v1", "qwen2.5:0.5b", key, rt)
-		},
-		UnknownModel: fantasytest.UnknownModel{Model: "no-such-model", Kind: fantasy.ErrNotFound},
-		Skip: map[string]string{
-			fantasytest.ScenarioErrorAuth:     "Ollama has no auth",
-			fantasytest.ScenarioCache:         "Ollama reports no cached tokens",
-			fantasytest.ScenarioImage:         "text-only model",
-			fantasytest.ScenarioMaxTokensTool: "Ollama sends no partial tool call when cut off",
-		},
-	}
-}
-
-// TestLocalLLMConformance is what a third-party module's test file holds.
-func TestLocalLLMConformance(t *testing.T) {
-	fantasytest.Conformance(t, localTarget())
-}
-
-// A third-party Model runs the conformance suite from a test function
-// with a Target describing it; see TestLocalLLMConformance.
-func ExampleConformance() {
-	var t *testing.T // the test function's argument
-	fantasytest.Conformance(t, localTarget())
+	return m.Client.Stream(ctx, req)
 }
 
 // Code that drives a model is tested against a Fake: script the replies,
@@ -93,11 +61,25 @@ func ExampleFake() {
 	// 2 requests; the second has 2 messages
 }
 
+// A test model of your own plays a Turn's contract-valid stream with Seq,
+// here one that records the request and fails the call if the context is
+// already done.
+func ExampleTurn_Seq() {
+	m := fantasy.ModelFunc(func(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
+		turn := fantasytest.Turn{Parts: []fantasy.Part{fantasy.TextPart("hello from " + req.Model)}, Usage: fantasy.Usage{InputTokens: 1, OutputTokens: 2}}
+		return turn.Seq(ctx, "my-api", req.Model, 0)
+	})
+	r, _ := fantasy.Generate(context.Background(), m, &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}})
+	fmt.Println(r.Text(), r.Info.ID, r.Usage.OutputTokens)
+	// Output:
+	// hello from m fake-1 2
+}
+
 // Check wraps any Model so a test fails when its streams break the
 // contract on fantasy.Model.
 func ExampleCheck() {
 	var t *testing.T // the test function's argument
-	m := fantasytest.Check(t, chatcompletions.API, newLocalLLM("http://127.0.0.1:11434/v1", "qwen2.5:0.5b", "", nil))
+	m := fantasytest.Check(t, chatcompletions.API, newLocalLLM("http://127.0.0.1:11434/v1", "", nil))
 	_, _ = fantasy.Generate(t.Context(), m, &fantasy.Request{Messages: []fantasy.Message{fantasy.User("hi")}})
 }
 
@@ -114,6 +96,6 @@ func ExampleReplay() {
 	} else {
 		rt = fantasytest.Replay(t, path, opts...)
 	}
-	m := newLocalLLM("http://127.0.0.1:11434/v1", "qwen2.5:0.5b", "", rt)
+	m := newLocalLLM("http://127.0.0.1:11434/v1", "", rt)
 	_, _ = fantasy.Generate(t.Context(), m, &fantasy.Request{Messages: []fantasy.Message{fantasy.User("hi")}})
 }

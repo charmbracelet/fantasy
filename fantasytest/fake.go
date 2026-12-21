@@ -33,15 +33,22 @@ type Turn struct {
 	// JSON Raw, a foreign Producer) fails the call with ErrInvalidRequest
 	// naming the turn and part.
 	Parts []fantasy.Part
+	// Info is EventStart's ResponseInfo as given; nil means one the Fake
+	// builds. A nil Header stays nil, and an empty ID or Model is filled
+	// in as the Fake would: "fake-<call>" and the requested model.
+	Info *fantasy.ResponseInfo
 	// Usage is reported in an EventUsage when it is not zero.
 	Usage fantasy.Usage
 	// Finish is the reason in EventFinish; zero means FinishToolCalls when
 	// Parts hold a tool call and FinishStop otherwise.
 	Finish fantasy.FinishReason
+	// FinishInfo is the Info of EventFinish, as given: FinishRaw,
+	// FinishMessage, trailers. Nil means none.
+	FinishInfo *fantasy.ResponseInfo
 	// Err fails the call. With no Parts it is the stream's only item, as
-	// when an API rejects a request; otherwise it follows the parts in
-	// place of EventFinish. An error that is not a *fantasy.Error is
-	// wrapped in one, as transport.NetError does.
+	// when an API rejects a request; otherwise the parts and the usage
+	// event come first, then Err in place of EventFinish. An error that is
+	// not a *fantasy.Error is wrapped in one, as transport.NetError does.
 	Err error
 	// Events, when not nil, are yielded verbatim in place of everything
 	// above except Err, which follows them. It scripts streams the Fake
@@ -62,9 +69,10 @@ type Fake struct {
 	// Turns are the replies to the first calls, in order.
 	Turns []Turn
 	// Reply, when set, answers the calls after Turns: call n, counting
-	// from 0 over all calls, gets Reply(n, req). Without it those calls
-	// fail with ErrInvalidRequest.
-	Reply func(n int, req *fantasy.Request) Turn
+	// from 0 over all calls, gets Reply(ctx, n, req). Without it those
+	// calls fail with ErrInvalidRequest. ctx is the call's context, for
+	// a Reply that waits or checks for cancellation.
+	Reply func(ctx context.Context, n int, req *fantasy.Request) Turn
 	// API names the wire API in Producers and errors; empty means "fake".
 	API string
 
@@ -74,37 +82,60 @@ type Fake struct {
 
 // Stream records req and plays the next turn.
 func (f *Fake) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
-	api := f.API
-	if api == "" {
-		api = "fake"
-	}
-	r := *req
-	r.Messages = slices.Clone(req.Messages)
-	r.System = slices.Clone(req.System)
-	r.Tools = slices.Clone(req.Tools)
+	api := f.api()
 	f.mu.Lock()
 	n := len(f.reqs)
-	f.reqs = append(f.reqs, r)
+	f.reqs = append(f.reqs, *req.Clone())
 	f.mu.Unlock()
 	var t Turn
 	switch {
 	case n < len(f.Turns):
 		t = f.Turns[n]
 	case f.Reply != nil:
-		t = f.Reply(n, req)
+		t = f.Reply(ctx, n, req)
 	default:
 		// An error, not a default reply: an unplanned call is a test bug.
 		return fail(&fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api,
 			Message: fmt.Sprintf("fantasytest: Fake has %d turns and no Reply, got call %d", len(f.Turns), n+1)})
 	}
+	return t.Seq(ctx, api, req.Model, n)
+}
+
+// api is the wire API name the Fake reports: f.API, or "fake" when empty.
+func (f *Fake) api() string {
+	if f.API != "" {
+		return f.API
+	}
+	return "fake"
+}
+
+// Describe returns the Fake's API name, as its errors and Producers use.
+func (f *Fake) Describe() fantasy.Description { return fantasy.Description{API: f.api()} }
+
+// Seq returns the stream of this turn: what a Fake that plays it sends.
+// Events are yielded verbatim when set, and otherwise built from Parts,
+// Info, Usage, Finish and FinishInfo under the contract on fantasy.Model;
+// Err, when set, is the last item. Custom test models play a Turn with it
+// instead of rebuilding that contract by hand. api and model name the
+// stream the way Fake.API and Request.Model would, and n is the 0-based
+// call number the default ID and tool call IDs are made from.
+//
+// If the turn has a part the Fake cannot make valid, the stream is that
+// one error, a *fantasy.Error of kind ErrInvalidRequest.
+func (t Turn) Seq(ctx context.Context, api, model string, n int) iter.Seq2[fantasy.Event, error] {
+	if api == "" {
+		api = "fake"
+	}
+	var buildErr *fantasy.Error
 	evs := t.Events
 	if evs == nil {
-		var err *fantasy.Error
-		if evs, err = t.events(api, req.Model, n); err != nil {
-			return fail(err)
-		}
+		evs, buildErr = t.events(api, model, n)
 	}
 	return func(yield func(fantasy.Event, error) bool) {
+		if buildErr != nil {
+			yield(fantasy.Event{}, buildErr)
+			return
+		}
 		for _, ev := range evs {
 			if err := ctx.Err(); err != nil {
 				yield(fantasy.Event{}, transport.NetError(api, err))
@@ -120,9 +151,8 @@ func (f *Fake) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fanta
 	}
 }
 
-// Requests returns copies of the requests received so far, in order.
-// Each has its own Messages, System and Tools slices; the parts they
-// hold are shared with the caller's.
+// Requests returns copies of the requests received so far, in order,
+// as Request.Clone makes them.
 func (f *Fake) Requests() []fantasy.Request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -134,13 +164,23 @@ func fail(err *fantasy.Error) iter.Seq2[fantasy.Event, error] {
 }
 
 // events builds the stream for turn n, or explains which part it cannot
-// make valid.
-func (t *Turn) events(api, model string, n int) ([]fantasy.Event, *fantasy.Error) {
+// make valid. Usage comes before an Err that follows parts.
+func (t Turn) events(api, model string, n int) ([]fantasy.Event, *fantasy.Error) {
 	if model == "" {
 		model = "fake"
 	}
 	producer := fantasy.ProducerOf(api, model)
-	evs := []fantasy.Event{{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: fmt.Sprintf("fake-%d", n+1), Model: model, Header: http.Header{}}}}
+	info := &fantasy.ResponseInfo{ID: fmt.Sprintf("fake-%d", n+1), Model: model, Header: http.Header{}}
+	if t.Info != nil {
+		*info = *t.Info
+		if info.ID == "" {
+			info.ID = fmt.Sprintf("fake-%d", n+1)
+		}
+		if info.Model == "" {
+			info.Model = model
+		}
+	}
+	evs := []fantasy.Event{{Kind: fantasy.EventStart, Info: info}}
 	calls := false
 	for i, p := range t.Parts {
 		bad := func(format string, args ...any) *fantasy.Error {
@@ -244,7 +284,7 @@ func (t *Turn) events(api, model string, n int) ([]fantasy.Event, *fantasy.Error
 				fin = fantasy.FinishToolCalls
 			}
 		}
-		evs = append(evs, fantasy.Event{Kind: fantasy.EventFinish, Finish: fin})
+		evs = append(evs, fantasy.Event{Kind: fantasy.EventFinish, Finish: fin, Info: t.FinishInfo})
 	}
 	return evs, nil
 }
@@ -272,11 +312,7 @@ func toolInput(c *fantasy.ToolCall) (string, error) {
 		return "", fmt.Errorf("invalid tool call input is not UTF-8")
 	}
 	raw = string(c.Input)
-	q, err := json.Marshal(raw)
-	if err != nil {
-		return "", err
-	}
-	c.Input = q
+	c.Input, _ = json.Marshal(raw) // a string always marshals
 	return raw, nil
 }
 

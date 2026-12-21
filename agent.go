@@ -28,6 +28,8 @@ type StepResult struct {
 type stepExecutionResult struct {
 	StepResult     StepResult
 	ShouldContinue bool
+	// An application callback error must not enter the provider retry or auth-refresh path.
+	toolResultCallbackErr error
 }
 
 // StopCondition defines a function that determines when an agent should stop executing.
@@ -259,7 +261,9 @@ type (
 	// OnToolCallFunc is called when tool call is complete.
 	OnToolCallFunc func(toolCall ToolCallContent) error
 
-	// OnToolResultFunc is called when tool execution completes.
+	// OnToolResultFunc is called when tool execution completes. A returned
+	// error ends the run without retrying the provider step; other calls in
+	// the same local tool batch may still complete.
 	OnToolResultFunc func(result ToolResultContent) error
 
 	// OnSourceFunc is called for source references.
@@ -584,7 +588,7 @@ func (a *agent) Generate(ctx context.Context, opts AgentCall) (*AgentResult, err
 
 		var toolResults []ToolResultContent
 		if !suppressed {
-			toolResults = a.executeTools(ctx, stepTools, stepExecProviderTools, stepToolCalls, nil)
+			toolResults = a.executeTools(ctx, stepTools, stepExecProviderTools, stepToolCalls)
 		}
 
 		// Stop a canceled run rather than looping back to the model.
@@ -771,7 +775,7 @@ func toResponseMessages(content []Content) []Message {
 	return messages
 }
 
-func (a *agent) executeTools(ctx context.Context, allTools []AgentTool, execProviderTools []ExecutableProviderTool, toolCalls []ToolCallContent, toolResultCallback func(result ToolResultContent) error) []ToolResultContent {
+func (a *agent) executeTools(ctx context.Context, allTools []AgentTool, execProviderTools []ExecutableProviderTool, toolCalls []ToolCallContent) []ToolResultContent {
 	if len(toolCalls) == 0 {
 		return nil
 	}
@@ -791,7 +795,7 @@ func (a *agent) executeTools(ctx context.Context, allTools []AgentTool, execProv
 	results := make([]ToolResultContent, 0, len(toolCalls))
 
 	for _, toolCall := range toolCalls {
-		results = append(results, a.executeSingleTool(ctx, toolMap, execProviderToolMap, toolCall, toolResultCallback))
+		results = append(results, a.executeSingleTool(ctx, toolMap, execProviderToolMap, toolCall))
 	}
 
 	return results
@@ -799,16 +803,12 @@ func (a *agent) executeTools(ctx context.Context, allTools []AgentTool, execProv
 
 // executeSingleTool runs one tool call. A tool that fails, by any means,
 // produces an error result the model can act on.
-func (a *agent) executeSingleTool(ctx context.Context, toolMap map[string]AgentTool, execProviderToolMap map[string]ExecutableProviderTool, toolCall ToolCallContent, toolResultCallback func(result ToolResultContent) error) (result ToolResultContent) {
-	result = ToolResultContent{
+func (a *agent) executeSingleTool(ctx context.Context, toolMap map[string]AgentTool, execProviderToolMap map[string]ExecutableProviderTool, toolCall ToolCallContent) ToolResultContent {
+	result := ToolResultContent{
 		ToolCallID:       toolCall.ToolCallID,
 		ToolName:         toolCall.ToolName,
 		ProviderExecuted: false,
 	}
-	if toolResultCallback != nil {
-		defer func() { _ = toolResultCallback(result) }()
-	}
-
 	if toolCall.Invalid {
 		result.Result = ToolResultOutputContentError{Error: toolCall.ValidationError}
 		return result
@@ -1020,12 +1020,11 @@ func (a *agent) Stream(ctx context.Context, opts AgentStreamCall) (*AgentResult,
 			}
 
 			// Process the stream
-			result, err := a.processStepStream(ctx, stream, opts, steps, stepTools, stepExecProviderTools, stepInputMessages)
-			if err != nil {
-				return stepExecutionResult{}, err
-			}
-			return result, nil
+			return a.processStepStream(ctx, stream, opts, steps, stepTools, stepExecProviderTools, stepInputMessages)
 		})
+		if err == nil {
+			err = result.toolResultCallbackErr
+		}
 		if err != nil {
 			if opts.OnError != nil {
 				opts.OnError(err)
@@ -1592,9 +1591,8 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 				}
 				stepContent = append(stepContent, resultContent)
 				if opts.OnToolResult != nil {
-					err := opts.OnToolResult(resultContent)
-					if err != nil {
-						return stepExecutionResult{}, err
+					if err := opts.OnToolResult(resultContent); err != nil {
+						return stepExecutionResult{toolResultCallbackErr: err}, nil
 					}
 				}
 			}
@@ -1706,24 +1704,36 @@ func (a *agent) processStepStream(ctx context.Context, stream StreamResponse, op
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		parallelSem := make(chan struct{}, 5)
-		run := func(req toolExecutionRequest) {
-			result := a.executeSingleTool(ctx, toolMap, execProviderToolMap, req.toolCall, opts.OnToolResult)
+		var callbackErr error
+		firstFailedCall := len(pendingDispatches)
+		run := func(i int, req toolExecutionRequest) {
+			result := a.executeSingleTool(ctx, toolMap, execProviderToolMap, req.toolCall)
+			var err error
+			if opts.OnToolResult != nil {
+				err = opts.OnToolResult(result)
+			}
 			mu.Lock()
 			toolResults = append(toolResults, result)
+			if err != nil && i < firstFailedCall {
+				firstFailedCall, callbackErr = i, err
+			}
 			mu.Unlock()
 		}
-		for _, req := range pendingDispatches {
+		for i, req := range pendingDispatches {
 			if !req.parallel {
-				run(req)
+				run(i, req)
 				continue
 			}
 			parallelSem <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-parallelSem }()
-				run(req)
+				run(i, req)
 			})
 		}
 		wg.Wait()
+		if callbackErr != nil {
+			return stepExecutionResult{toolResultCallbackErr: callbackErr}, nil
+		}
 	}
 
 	// Stop a canceled run rather than looping back to the model.

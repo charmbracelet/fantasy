@@ -179,7 +179,11 @@ func (s *StreamObjectResult[T]) Object() (*ObjectResult[T], error) {
 		switch part.Type {
 		case ObjectStreamPartTypeObject:
 			if part.Object != nil {
-				if err := unmarshalObject(part.Object, &finalObject); err == nil {
+				// Each part is a snapshot. Decoding into the previous value can
+				// retain missing fields, or partly mutate it on a type error.
+				var current T
+				if err := unmarshalObject(part.Object, &current); err == nil {
+					finalObject = current
 					hasObject = true
 					if jsonBytes, err := json.Marshal(part.Object); err == nil {
 						rawText = string(jsonBytes)

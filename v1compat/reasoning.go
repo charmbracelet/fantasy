@@ -1,7 +1,9 @@
 package v1compat
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"strings"
 
 	v1 "charm.land/fantasy"
@@ -14,8 +16,11 @@ import (
 // Reasoning crosses in two layers. The carrier layer is exact: each
 // reasoning or provider part leaving v2 is stored whole (Producer too)
 // under the "v1compat" key of the v1 metadata, and a v1 part that still has
-// it returns to v2 unchanged, so gateway reasoning_details and provider
-// blocks survive. The typed layer is for callers that keep only v1's own
+// it returns to v2 unchanged (plus any cache hint), so gateway
+// reasoning_details and provider blocks survive. A part whose reasoning
+// text, or provider type or input, was edited since no longer matches its
+// carrier and is converted from its v1 fields, so redactions hold. Text and
+// ordinary tool calls have no carrier. The typed layer is for callers that keep only v1's own
 // metadata (Crush does): the 1:1 cases map to the types v1's providers
 // use, so type assertions keep working, and map back as reasoning
 // produced for the current model:
@@ -44,6 +49,34 @@ func (*carrier) Options() {}
 func (c carrier) MarshalJSON() ([]byte, error) { return v1.MarshalProviderType(carrierType, c.P) }
 
 func (c *carrier) UnmarshalJSON(b []byte) error { return v1.UnmarshalProviderType(b, &c.P) }
+
+// matches reports whether p still says what the carried part did. v1
+// callers edit history (redaction, repaired arguments), and the edit must
+// win over the stored original.
+func (c *carrier) matches(p v1.MessagePart) bool {
+	if c == nil {
+		return false
+	}
+	switch {
+	case c.P.Kind == v2.PartReasoning && c.P.Reasoning != nil:
+		t, ok := v1.AsMessagePart[v1.ReasoningPart](p)
+		return ok && t.Text == c.P.Reasoning.Text
+	case c.P.Kind == v2.PartProvider && c.P.Provider != nil:
+		t, ok := v1.AsMessagePart[v1.ToolCallPart](p)
+		return ok && t.ProviderExecuted && t.ToolName == c.P.Provider.Type && sameJSON(t.Input, c.P.Provider.Data)
+	}
+	return false
+}
+
+// sameJSON compares a v1 input with carried data, which a trip through
+// stored JSON may have compacted or escaped differently.
+func sameJSON(a string, b jsontext.Value) bool {
+	x, y := jsontext.Value(a), b.Clone()
+	if x.Compact(jsontext.PreserveRawStrings(false)) != nil || y.Compact(jsontext.PreserveRawStrings(false)) != nil {
+		return a == string(b)
+	}
+	return bytes.Equal(x, y)
+}
 
 // init registers the carrier with v1's provider registry. v1 decodes
 // ProviderMetadata by type id and fails on one it does not know, so
@@ -76,7 +109,10 @@ func (c *conv) reasoning(text string, opts v1.ProviderOptions) v2.Part {
 		api, r.Signature, r.Encrypted = "messages", nonEmpty(m.Signature), nonEmpty(m.RedactedData)
 	} else if m, ok := opts[google.Name].(*google.ReasoningMetadata); ok && m != nil {
 		api = "generatecontent"
-		r.Signature, _ = base64.StdEncoding.DecodeString(m.Signature)
+		// A partial signature would be rejected upstream: drop a bad one.
+		if sig, err := base64.StdEncoding.DecodeString(m.Signature); err == nil {
+			r.Signature = sig
+		}
 	} else if m, ok := opts[openai.Name].(*openai.ResponsesReasoningMetadata); ok && m != nil {
 		api, r.ID = "responses", m.ItemID
 		if m.EncryptedContent != nil {

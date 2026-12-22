@@ -400,7 +400,7 @@ func TestStreamShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tc := resp.Content.ToolCalls(); len(tc) != 1 || !tc[0].Invalid || tc[0].Input != `{"loc` || resp.FinishReason != v1.FinishReasonLength {
+	if tc := resp.Content.ToolCalls(); len(tc) != 1 || tc[0].Invalid || tc[0].Input != `{"loc` || resp.FinishReason != v1.FinishReasonLength {
 		t.Errorf("%+v", resp)
 	}
 

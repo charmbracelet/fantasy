@@ -54,17 +54,29 @@ func canThink(m catwalk.Model) bool {
 //
 // A model that lists no levels is left to the api package: want comes back
 // unchanged with true, because the catalog says nothing to clamp to.
-// EffortAuto asks for the model's own default. EffortNone on a model
-// that cannot turn thinking off returns its lowest level with false: the
-// level is the nearest thing to off, and false says the ask was refused.
-// A thinking mode this version does not know comes back unchanged with
-// false, as does a model that cannot reason.
+// EffortAuto asks for the model's own default.
+//
+// A toggleable model can always turn thinking off, so EffortNone succeeds
+// whether or not "none" is among its levels. A model that always thinks
+// and lists no "none" returns its lowest level with false: the level is
+// the nearest thing to off, and false says the ask was refused.
+//
+// Any other ask is never clamped down to EffortNone: a want below every
+// real level gets the lowest of those. A model listing only "none" has
+// none to give, and reports want with false. A thinking mode this version
+// does not know comes back unchanged with false, as does a model that
+// cannot reason.
 func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
 	if !canThink(m) {
 		if m.Reasoning.Thinking == catwalk.ThinkingAlways {
 			return fantasy.EffortAuto, false // no levels to choose
 		}
 		return want, false
+	}
+	// Turning thinking off is what toggleable means; the levels only say
+	// how hard it can think when on.
+	if want == fantasy.EffortNone && m.Reasoning.Thinking == catwalk.ThinkingToggleable {
+		return want, true
 	}
 	levels := m.Reasoning.EffortLevels
 	if len(levels) == 0 {
@@ -75,32 +87,43 @@ func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
 	if want == fantasy.EffortAuto {
 		return DefaultEffort(m)
 	}
-	// lo is the nearest level to off; pick the highest level at or below
-	// want, which is want itself when the model lists it.
+	// Only a want of EffortNone may land on EffortNone: for any other,
+	// clamping to it would silently turn thinking off. lo is the lowest
+	// remaining level; pick the highest at or below want, which is want
+	// itself when the model lists it.
 	var lo, pick fantasy.Effort
-	var havePick bool
-	for i, l := range levels {
+	var haveLo, havePick, listsNone bool
+	for _, l := range levels {
 		e, ok := level(l.Value)
 		if !ok {
 			// An unnamed level could sit anywhere on the scale, so
 			// clamping past it would be a guess. Say so instead.
 			return want, false
 		}
-		if i == 0 || e < lo {
-			lo = e
+		if e == fantasy.EffortNone {
+			listsNone = true
+			if want != fantasy.EffortNone {
+				continue
+			}
+		}
+		if !haveLo || e < lo {
+			lo, haveLo = e, true
 		}
 		if e <= want && (!havePick || e > pick) {
 			pick, havePick = e, true
 		}
 	}
 	if want == fantasy.EffortNone {
-		if lo == fantasy.EffortNone {
+		if listsNone {
 			return fantasy.EffortNone, true
 		}
 		return lo, false
 	}
 	if havePick {
 		return pick, true
+	}
+	if !haveLo {
+		return want, false // "none" is the only level
 	}
 	// want is below every level offered: the lowest one is the closest
 	// the model can do, and it is still a level the model takes.

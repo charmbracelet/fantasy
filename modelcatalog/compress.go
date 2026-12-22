@@ -28,14 +28,17 @@ func Encoding(p catwalk.Provider) (string, bool) {
 // for. A caller's compressor wins over the built-in one, so an encoding
 // can be tuned (level, dictionary) without this package knowing how.
 //
-// A provider that declares no encoding leaves the client alone, including
-// a compressor the caller already set. One that declares an encoding the
-// caller cannot supply a compressor for clears any compressor on the
-// client and returns the error, so a client shared across providers is
-// never left encoding for a different one.
+// A provider that declares no encoding, or one that declares an encoding
+// the caller cannot supply a compressor for (which also returns the
+// error), clears any compressor on the client, so a client shared across
+// providers is never left encoding for a different one. Set a compressor
+// of your own after this call, not before.
 func SetCompress(p catwalk.Provider, t *transport.Client, custom map[string]transport.Compressor) error {
 	enc, ok := Encoding(p)
 	if !ok {
+		if t != nil {
+			t.Compress = nil
+		}
 		return nil
 	}
 	if t == nil {

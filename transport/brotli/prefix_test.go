@@ -305,7 +305,10 @@ func TestPrefixWire(t *testing.T) {
 			body := conv.c.step()
 			if len(prev) >= defaultMinShared {
 				e := &entry{size: len(prev), chunks: splitChunks(prev, chunkSize)}
-				e.dicts = make([]*brrr.PreparedDictionary, len(e.chunks))
+				e.dicts = make([]*lazyDict, len(e.chunks))
+				for i := range e.dicts {
+					e.dicts[i] = new(lazyDict)
+				}
 				e.prepare()
 				k := commonPrefix(e.chunks, body)
 				start := time.Now()

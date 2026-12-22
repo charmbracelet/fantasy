@@ -31,8 +31,9 @@ for _, p := range embedded.GetAll() { // or catwalk.New().GetProviders(...)
 
 - `Effort` clamps a chosen level to the model's advertised `effort_levels`.
   `ok` false means "do not set the field": the model cannot reason, the ask
-  was refused (no "off" on a model that cannot turn thinking off), or the
-  catalog lists a level this version cannot name.
+  was refused (no "off" on a model that always thinks), or the catalog
+  lists a level this version cannot name. A toggleable model can always be
+  turned off, and no other ask is ever clamped down to "none".
 - `DefaultEffort` is the model's `default_effort_level`, else its first level.
 - `Reasoning` builds a `fantasy.ReasoningConfig` from `thinking`; `ok` false
   for never, unset, and for a thinking mode this version does not know.
@@ -41,7 +42,8 @@ for _, p := range embedded.GetAll() { // or catwalk.New().GetProviders(...)
   default, so the clamp is reached. Only always-thinking models with no
   levels report false: there is nothing there to choose.
 - `Encoding` reports a provider's declared request encoding; `SetCompress`
-  installs gzip from the core, or the caller's compressor for anything else.
+  installs gzip from the core, or the caller's compressor for anything else,
+  and clears the client's compressor for a provider that declares none.
 
 Reading a catalog pulls in `charm.land/catwalk/v3` and its
 `github.com/charmbracelet/x/etag` requirement. modelcatalog is an optional

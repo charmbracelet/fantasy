@@ -133,16 +133,17 @@ func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, map[string]st
 }
 
 // part converts one v1 message part; ok is false for parts v2 cannot take
-// (provider-executed results, calls with no carrier).
+// (provider-executed results, and calls with no carrier that still matches).
 func (c *conv) part(p v1.MessagePart) (out v2.Part, ok bool, err error) {
 	opts := p.Options()
-	if k, isCarrier := opts[carrierKey].(*carrier); isCarrier { // exact v2 part: lossless
-		if tc := k.P.ToolCall; k.P.Kind == v2.PartToolCall && tc != nil {
-			c.call(tc.ID, tc.Name) // history ids are taken; a new call must not reuse them
-		}
-		return k.P, true, nil
-	}
 	cache := cacheIn(opts)
+	if k, _ := opts[carrierKey].(*carrier); k.matches(p) { // exact v2 part: lossless
+		out = k.P
+		if cache != nil {
+			out.Cache = cache
+		}
+		return out, true, nil
+	}
 	switch p.GetType() {
 	case v1.ContentTypeText:
 		t, _ := v1.AsMessagePart[v1.TextPart](p)
@@ -175,6 +176,10 @@ func (c *conv) part(p v1.MessagePart) (out v2.Part, ok bool, err error) {
 			return out, false, nil
 		}
 		r := v2.ToolResult{CallID: t.ToolCallID, Name: c.names[t.ToolCallID]}
+		if t.Output == nil { // nothing to report, but the call is answered
+			out = v2.ToolResultPart(r)
+			break
+		}
 		switch t.Output.GetType() {
 		case v1.ToolResultContentTypeText:
 			o, _ := v1.AsToolResultOutputType[v1.ToolResultOutputContentText](t.Output)
@@ -255,22 +260,16 @@ func sigOnly(p *v2.Part) bool {
 func contentOut(p *v2.Part, id, toolID string) (v1.Content, bool) {
 	switch p.Kind {
 	case v2.PartText:
-		return v1.TextContent{Text: p.Text, ProviderMetadata: metaOut(p, toolID)}, true
+		return v1.TextContent{Text: p.Text}, true
 	case v2.PartReasoning:
 		return v1.ReasoningContent{Text: p.Reasoning.Text, ProviderMetadata: metaOut(p, toolID)}, true
 	case v2.PartFile:
 		return v1.FileContent{MediaType: p.File.MediaType, Data: p.File.Data}, len(p.File.Data) > 0
 	case v2.PartToolCall:
-		c := p.ToolCall
-		if id != c.ID {
-			// The v1 id is what tools and their results pair on: the
-			// carrier must not smuggle back an id the bridge rewrote.
-			part, call := *p, *c
-			call.ID = id
-			part.ToolCall = &call
-			p = &part
-		}
-		return v1.ToolCallContent{ToolCallID: id, ToolName: c.Name, Input: c.RawInput(), Invalid: c.Invalid, ProviderMetadata: metaOut(p, "")}, true
+		// Invalid stays unset: v1's agent judges the raw input itself, and
+		// a flag set here would survive its repair, so that the repaired
+		// call was never run.
+		return v1.ToolCallContent{ToolCallID: id, ToolName: p.ToolCall.Name, Input: p.ToolCall.RawInput()}, true
 	case v2.PartProvider:
 		return v1.ToolCallContent{ToolCallID: id, ToolName: p.Provider.Type, Input: string(p.Provider.Data), ProviderExecuted: true, ProviderMetadata: metaOut(p, "")}, true
 	}

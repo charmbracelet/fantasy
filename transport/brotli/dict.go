@@ -28,6 +28,9 @@ const (
 	// costPer10 is memory per 10 body bytes once prepared: the body plus
 	// hash tables measured at 2.3x for 1 MiB chunks.
 	costPer10 = 33
+	// maxMissed bounds the bodies awaiting their plain resend, should
+	// resends never come (a canceled request).
+	maxMissed = 64
 )
 
 // DictCompressor sends each body as a delta against an earlier body the
@@ -50,7 +53,10 @@ type DictCompressor struct {
 	mu      sync.Mutex
 	entries []*entry // least recently used first
 	bytes   int64
-	now     func() time.Time
+	// missed holds the bodies whose dictionary the server no longer had;
+	// their resend goes without one.
+	missed map[[sha256.Size]byte]struct{}
+	now    func() time.Time
 }
 
 type entry struct {
@@ -58,9 +64,32 @@ type entry struct {
 	size    int
 	expires time.Time
 	chunks  [][]byte
-	mu      sync.Mutex // guards dicts
-	dicts   []*brrr.PreparedDictionary
+	dicts   []*lazyDict // one per chunk, shared along with it
 }
+
+// lazyDict is one chunk's hash tables, built on first use. It has its own
+// lock so that preparing, which is slow, never happens under, nor is
+// waited for under, DictCompressor.mu.
+type lazyDict struct {
+	mu   sync.Mutex
+	dict *brrr.PreparedDictionary
+}
+
+func (l *lazyDict) get(chunk []byte) (*brrr.PreparedDictionary, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.dict == nil {
+		d, err := prepareDictionary(chunk)
+		if err != nil {
+			return nil, err
+		}
+		l.dict = d
+	}
+	return l.dict, nil
+}
+
+// prepareDictionary builds a chunk's hash tables; tests slow it down.
+var prepareDictionary = brrr.PrepareDictionary
 
 func (e *entry) cost() int64 { return int64(e.size) * costPer10 / 10 }
 
@@ -78,10 +107,12 @@ func (c *DictCompressor) Compress(req *http.Request, body []byte) ([]byte, strin
 	sum := sha256.Sum256(body)
 	req.Header.Set(HeaderStore, "?1")
 	req.Header.Set(HeaderDigest, "sha-256="+sfBytes(sum[:]))
-	if e, k := c.pick(body); e != nil {
-		if out, err := e.encode(body, k); err == nil && len(out) < len(body) {
-			req.Header.Set(HeaderAvailable, sfBytes(e.hash[:]))
-			return out, "dcb", true
+	if !c.takeMissed(sum) {
+		if e, k := c.pick(body); e != nil {
+			if out, err := e.encode(body, k); err == nil && len(out) < len(body) {
+				req.Header.Set(HeaderAvailable, sfBytes(e.hash[:]))
+				return out, "dcb", true
+			}
 		}
 	}
 	return compressBr(body)
@@ -91,9 +122,11 @@ func (c *DictCompressor) Compress(req *http.Request, body []byte) ([]byte, strin
 func (c *DictCompressor) Observe(req *http.Request, body []byte, resp *http.Response) bool {
 	if req.Header.Get("Content-Encoding") == "dcb" && resp.StatusCode == http.StatusBadRequest &&
 		resp.Header.Get(HeaderUnavailable) == "?1" {
-		// The server lost its store (restart, another replica), so every
-		// dictionary it acknowledged is gone, not just this one.
-		c.forgetAll()
+		// The server no longer holds this dictionary (evicted, restarted,
+		// another replica). Other conversations' may well be there still,
+		// so forget only this one and resend without any.
+		h, _, _ := parseSFHash(req.Header.Get(HeaderAvailable))
+		c.miss(h, sha256.Sum256(body))
 		return true
 	}
 	if resp.StatusCode/100 != 2 {
@@ -128,13 +161,10 @@ func (c *DictCompressor) minShared() int {
 func (c *DictCompressor) pick(body []byte) (*entry, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.clock()
+	c.prune(c.clock())
 	var best *entry
 	bestN := 0
 	for _, e := range c.entries {
-		if now.After(e.expires) {
-			continue
-		}
 		if n := commonPrefix(e.chunks, body); n > bestN {
 			best, bestN = e, n
 		}
@@ -167,7 +197,8 @@ func (c *DictCompressor) remember(body []byte, hash [sha256.Size]byte, ttl time.
 	defer c.mu.Unlock()
 	// Expire a little early so a dictionary is never used just as the
 	// server drops it.
-	expires := c.clock().Add(ttl - ttl/10)
+	now := c.clock()
+	expires := now.Add(ttl - ttl/10)
 	var parent *entry
 	for _, e := range c.entries {
 		if e.hash == hash {
@@ -179,6 +210,7 @@ func (c *DictCompressor) remember(body []byte, hash [sha256.Size]byte, ttl time.
 			parent = e
 		}
 	}
+	c.prune(now)
 	e := &entry{hash: hash, size: len(body), expires: expires}
 	if e.cost() > maxBytes {
 		return
@@ -189,25 +221,24 @@ func (c *DictCompressor) remember(body []byte, hash [sha256.Size]byte, ttl time.
 	}
 	n := min((len(body)+chunkSize-1)/chunkSize, maxChunks)
 	e.chunks = make([][]byte, n)
-	e.dicts = make([]*brrr.PreparedDictionary, n)
+	e.dicts = make([]*lazyDict, n)
 	reused := 0
 	for k := range n - 1 {
 		if parent == nil || (k+1)*chunkSize > shared || k >= len(parent.chunks)-1 {
 			break
 		}
-		e.chunks[k] = parent.chunks[k]
-		parent.mu.Lock()
-		e.dicts[k] = parent.dicts[k]
-		parent.mu.Unlock()
+		e.chunks[k], e.dicts[k] = parent.chunks[k], parent.dicts[k]
 		reused = k + 1
 	}
-	rest := bytes.Clone(body[reused*chunkSize:])
+	// Each chunk is its own allocation: a chunk a later body reuses must
+	// not keep the rest of this one alive once it is evicted.
 	for k := reused; k < n; k++ {
-		end := min(len(rest), (k+1-reused)*chunkSize)
-		if k == n-1 {
-			end = len(rest)
+		end := len(body)
+		if k < n-1 {
+			end = min(end, (k+1)*chunkSize)
 		}
-		e.chunks[k] = rest[(k-reused)*chunkSize : end : end]
+		e.chunks[k] = bytes.Clone(body[k*chunkSize : end])
+		e.dicts[k] = new(lazyDict)
 	}
 	if parent != nil && shared >= parent.size-supersedeTail {
 		c.remove(parent)
@@ -232,10 +263,38 @@ func (c *DictCompressor) remove(e *entry) {
 	}
 }
 
-func (c *DictCompressor) forgetAll() {
+// prune drops expired entries so their memory is freed. c.mu is held.
+func (c *DictCompressor) prune(now time.Time) {
+	c.entries = slices.DeleteFunc(c.entries, func(e *entry) bool {
+		if !now.After(e.expires) {
+			return false
+		}
+		c.bytes -= e.cost()
+		return true
+	})
+}
+
+// miss forgets the dictionary the server does not have and notes that
+// body's resend must not use another.
+func (c *DictCompressor) miss(dict, body [sha256.Size]byte) {
 	c.mu.Lock()
-	c.entries, c.bytes = nil, 0
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if i := slices.IndexFunc(c.entries, func(e *entry) bool { return e.hash == dict }); i >= 0 {
+		c.remove(c.entries[i])
+	}
+	if c.missed == nil || len(c.missed) >= maxMissed {
+		c.missed = map[[sha256.Size]byte]struct{}{}
+	}
+	c.missed[body] = struct{}{}
+}
+
+// takeMissed reports, once, that body is being resent after a miss.
+func (c *DictCompressor) takeMissed(body [sha256.Size]byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.missed[body]
+	delete(c.missed, body)
+	return ok
 }
 
 // Held reports the bodies remembered and the bytes charged for them.
@@ -284,18 +343,15 @@ func (e *entry) encodeBrrr(body []byte) ([]byte, error) {
 
 // prepare builds the hash tables of chunks that have none yet.
 func (e *entry) prepare() ([]*brrr.PreparedDictionary, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for k, d := range e.dicts {
-		if d == nil {
-			d, err := brrr.PrepareDictionary(e.chunks[k])
-			if err != nil {
-				return nil, err
-			}
-			e.dicts[k] = d
+	out := make([]*brrr.PreparedDictionary, len(e.dicts))
+	for k, l := range e.dicts {
+		d, err := l.get(e.chunks[k])
+		if err != nil {
+			return nil, err
 		}
+		out[k] = d
 	}
-	return slices.Clone(e.dicts), nil
+	return out, nil
 }
 
 // commonPrefix is the length of the common prefix of b and the

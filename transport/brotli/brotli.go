@@ -9,15 +9,16 @@
 //  1. The client marks a body it may build on with Store-As-Dictionary: ?1
 //     and Repr-Digest: sha-256=:<base64 sha256 of the plain body>:.
 //  2. A server running DecodeRequests keeps the decoded body and answers
-//     2xx with Dictionary-Stored: :<base64 sha256>:;ttl=<seconds>.
+//     2xx with Dictionary-Stored: :<base64 sha256>:;ttl=<seconds>. A body
+//     it does not keep (over quota) is not acknowledged.
 //  3. Only bodies acknowledged that way are used as dictionaries. The next
 //     request is sent with Content-Encoding: dcb, Available-Dictionary:
 //     :<base64 sha256>:, and a body of 0xff 'D' 'C' 'B', the 32-byte
 //     SHA-256 of the dictionary, then a brotli stream that uses the
 //     dictionary as a raw prefix (compound) dictionary.
 //  4. A server that no longer holds the dictionary answers 400 with
-//     Dictionary-Unavailable: ?1; the client forgets its dictionaries and
-//     resends once as plain br.
+//     Dictionary-Unavailable: ?1; the client forgets that dictionary (not
+//     the others) and resends once as plain br.
 //
 // Servers that do not speak the protocol never send the acknowledgment,
 // so a client never sends them dcb.

@@ -25,7 +25,9 @@ type DictKey struct {
 // slices are never mutated by DecodeRequests or the store.
 type DictStore interface {
 	Get(key DictKey) ([]byte, bool)
-	Put(key DictKey, dict []byte)
+	// Put stores dict under key and reports whether it kept it. Only then
+	// is the client told it may use dict as a dictionary.
+	Put(key DictKey, dict []byte) bool
 }
 
 // MemoryStore is an in-process LRU DictStore bounded by bytes, by a
@@ -110,11 +112,13 @@ func (s *MemoryStore) Get(key DictKey) ([]byte, bool) {
 	return it.dict, true
 }
 
-func (s *MemoryStore) Put(key DictKey, dict []byte) {
+// Put stores dict, evicting older entries to make room. It refuses (false)
+// a dictionary larger than maxBytes or the scope quota.
+func (s *MemoryStore) Put(key DictKey, dict []byte) bool {
 	c := cost(dict)
 	limit := s.scopeLimit()
 	if c > s.maxBytes || limit > 0 && c > limit {
-		return
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -126,7 +130,7 @@ func (s *MemoryStore) Put(key DictKey, dict []byte) {
 		if sl := s.scopeLRU[key.Scope]; sl != nil && it.scopeEl != nil {
 			sl.MoveToFront(it.scopeEl)
 		}
-		return
+		return true
 	}
 	it := &storeItem{key: key, dict: dict, expires: now.Add(s.ttl)}
 	it.globalEl = s.lru.PushFront(it)
@@ -153,6 +157,7 @@ func (s *MemoryStore) Put(key DictKey, dict []byte) {
 		}
 		s.drop(s.lru.Back().Value.(*storeItem))
 	}
+	return true // the newest entry fits both bounds, so it survived
 }
 
 // Held reports the dictionaries and bytes (with overhead) currently stored.

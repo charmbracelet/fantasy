@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	brrr "github.com/molecule-man/go-brrr"
-
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -187,7 +185,7 @@ func BenchmarkDecode(b *testing.B) {
 		zw.Write(body)
 		zw.Close()
 		brBody, _, _ := Compressor{}.Compress(nil, body)
-		dcbBody, _ := (&entry{hash: ph, size: len(prev), chunks: [][]byte{prev}, dicts: make([]*brrr.PreparedDictionary, 1)}).encode(body, commonPrefix([][]byte{prev}, body))
+		dcbBody, _ := (&entry{hash: ph, size: len(prev), chunks: [][]byte{prev}, dicts: []*lazyDict{new(lazyDict)}}).encode(body, commonPrefix([][]byte{prev}, body))
 		for _, tc := range []struct {
 			enc  string
 			wire []byte

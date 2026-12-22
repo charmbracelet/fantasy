@@ -127,8 +127,8 @@ func TestSetCompress(t *testing.T) {
 		wantEnc   string
 		wantCalls int32
 	}{
-		{name: "unset leaves the client alone", enc: "", pre: &reverseCompressor{enc: "x-reverse"}, body: big, wantEnc: "x-reverse"},
-		{name: "none leaves the client alone", enc: catwalk.RequestEncodingNone, pre: &reverseCompressor{enc: "x-reverse"}, body: big, wantEnc: "x-reverse"},
+		{name: "unset clears a stale compressor", enc: "", pre: &reverseCompressor{enc: "x-reverse"}, body: big, wantEnc: ""},
+		{name: "none clears a stale compressor", enc: catwalk.RequestEncodingNone, pre: &reverseCompressor{enc: "x-reverse"}, body: big, wantEnc: ""},
 		{name: "gzip uses the core compressor", enc: catwalk.RequestEncodingGzip, body: big, wantEnc: "gzip"},
 		{name: "gzip leaves a short body plain", enc: catwalk.RequestEncodingGzip, body: []byte(`{"a":1}`), wantEnc: ""},
 		{name: "brotli uses the caller compressor", enc: catwalk.RequestEncodingBrotli, rev: &reverseCompressor{enc: "x-reverse"}, body: big, wantEnc: "x-reverse", wantCalls: 1},
@@ -173,5 +173,28 @@ func TestSetCompressNilClient(t *testing.T) {
 	err := SetCompress(catwalk.Provider{ID: "p", RequestEncoding: catwalk.RequestEncodingGzip}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "nil") {
 		t.Errorf("gzip on a nil client: %v, want an error about a nil client", err)
+	}
+}
+
+// A client shared across providers must not keep gzipping for one that
+// declares no encoding.
+func TestSetCompressSwitchToPlainProvider(t *testing.T) {
+	big := []byte(`{"messages":"` + strings.Repeat("hello world ", 200) + `"}`)
+	srv, seen := compressServer(t)
+	c := &transport.Client{BaseURL: srv.URL}
+	if err := SetCompress(catwalk.Provider{ID: "zipped", RequestEncoding: catwalk.RequestEncodingGzip}, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := roundTrip(t, c, big, seen); got != "gzip" {
+		t.Fatalf("Content-Encoding %q, want gzip", got)
+	}
+	if err := SetCompress(catwalk.Provider{ID: "plain"}, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	if c.Compress != nil {
+		t.Errorf("compressor left on the client: %T", c.Compress)
+	}
+	if got := roundTrip(t, c, big, seen); got != "" {
+		t.Fatalf("plain provider got Content-Encoding %q", got)
 	}
 }

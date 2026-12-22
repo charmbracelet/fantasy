@@ -149,7 +149,7 @@ func testScope(*http.Request) string { return "acct" }
 type storeFunc func() DictStore
 
 func (f storeFunc) Get(k DictKey) ([]byte, bool) { return f().Get(k) }
-func (f storeFunc) Put(k DictKey, d []byte)      { f().Put(k, d) }
+func (f storeFunc) Put(k DictKey, d []byte) bool { return f().Put(k, d) }
 
 type statusRecorder struct {
 	http.ResponseWriter

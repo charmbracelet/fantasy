@@ -166,8 +166,8 @@ func TestCatalogReport(t *testing.T) {
 
 // TestCatalogClamp checks the clamp against every published model, with the
 // expected level derived from scale rather than from Effort: the highest
-// level a model lists is what Max must land on, its lowest is what an
-// unasked-for None must fall back to.
+// level a model lists is what Max must land on. None always succeeds on a
+// toggleable model; one that always thinks falls back to its lowest level.
 func TestCatalogClamp(t *testing.T) {
 	for _, p := range embedded.GetAll() {
 		for _, m := range p.Models {
@@ -201,9 +201,12 @@ func TestCatalogClamp(t *testing.T) {
 			if got, ok := Effort(m, fantasy.EffortMax); got != hi || !ok {
 				t.Errorf("%s/%s %v: Effort(Max) = %d, %v; want %d, true", p.ID, m.ID, levels, got, ok, hi)
 			}
-			wantOK := lo == fantasy.EffortNone
-			if got, ok := Effort(m, fantasy.EffortNone); got != lo || ok != wantOK {
-				t.Errorf("%s/%s %v: Effort(None) = %d, %v; want %d, %v", p.ID, m.ID, levels, got, ok, lo, wantOK)
+			wantNone, wantOK := lo, lo == fantasy.EffortNone
+			if m.Reasoning.Thinking == catwalk.ThinkingToggleable {
+				wantNone, wantOK = fantasy.EffortNone, true
+			}
+			if got, ok := Effort(m, fantasy.EffortNone); got != wantNone || ok != wantOK {
+				t.Errorf("%s/%s %v: Effort(None) = %d, %v; want %d, %v", p.ID, m.ID, levels, got, ok, wantNone, wantOK)
 			}
 			if got, ok := Effort(m, fantasy.EffortAuto); got != catalogDefault(t, m) || !ok {
 				t.Errorf("%s/%s %v: Effort(Default) = %d, %v; want %d, true", p.ID, m.ID, levels, got, ok, catalogDefault(t, m))

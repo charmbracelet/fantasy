@@ -65,8 +65,9 @@ func historyOf(parts []v2.Part) []v1.MessagePart {
 	return out
 }
 
-// TestRoundTrip: every recorded response survives v2 -> v1 -> v2 exactly
-// through the carrier, and its reasoning survives through v1's own typed
+// TestRoundTrip: every recorded response survives v2 -> v1 -> v2, its
+// reasoning and provider parts exactly through the carrier and the rest as
+// far as v1's fields go, and its reasoning survives through v1's own typed
 // metadata alone (the carrier removed, as after Crush stores it).
 func TestRoundTrip(t *testing.T) {
 	for _, rc := range reasoning {
@@ -100,20 +101,18 @@ func TestRoundTrip(t *testing.T) {
 							}
 							continue
 						}
-						if strip {
-							// v1's typed parts carry neither annotations nor
-							// ItemID; only the carrier (stripped here) does.
-							switch want.Kind {
-							case v2.PartText:
-								p := want
-								p.Annotations = nil
-								want = p
-							case v2.PartToolCall:
-								p, c := want, *want.ToolCall
-								c.ItemID = ""
-								p.ToolCall = &c
-								want = p
-							}
+						// v1's text and tool call parts carry neither
+						// annotations (output only) nor ItemID (never sent).
+						switch want.Kind {
+						case v2.PartText:
+							p := want
+							p.Annotations = nil
+							want = p
+						case v2.PartToolCall:
+							p, c := want, *want.ToolCall
+							c.ItemID = ""
+							p.ToolCall = &c
+							want = p
 						}
 						if want.Kind == v2.PartReasoning {
 							want.Reasoning.Producer = got.Reasoning.Producer // chat completions reasoning has no v1 type

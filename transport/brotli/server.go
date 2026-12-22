@@ -307,8 +307,7 @@ type storingWriter struct {
 func (s *storingWriter) WriteHeader(status int) {
 	if !s.wroteHeader && status >= 200 {
 		s.wroteHeader = true
-		if status < 300 {
-			s.store.Put(s.key, s.body)
+		if status < 300 && s.store.Put(s.key, s.body) {
 			s.Header().Set(HeaderStored, s.ack)
 		}
 	}

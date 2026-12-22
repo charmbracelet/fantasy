@@ -415,12 +415,14 @@ func quadratic(n int, run func(n int) func()) bool {
 	small, large := run(n), run(8*n)
 	a, b := timed(small), timed(large)
 	for range 20 {
-		if b < 30*a {
+		// Windows' system clock can read 0 for sub-millisecond runs; floor a
+		// so a 0ns measurement never trips b >= 30*0.
+		if b < 30*max(a, 500*time.Microsecond) {
 			return false
 		}
 		a, b = min(a, timed(small)), min(b, timed(large))
 	}
-	return b >= 30*a
+	return b >= 30*max(a, 500*time.Microsecond)
 }
 
 // TestToolNamesScale: noting the distinct tools of a history costs their

@@ -489,7 +489,7 @@ func TestServerStreamFailAndSticky(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(failPayload.Payload) != `{"message":"Too many requests","__type":"ThrottlingException"}` || failPayload.Type != "throttlingException" || !failPayload.Exception {
+	if string(failPayload.Payload) != `{"message":"rate limit error","__type":"ThrottlingException"}` || failPayload.Type != "throttlingException" || !failPayload.Exception {
 		t.Errorf("fail event %s %s", failPayload.Type, failPayload.Payload)
 	}
 	// Failed is sticky.
@@ -669,7 +669,7 @@ func TestEncodeErrorKinds(t *testing.T) {
 	}{
 		{fantasy.ErrUnknown, 500, "internalServerException", "upstream request failed"},
 		{fantasy.ErrAuth, 403, "AccessDeniedException", "auth error"},
-		{fantasy.ErrRateLimit, 429, "ThrottlingException", ""},
+		{fantasy.ErrRateLimit, 429, "ThrottlingException", "rate limit error"},
 		{fantasy.ErrQuota, 429, "ServiceQuotaExceededException", "quota error"},
 		{fantasy.ErrOverloaded, 503, "ServiceUnavailableException", "overloaded error"},
 		{fantasy.ErrTransient, 500, "ModelStreamErrorException", "upstream request failed"},

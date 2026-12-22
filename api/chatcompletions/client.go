@@ -22,7 +22,8 @@ type Call struct {
 	// Src is the request being sent, for typed options and tool specs. It
 	// must not be modified.
 	Src *fantasy.Request
-	// Request is the wire request converted from Src, before encoding.
+	// Request is the wire request converted from Src, before encoding. Its
+	// Extra is never nil in Prepare, which may add to it.
 	Request *Request
 	// Header holds every header the request will carry except
 	// Content-Type and what Transport.Auth adds: Accept, then
@@ -95,6 +96,8 @@ type Client struct {
 	// are laid over them field by field: a non-zero field replaces the
 	// default, Extra merges with the request's keys winning, and a zero
 	// field keeps the default.
+	// An Extra member here gives way to a field the request sets for the same
+	// wire member.
 	Options Options
 }
 
@@ -133,6 +136,9 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		w.StreamOptions = &StreamOptions{IncludeUsage: true}
 		call := Call{Src: req, Request: w, Header: c.header(req), Path: DefaultPath}
 		if c.Adapter.Prepare != nil {
+			if w.Extra == nil {
+				w.Extra = map[string]jsontext.Value{} // for Prepare to add to
+			}
 			if err := c.Adapter.Prepare(ctx, &call); err != nil {
 				yield(fantasy.Event{}, wire.PrepareError(API, err))
 				return

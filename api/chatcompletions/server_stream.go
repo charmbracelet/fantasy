@@ -266,6 +266,22 @@ func (e *StreamEncoder) flushToolArguments(p *partState, call *fantasy.ToolCall)
 // finish_reason:length so the receiver retains its partial arguments
 // instead of trying to run them.
 func (e *StreamEncoder) finish(ev fantasy.Event) error {
+	total := e.usage
+	if ev.Usage != nil {
+		total = total.Merge(*ev.Usage)
+	}
+	var usage *Usage
+	if e.opts.Usage != UsageOmit {
+		// Encoded once ahead: a usage that cannot be (an invalid UsageExtra
+		// value) is refused while the stream is still open for Fail, not
+		// after the finish chunk, which would leave it without its [DONE].
+		u := e.opts.usage(total)
+		en := enc{Enc: jsonw.Enc{B: e.buf[:0]}}
+		if en.serverUsage(&u); en.Err != nil {
+			return en.Err
+		}
+		usage = &u
+	}
 	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
 	for _, p := range e.order {
 		if err := e.flushHeld(p); err != nil {
@@ -276,20 +292,15 @@ func (e *StreamEncoder) finish(ev fantasy.Event) error {
 	if e.truncated {
 		finish = "length"
 	}
-	if ev.Usage != nil {
-		e.usage = e.usage.Merge(*ev.Usage)
-	}
 	last := &serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{}, finish: finish, hasFinish: true}
 	if e.opts.Usage == UsageOnFinish {
-		u := e.opts.usage(e.usage)
-		last.usage = &u
+		last.usage = usage
 	}
 	if err := e.chunk(last); err != nil {
 		return err
 	}
 	if e.opts.Usage == UsageTrailing {
-		u := e.opts.usage(e.usage)
-		if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, usage: &u, noChoices: true}); err != nil {
+		if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, usage: usage, noChoices: true}); err != nil {
 			return err
 		}
 	}
@@ -314,7 +325,7 @@ func (e *StreamEncoder) Fail(err error) error {
 // Flush flushes the underlying writer when it supports either Flush() or
 // Flush() error. sse.Writer already flushes a Flush()-style writer after each
 // event; calling Flush explicitly is safe for buffered adapters.
-func (e *StreamEncoder) Flush() error { return e.flush.Flush() }
+func (e *StreamEncoder) Flush() error { return e.wrote(e.flush.Flush()) }
 
 func (e *StreamEncoder) done() error { return e.write(e.sse.Event("", []byte("[DONE]"))) }
 
@@ -331,13 +342,22 @@ func (e *StreamEncoder) chunk(c *serverChunk) error {
 	return err
 }
 
+// write finishes an event the sse.Writer wrote with err. It handles Flush();
+// the error-returning variant is ours to flush after every event as well.
 func (e *StreamEncoder) write(err error) error {
-	if err != nil {
-		return err
+	if err == nil {
+		err = e.flush.AfterEvent()
 	}
-	// sse.Writer handles Flush(); the error-returning variant is ours to
-	// flush after every event as well.
-	return e.flush.AfterEvent()
+	return e.wrote(err)
+}
+
+// wrote records a failed write or flush as a failed stream: part of a frame
+// may be out, and a later event would be appended to it.
+func (e *StreamEncoder) wrote(err error) error {
+	if err != nil {
+		e.state = servercodec.Failed
+	}
+	return err
 }
 
 type serverChunk struct {
@@ -463,10 +483,9 @@ func serverError(err error) (ErrorBody, int) {
 	body := ErrorBody{Message: "internal server error"}
 	if err != nil {
 		body.Message = ""
-		var fe *fantasy.Error
-		if errors.As(err, &fe) && fe != nil {
-			body.Message = wire.PublicMessage(kind, fe)
-			body.Code, body.Param = fe.Code, fe.Param
+		// A code or param of any other kind may name the upstream too.
+		if fe := wire.OuterError(err); wire.Public(kind, fe) {
+			body.Message, body.Code, body.Param = fe.Message, fe.Code, fe.Param
 		}
 	}
 	status := 500

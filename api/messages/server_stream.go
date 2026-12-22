@@ -645,7 +645,7 @@ func (e *StreamEncoder) Fail(err error) error {
 }
 
 // Flush flushes the underlying writer when it has a Flush method.
-func (e *StreamEncoder) Flush() error { return e.flush.Flush() }
+func (e *StreamEncoder) Flush() error { return e.wrote(e.flush.Flush()) }
 
 // encoder starts one event in the reused buffer.
 func (e *StreamEncoder) encoder() *enc {
@@ -663,15 +663,23 @@ func (e *StreamEncoder) commit(name string, en *enc) error {
 	// sse.Event copies its data before it returns, so the JSON buffer is
 	// free: keep it, with its grown capacity, for the next event.
 	e.buf = en.B[:0]
-	if err := e.sse.Event(name, en.B); err != nil {
-		return err
-	}
-	return e.flush.AfterEvent()
+	return e.write(e.sse.Event(name, en.B))
 }
 
+// write finishes an event the sse.Writer wrote with err, flushing a writer
+// with a Flush() error method.
 func (e *StreamEncoder) write(err error) error {
-	if err != nil {
-		return err
+	if err == nil {
+		err = e.flush.AfterEvent()
 	}
-	return e.flush.AfterEvent()
+	return e.wrote(err)
+}
+
+// wrote records a failed write or flush as a failed stream: part of a frame
+// may be out, and a later event would be appended to it.
+func (e *StreamEncoder) wrote(err error) error {
+	if err != nil {
+		e.state = servercodec.Failed
+	}
+	return err
 }

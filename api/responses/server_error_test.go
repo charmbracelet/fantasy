@@ -20,7 +20,7 @@ func TestEncodeErrorKinds(t *testing.T) {
 	}{
 		{fantasy.ErrUnknown, 500, "server_error", "server_error", "upstream request failed"},
 		{fantasy.ErrAuth, 401, "invalid_request_error", "invalid_api_key", "auth error"},
-		{fantasy.ErrRateLimit, 429, "rate_limit_exceeded", "rate_limit_exceeded", ""},
+		{fantasy.ErrRateLimit, 429, "rate_limit_exceeded", "rate_limit_exceeded", "rate limit error"},
 		{fantasy.ErrQuota, 429, "insufficient_quota", "insufficient_quota", "quota error"},
 		{fantasy.ErrOverloaded, 503, "server_error", "server_is_overloaded", "overloaded error"},
 		{fantasy.ErrTransient, 500, "server_error", "server_error", "upstream request failed"},
@@ -37,25 +37,31 @@ func TestEncodeErrorKinds(t *testing.T) {
 			if status != tc.status {
 				t.Fatalf("EncodeError = status %d", status)
 			}
-			want := tc.msg
+			want, param := tc.msg, "" // a redacted kind loses its param too
 			if want == "" {
-				want = `bad "thing"`
+				want, param = `bad "thing"`, "model"
 			}
 			wire := parseError(body)
-			if wire.Message != want || wire.Param != "model" || wire.Type != tc.typ || wire.Code != tc.code {
+			if wire.Message != want || wire.Param != param || wire.Type != tc.typ || wire.Code != tc.code {
 				t.Fatalf("body %s parsed as %+v", body, wire)
 			}
 		})
 	}
 }
 
-func TestEncodeErrorPreservesCodeAndPlainError(t *testing.T) {
+func TestEncodeErrorCodeAndPlainError(t *testing.T) {
+	// A code the client reads the kind from is kept; any other gives way to
+	// the API's own for the kind.
+	_, _, body := EncodeError(&fantasy.Error{Kind: fantasy.ErrContextOverflow, Code: "string_above_max_length", Message: "bad"})
+	if wire := parseError(body); wire.Code != "string_above_max_length" {
+		t.Fatalf("%+v", wire)
+	}
 	status, _, body := EncodeError(&fantasy.Error{Kind: fantasy.ErrInvalidRequest, Code: "custom", Message: "bad"})
 	if status != 400 {
 		t.Fatal(status)
 	}
 	wire := parseError(body)
-	if wire.Code != "custom" || wire.Type != "invalid_request_error" {
+	if wire.Code != "invalid_request_error" || wire.Type != "invalid_request_error" {
 		t.Fatalf("%+v", wire)
 	}
 	// A plain error's text stays inside the gateway.

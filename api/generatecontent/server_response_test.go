@@ -28,7 +28,7 @@ func TestServerEncodeError(t *testing.T) {
 	}{
 		"unknown":            {fantasy.ErrUnknown, 500, "INTERNAL", "upstream request failed"},
 		"auth":               {fantasy.ErrAuth, 401, "UNAUTHENTICATED", "API key not valid. Please pass a valid API key."},
-		"rate_limit":         {fantasy.ErrRateLimit, 429, "RESOURCE_EXHAUSTED", `bad "thing"`},
+		"rate_limit":         {fantasy.ErrRateLimit, 429, "RESOURCE_EXHAUSTED", "the rate limit for this model was exceeded; retry later"},
 		"quota":              {fantasy.ErrQuota, 429, "RESOURCE_EXHAUSTED", "the quota for this model was exceeded"},
 		"overloaded":         {fantasy.ErrOverloaded, 503, "UNAVAILABLE", "the model is overloaded. Please try again later."},
 		"transient":          {fantasy.ErrTransient, 500, "INTERNAL", "upstream request failed"},

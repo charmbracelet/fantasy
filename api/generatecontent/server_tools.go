@@ -142,7 +142,7 @@ func (d *requestDecoder) legacySchema(where string, v jsontext.Value) jsontext.V
 		return nil
 	}
 	var e jsonw.Enc
-	d.legacyWrite(where, reqdec.Sub(v), &e, 0)
+	d.legacyWrite(where, reqdec.Sub(v), &e, 0, false)
 	if d.Err != nil {
 		return nil
 	}
@@ -162,7 +162,11 @@ const schemaMaxDepth = 64
 //
 // Members keep their order. nullable: true may follow the type it changes,
 // so the type is written plain and respelled in place when the object ends.
-func (d *requestDecoder) legacyWrite(where string, dec *jsontext.Decoder, e *jsonw.Enc, depth int) {
+//
+// names marks the value of a keyword that maps names to schemas
+// (properties, $defs): its members are not keywords, so a property called
+// "type" or "nullable" is one like any other.
+func (d *requestDecoder) legacyWrite(where string, dec *jsontext.Decoder, e *jsonw.Enc, depth int, names bool) {
 	if depth >= schemaMaxDepth {
 		d.Fail(where, "the schema is nested too deeply")
 		return
@@ -184,6 +188,14 @@ func (d *requestDecoder) legacyWrite(where string, dec *jsontext.Decoder, e *jso
 				return
 			}
 			name := t.String()
+			if names {
+				o.Key(name)
+				d.legacyWrite(where+"."+name, dec, e, depth+1, false)
+				if d.Err != nil {
+					return
+				}
+				continue
+			}
 			if name == "nullable" {
 				switch dec.PeekKind() {
 				case 't':
@@ -225,7 +237,22 @@ func (d *requestDecoder) legacyWrite(where string, dec *jsontext.Decoder, e *jso
 				}
 			}
 			o.Key(name)
-			d.legacyWrite(where+"."+name, dec, e, depth+1)
+			names := false
+			switch name {
+			case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies":
+				names = true
+			case "default", "example", "examples", "enum", "const", "dependentRequired":
+				// Data, not schemas: an object in it may have members named
+				// like keywords.
+				v, rerr := dec.ReadValue()
+				if rerr != nil {
+					d.ReadErr(rerr)
+					return
+				}
+				e.Raw(v)
+				continue
+			}
+			d.legacyWrite(where+"."+name, dec, e, depth+1, names)
 			if d.Err != nil {
 				return
 			}
@@ -259,7 +286,7 @@ func (d *requestDecoder) legacyWrite(where string, dec *jsontext.Decoder, e *jso
 			if i > 0 {
 				e.B = append(e.B, ',')
 			}
-			d.legacyWrite(where+"["+strconv.Itoa(i)+"]", dec, e, depth+1)
+			d.legacyWrite(where+"["+strconv.Itoa(i)+"]", dec, e, depth+1, false)
 			if d.Err != nil {
 				return
 			}

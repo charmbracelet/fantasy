@@ -20,7 +20,7 @@ func TestEncodeErrorKinds(t *testing.T) {
 	}{
 		{fantasy.ErrUnknown, 500, "server_error", "upstream request failed"},
 		{fantasy.ErrAuth, 401, "authentication_error", "authentication error"},
-		{fantasy.ErrRateLimit, 429, "rate_limit_exceeded", ""},
+		{fantasy.ErrRateLimit, 429, "rate_limit_exceeded", "rate limit exceeded"},
 		{fantasy.ErrQuota, 429, "insufficient_quota", "insufficient quota"},
 		{fantasy.ErrOverloaded, 503, "overloaded_error", "overloaded error"},
 		{fantasy.ErrTransient, 500, "server_error", "upstream request failed"},
@@ -37,12 +37,12 @@ func TestEncodeErrorKinds(t *testing.T) {
 			if status != tc.status {
 				t.Fatalf("EncodeError = status %d", status)
 			}
-			want := tc.msg
+			want, param := tc.msg, "" // a redacted kind loses its param too
 			if want == "" {
-				want = `bad "thing"`
+				want, param = `bad "thing"`, "model"
 			}
 			wire, ok := parseErrorBody(body)
-			if !ok || wire.Message != want || wire.Param != "model" || wire.Type != tc.typ {
+			if !ok || wire.Message != want || wire.Param != param || wire.Type != tc.typ {
 				t.Fatalf("body %s parsed as %+v, %v", body, wire, ok)
 			}
 			classified := chunkError(&wire, body)

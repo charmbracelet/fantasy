@@ -64,13 +64,20 @@ func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param,
 // (wire.Options).
 func options(r *fantasy.Request, defaults *Options) *Options {
 	return wire.Options(r, defaults, func(own, defaults *Options) {
+		// Extra first: it reads which fields the request itself set.
+		capped := own.MaxCompletionTokens && r.MaxTokens != 0 // it picks the cap's name
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra,
+			wire.Typed(capped, "max_tokens"),
+			wire.Typed(capped, "max_completion_tokens"),
+			wire.Typed(own.StrictTools != nil && len(r.Tools) > 0, "tools"),
+			wire.Typed(own.StrictOutput != nil && r.Output != nil, "response_format"),
+			wire.Typed(own.User != "", "user"))
 		own.MaxCompletionTokens = own.MaxCompletionTokens || defaults.MaxCompletionTokens
 		own.ReplayReasoning = own.ReplayReasoning || defaults.ReplayReasoning
 		own.ReasoningTags = cmp.Or(own.ReasoningTags, defaults.ReasoningTags)
 		own.StrictTools = cmp.Or(own.StrictTools, defaults.StrictTools)
 		own.StrictOutput = cmp.Or(own.StrictOutput, defaults.StrictOutput)
 		own.User = cmp.Or(own.User, defaults.User)
-		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
 	})
 }
 

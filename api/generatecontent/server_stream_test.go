@@ -107,7 +107,7 @@ func TestServerStreamFailKinds(t *testing.T) {
 			noRetry bool   // the client must not retry the request
 			msg     string // what the wire carries: the provider's or the generic text
 		}{
-			"rate limit": {fantasy.ErrRateLimit, false, "busy"},
+			"rate limit": {fantasy.ErrRateLimit, false, "the rate limit for this model was exceeded; retry later"},
 			"quota":      {fantasy.ErrQuota, true, "the quota for this model was exceeded"},
 			"canceled":   {fantasy.ErrCanceled, true, "request cancelled by the client"},
 			"overloaded": {fantasy.ErrOverloaded, false, "the model is overloaded. Please try again later."},

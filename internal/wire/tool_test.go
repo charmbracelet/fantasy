@@ -250,3 +250,19 @@ func TestDataURI(t *testing.T) {
 		t.Errorf("empty data URI: %q", got)
 	}
 }
+
+// TestMergeExtraTyped: a member the request sets through a typed field drops
+// the client's Extra of that name, not the request's own, and writes to
+// neither map.
+func TestMergeExtraTyped(t *testing.T) {
+	def := map[string]jsontext.Value{"a": jsontext.Value("1"), "b": jsontext.Value("1"), "c": jsontext.Value("1")}
+	own := map[string]jsontext.Value{"b": jsontext.Value("2")}
+	got := MergeExtra(own, def, Typed(true, "a"), Typed(true, "b"), Typed(false, "c"))
+	want := map[string]jsontext.Value{"b": jsontext.Value("2"), "c": jsontext.Value("1")}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if len(def) != 3 || len(own) != 1 {
+		t.Errorf("an input was written to: %v %v", def, own)
+	}
+}

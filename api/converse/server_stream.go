@@ -161,8 +161,7 @@ func (e *StreamEncoder) contract(err error) error {
 	if err == nil || e.invalid != nil {
 		return err
 	}
-	var fe *fantasy.Error
-	if errors.As(err, &fe) && fe != nil && fe.Kind == fantasy.ErrInvalidRequest {
+	if fe, _ := errors.AsType[*fantasy.Error](err); fe != nil && fe.Kind == fantasy.ErrInvalidRequest {
 		e.invalid = err
 	}
 	return err

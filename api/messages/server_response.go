@@ -246,10 +246,8 @@ func EncodeError(err error) (status int, header http.Header, body []byte) {
 func serverError(err error) (ErrorDetail, int) {
 	kind := fantasy.KindOf(err)
 	d := ErrorDetail{}
-	var fe *fantasy.Error
-	if errors.As(err, &fe) && fe != nil {
-		d.Message = wire.PublicMessage(kind, fe)
-	}
+	fe := wire.OuterError(err)
+	d.Message = wire.PublicMessage(kind, fe)
 	var status int
 	status, d.Type = 500, "api_error"
 	switch kind {
@@ -301,8 +299,7 @@ func serverError(err error) (ErrorDetail, int) {
 }
 
 func requestIDOf(err error) string {
-	var fe *fantasy.Error
-	if errors.As(err, &fe) && fe != nil {
+	if fe := wire.OuterError(err); fe != nil {
 		return fe.RequestID
 	}
 	return ""

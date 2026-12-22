@@ -148,10 +148,7 @@ func EncodeError(err error) (status int, header http.Header, body []byte) {
 func serverError(err error) (serverErr, int) {
 	kind := fantasy.KindOf(err)
 	d := serverErr{}
-	var fe *fantasy.Error
-	if errors.As(err, &fe) && fe != nil {
-		d.Message = wire.PublicMessage(kind, fe)
-	}
+	d.Message = wire.PublicMessage(kind, wire.OuterError(err))
 	status := 500
 	d.Type = "internalServerException"
 	switch kind {

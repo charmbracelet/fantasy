@@ -38,7 +38,9 @@ type EncodeOptions struct {
 	// UsageExtra, when set, returns extra members for the usage object,
 	// computed from the final usage: a cost, a remaining balance. A key
 	// replaces the modeled member of the same name (cost included); a nil or
-	// empty value deletes it.
+	// empty value deletes it. A value that is not JSON fails the encoding; a
+	// stream's EventFinish then returns the error with the stream still open,
+	// for Fail to end.
 	UsageExtra func(fantasy.Usage) map[string]jsontext.Value
 }
 
@@ -127,9 +129,8 @@ func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) 
 
 // EncodeError returns an OpenAI error response: the HTTP status implied by
 // fantasy.KindOf, a header holding Retry-After when err says how long to
-// wait, and the body. It preserves code and param from a fantasy.Error, and
-// its message only for a kind about the client's own request
-// (wire.PublicMessage); other messages may name the gateway's account or
+// wait, and the body. It keeps the message, code and param of a fantasy.Error
+// only for a kind about the client's own request (wire.Public); others may name the gateway's account or
 // upstream and are replaced by a generic one.
 func EncodeError(err error) (status int, header http.Header, body []byte) {
 	wire, status := serverError(err)

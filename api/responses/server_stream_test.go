@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // serverTextEvents is a minimal text reply as a model's stream reports it.
@@ -339,15 +340,13 @@ func TestServerStreamDisconnect(t *testing.T) {
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "gpt-x"}}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("Start on a closed connection: %v", err)
 	}
-	if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}}); err != nil {
-		t.Fatal(err)
-	}
-	for name, f := range map[string]func() error{
-		"text":   func() error { return e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"}) },
-		"finish": func() error { return e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}) },
+	// The failure is sticky: later calls do not retry the writer.
+	for _, ev := range []fantasy.Event{
+		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	} {
-		if err := f(); !errors.Is(err, io.ErrClosedPipe) {
-			t.Errorf("%s on a closed connection: %v", name, err)
+		if err := e.Event(ev); !errors.Is(err, servercodec.ErrStreamFailed) {
+			t.Errorf("%v after a failed write: %v", ev.Kind, err)
 		}
 	}
 }

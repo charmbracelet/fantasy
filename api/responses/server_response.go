@@ -214,9 +214,10 @@ func (e *enc) serverUsage(u *Usage) {
 
 // EncodeError returns an OpenAI error reply: the HTTP status implied by
 // fantasy.KindOf, a header holding Retry-After when err says how long to
-// wait, and the body. The code and param of a *fantasy.Error are kept, and
-// its message only for a kind about the client's own request
-// (wire.PublicMessage); any other error text (account and upstream details,
+// wait, and the body. The message and param of a *fantasy.Error are kept only
+// for a kind about the client's own request (wire.Public), and its code only
+// when a Responses client reads that kind from it; otherwise the code is the
+// API's own for the kind, so an error of any upstream keeps its kind. Any other error text (account and upstream details,
 // dial addresses, URLs with credentials, causes) stays inside the gateway.
 func EncodeError(err error) (status int, header http.Header, body []byte) {
 	d, status := serverError(err)
@@ -242,9 +243,13 @@ func EncodeError(err error) (status int, header http.Header, body []byte) {
 func serverError(err error) (ErrorBody, int) {
 	kind := fantasy.KindOf(err)
 	body := ErrorBody{}
-	var fe *fantasy.Error
-	if errors.As(err, &fe) && fe != nil {
-		body.Message, body.Code, body.Param = wire.PublicMessage(kind, fe), fe.Code, fe.Param
+	if fe := wire.OuterError(err); wire.Public(kind, fe) {
+		body.Message, body.Param = fe.Message, fe.Param
+		// Another API's code (ValidationException) means nothing to a
+		// Responses client, which reads the kind from the code.
+		if k, ok := codeKind(fe.Code); ok && k == kind {
+			body.Code = fe.Code
+		}
 	}
 	code := "server_error"
 	status := 500

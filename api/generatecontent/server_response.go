@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -397,9 +398,7 @@ func serverStatus(err error) Status {
 	}
 	// The message is the provider's own text, from the outermost *Error,
 	// when it is one the client may see.
-	var outer *fantasy.Error
-	errors.As(err, &outer)
-	own, msg := statusMessage(kind, st.Code), wire.PublicMessage(kind, outer)
+	own, msg := statusMessage(kind, st.Code), wire.PublicMessage(kind, wire.OuterError(err))
 	switch {
 	case msg == "":
 		st.Message = own
@@ -417,12 +416,16 @@ func serverStatus(err error) Status {
 const quotaFailureDetail = `{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel"}]}`
 
 // retryInfoDetail is a RetryInfo detail, the API's own carrier of how
-// long to wait before a retry.
+// long to wait before a retry. A protobuf duration is decimal seconds with
+// at most nine fractional digits ("0.5s", "90s"), which neither
+// time.Duration.String nor a float's shortest spelling keeps to.
 func retryInfoDetail(d time.Duration) jsontext.Value {
+	secs := strconv.FormatFloat(d.Seconds(), 'f', 9, 64)
+	secs = strings.TrimRight(strings.TrimRight(secs, "0"), ".")
 	var e enc
 	o := e.Object(nil)
 	o.StrAlways("@type", "type.googleapis.com/google.rpc.RetryInfo")
-	o.StrAlways("retryDelay", d.String())
+	o.StrAlways("retryDelay", secs+"s")
 	o.End()
 	return jsontext.Value(e.B)
 }

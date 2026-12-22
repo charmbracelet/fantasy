@@ -82,6 +82,19 @@ func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param,
 // (wire.Options).
 func options(r *fantasy.Request, defaults *Options) *Options {
 	return wire.Options(r, defaults, func(own, defaults *Options) {
+		// Extra first: it reads which fields the request itself set.
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra,
+			wire.Typed(own.Store != nil, "store"),
+			wire.Typed(own.PreviousResponseID != "", "previous_response_id"),
+			wire.Typed(own.Include != nil, "include"),
+			wire.Typed(own.Effort != "" || own.ReasoningSummary != "" && (r.Reasoning != nil || defaults.Effort != ""), "reasoning"),
+			wire.Typed(own.Verbosity != "" || own.StrictOutput != nil && r.Output != nil, "text"),
+			wire.Typed(own.MaxToolCalls != 0, "max_tool_calls"),
+			wire.Typed(own.User != "", "user"),
+			wire.Typed(own.SafetyIdentifier != "", "safety_identifier"),
+			wire.Typed(own.PromptCacheKey != "", "prompt_cache_key"),
+			wire.Typed(own.ServiceTier != "", "service_tier"),
+			wire.Typed(own.Tools != nil || own.StrictTools != nil && len(r.Tools) > 0, "tools"))
 		own.SystemRole = cmp.Or(own.SystemRole, defaults.SystemRole)
 		own.Store = cmp.Or(own.Store, defaults.Store)
 		own.PreviousResponseID = cmp.Or(own.PreviousResponseID, defaults.PreviousResponseID)
@@ -102,7 +115,6 @@ func options(r *fantasy.Request, defaults *Options) *Options {
 		if own.Tools == nil {
 			own.Tools = defaults.Tools
 		}
-		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
 	})
 }
 

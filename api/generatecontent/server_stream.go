@@ -320,6 +320,9 @@ func (e *StreamEncoder) textChunk(s string) error {
 func (e *StreamEncoder) finish(ev fantasy.Event) error {
 	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
 	for _, i := range e.order {
+		if e.truncated {
+			break // nothing may follow the cut call, a held half rune included
+		}
 		if err := e.flushHeld(e.parts[i]); err != nil {
 			return err
 		}
@@ -384,7 +387,7 @@ func (e *StreamEncoder) Flush() error { return e.flush.Flush() }
 // reads a call as Invalid only when the finish reason follows it, so a
 // later part would make it a call to run.
 func (e *StreamEncoder) chunk(text string, part []byte, finish, finishMessage string) error {
-	if part != nil && e.truncated {
+	if e.truncated && (part != nil || text != "") {
 		return e.invalid("a tool call cut off by max tokens must be the last part")
 	}
 	en := &e.chunkEnc

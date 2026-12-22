@@ -44,6 +44,11 @@ func (*Options) API() string { return API }
 // the API refuses both: a request that gives either replaces both.
 func options(r *fantasy.Request, defaults *Options) *Options {
 	return wire.Options(r, defaults, func(own, defaults *Options) {
+		// Extra first: it reads which fields the request itself set.
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra,
+			wire.Typed(own.ThinkingLevel != "" || own.ThinkingBudget != nil || own.HideThoughts && r.Reasoning != nil, "generationConfig"),
+			wire.Typed(own.CachedContent != "", "cachedContent"),
+			wire.Typed(own.Tools != nil, "tools"))
 		if own.ThinkingLevel == "" && own.ThinkingBudget == nil {
 			own.ThinkingLevel, own.ThinkingBudget = defaults.ThinkingLevel, defaults.ThinkingBudget
 		}
@@ -52,7 +57,6 @@ func options(r *fantasy.Request, defaults *Options) *Options {
 		if own.Tools == nil {
 			own.Tools = defaults.Tools
 		}
-		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
 	})
 }
 

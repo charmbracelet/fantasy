@@ -182,10 +182,7 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		if !e.started {
 			return nil
 		}
-		if err := e.sse.Comment("keepalive"); err != nil {
-			return err
-		}
-		return e.flush.AfterEvent()
+		return e.write(e.sse.Comment("keepalive"))
 	case fantasy.EventFinish:
 		return e.finish(ev)
 	}
@@ -594,7 +591,7 @@ func (e *StreamEncoder) Fail(err error) error {
 
 // Flush flushes the underlying writer when it supports either Flush() or
 // Flush() error.
-func (e *StreamEncoder) Flush() error { return e.flush.Flush() }
+func (e *StreamEncoder) Flush() error { return e.wrote(e.flush.Flush()) }
 
 // emit writes one event, named by its type, with its sequence number; f
 // adds the other members. The buffer is reused for every event.
@@ -609,13 +606,28 @@ func (e *StreamEncoder) emit(typ string, f func(en *enc, o *jsonw.Obj)) error {
 		e.buf = en.B[:0]
 		return en.Err
 	}
-	err := e.sse.Event(typ, en.B)
+	err := e.write(e.sse.Event(typ, en.B))
 	e.buf = en.B[:0]
-	if err != nil {
-		return err
-	}
 	e.seq++
-	return e.flush.AfterEvent()
+	return err
+}
+
+// write finishes an event the sse.Writer wrote with err, flushing a writer
+// with a Flush() error method.
+func (e *StreamEncoder) write(err error) error {
+	if err == nil {
+		err = e.flush.AfterEvent()
+	}
+	return e.wrote(err)
+}
+
+// wrote records a failed write or flush as a failed stream: part of a frame
+// may be out, and a later event would be appended to it.
+func (e *StreamEncoder) wrote(err error) error {
+	if err != nil {
+		e.state = servercodec.Failed
+	}
+	return err
 }
 
 // locate writes the item and output index members of a per-item event.

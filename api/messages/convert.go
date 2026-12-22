@@ -74,6 +74,14 @@ func cacheControl(h *fantasy.CacheHint) *CacheControl {
 // (wire.Options).
 func options(r *fantasy.Request, defaults *Options) *Options {
 	return wire.Options(r, defaults, func(own, defaults *Options) {
+		// Extra first: it reads which fields the request itself set.
+		// The thinking fields say nothing without Request.Reasoning.
+		adaptive := own.AdaptiveThinking && r.Reasoning != nil
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra,
+			wire.Typed(adaptive || own.ThinkingDisplay != "" && r.Reasoning != nil, "thinking"),
+			wire.Typed(adaptive && effortLevel(r.Reasoning.Effort) != "", "output_config"),
+			wire.Typed(own.User != "", "metadata"),
+			wire.Typed(own.Tools != nil, "tools"))
 		if own.Betas == nil {
 			own.Betas = defaults.Betas
 		}
@@ -83,7 +91,6 @@ func options(r *fantasy.Request, defaults *Options) *Options {
 		if own.Tools == nil {
 			own.Tools = defaults.Tools
 		}
-		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
 	})
 }
 

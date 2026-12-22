@@ -132,8 +132,10 @@ func effortLevel(e fantasy.Effort) string {
 // (wire.Options).
 func options(r *fantasy.Request, defaults *Options) *Options {
 	return wire.Options(r, defaults, func(own, defaults *Options) {
+		// Extra first: it reads which fields the request itself set.
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra,
+			wire.Typed(len(own.AdditionalModelRequestFields) > 0, "additionalModelRequestFields"))
 		own.AdditionalModelRequestFields = wire.MergeExtra(own.AdditionalModelRequestFields, defaults.AdditionalModelRequestFields)
-		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
 	})
 }
 

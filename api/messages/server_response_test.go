@@ -268,7 +268,7 @@ func TestEncodeErrorKinds(t *testing.T) {
 	}{
 		{fantasy.ErrUnknown, 500, "api_error", "upstream request failed"},
 		{fantasy.ErrAuth, 401, "authentication_error", "authentication error"},
-		{fantasy.ErrRateLimit, 429, "rate_limit_error", ""},
+		{fantasy.ErrRateLimit, 429, "rate_limit_error", "rate limit error"},
 		{fantasy.ErrQuota, 400, "billing_error", "billing error"},
 		{fantasy.ErrOverloaded, 529, "overloaded_error", "overloaded error"},
 		{fantasy.ErrTransient, 500, "api_error", "upstream request failed"},

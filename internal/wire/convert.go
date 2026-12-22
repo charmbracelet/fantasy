@@ -25,7 +25,8 @@ func Invalid(api, param, msg string) *fantasy.Error {
 // client's, with every non-zero field of the request's own option value
 // laid over them, which fill does by setting each field that is zero in own
 // (a copy) from defaults. A map field (Extra) is merged instead, the
-// request's keys winning (MergeExtra). A zero field keeps the default, so a
+// request's keys winning (MergeExtra), and a field the request sets also
+// beats the client's Extra member of the same wire name. A zero field keeps the default, so a
 // request cannot unset one; a non-nil empty slice is not zero and does
 // replace it. The result may be defaults or the request's option itself:
 // read-only, like both.
@@ -51,14 +52,28 @@ func Options[E any, T interface {
 }
 
 // MergeExtra is defaults with own's members laid over them, writing to
-// neither.
-func MergeExtra(own, defaults map[string]jsontext.Value) map[string]jsontext.Value {
+// neither. typed names the members the request sets through its own typed
+// option fields (Typed): the client's Extra gives way there, since an Extra
+// member replaces a modeled one and would beat the request's own setting.
+func MergeExtra(own, defaults map[string]jsontext.Value, typed ...string) map[string]jsontext.Value {
 	if len(defaults) == 0 {
 		return own
 	}
 	m := maps.Clone(defaults)
+	for _, k := range typed {
+		delete(m, k)
+	}
 	maps.Copy(m, own)
 	return m
+}
+
+// Typed is the wire member name for MergeExtra when the request's own option
+// field sets it, and "" otherwise.
+func Typed(set bool, name string) string {
+	if set {
+		return name
+	}
+	return ""
 }
 
 // CheckReasoning refuses thinking that is turned off and given a budget:

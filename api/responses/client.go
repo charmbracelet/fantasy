@@ -23,7 +23,8 @@ const (
 type Call struct {
 	// Src is the caller's request, for typed options; do not modify it.
 	Src *fantasy.Request
-	// Request is the wire request converted from Src.
+	// Request is the wire request converted from Src. Its Extra is never
+	// nil in Prepare, which may add to it.
 	Request *Request
 	// Header holds every header to be sent, the client's included, under
 	// canonical keys; deleting one keeps it off the wire.
@@ -65,6 +66,8 @@ type Client struct {
 	// are laid over them field by field: a non-zero field replaces the
 	// default, Extra merges with the request's keys winning, and a zero
 	// field keeps the default.
+	// An Extra member here gives way to a field the request sets for the same
+	// wire member.
 	Options Options
 }
 
@@ -130,6 +133,9 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	wire.MergeHeader(h, tc.Header, req.Header)
 	call := Call{Src: req, Request: w, Header: h, Path: DefaultPath}
 	if c.Adapter.Prepare != nil {
+		if w.Extra == nil {
+			w.Extra = map[string]jsontext.Value{} // for Prepare to add to
+		}
 		if err := c.Adapter.Prepare(ctx, &call); err != nil {
 			return nil, wire.PrepareError(API, err)
 		}

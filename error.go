@@ -69,7 +69,12 @@ type Error struct {
 	Cause      error
 }
 
+// Error describes the failure. Like Unwrap, Is and Retryable it takes a nil
+// *Error, which an error interface can hold without being nil itself.
 func (e *Error) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
 	msg := e.Message
 	if msg == "" && e.Cause != nil {
 		msg = e.Cause.Error()
@@ -87,17 +92,25 @@ func (e *Error) Error() string {
 	return s + ": " + msg
 }
 
-func (e *Error) Unwrap() error { return e.Cause }
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
 
 // Is reports whether target is the ErrorKind of e, so errors.Is(err,
 // fantasy.ErrRateLimit) works on wrapped errors.
 func (e *Error) Is(target error) bool {
 	k, ok := target.(ErrorKind)
-	return ok && e.Kind == k
+	return ok && e != nil && e.Kind == k
 }
 
 // Retryable reports whether the same request may succeed later.
 func (e *Error) Retryable() bool {
+	if e == nil {
+		return false
+	}
 	switch e.Kind {
 	case ErrRateLimit, ErrOverloaded, ErrTransient:
 		return true
@@ -142,7 +155,8 @@ func KindOf(err error) ErrorKind {
 const maxChain = 64
 
 // eachError calls fn on every error in err's chain, nearest first, until fn
-// returns true. A chain that loops back on itself is cut off after
+// returns true. A nil *Error is no error and is skipped, so fn never sees
+// one. A chain that loops back on itself is cut off after
 // maxChain errors, unlike errors.Is, which does not terminate on one.
 func eachError(err error, fn func(error) bool) {
 	queue := make([]error, 0, 4)
@@ -150,7 +164,7 @@ func eachError(err error, fn func(error) bool) {
 	for n := 0; len(queue) > 0 && n < maxChain; n++ {
 		e := queue[0]
 		queue = queue[1:]
-		if e == nil {
+		if x, ok := e.(*Error); e == nil || ok && x == nil {
 			continue
 		}
 		if fn(e) {

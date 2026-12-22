@@ -11,6 +11,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/fantasytest"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // serverStream encodes events as a gateway would and reads the result back
@@ -376,18 +377,13 @@ func TestServerStreamDisconnect(t *testing.T) {
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}}); err != nil {
 		t.Fatal(err)
 	}
-	for name, f := range map[string]func() error{
-		"text":   func() error { return e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"}) },
-		"finish": func() error { return e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}) },
-	} {
-		if err := f(); !errors.Is(err, io.ErrClosedPipe) {
-			t.Errorf("%s on a closed connection: %v", name, err)
-		}
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("text on a closed connection: %v", err)
 	}
 	// A writer that fails mid-way stops the stream; later calls do not
 	// retry it.
-	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "y"}); err == nil {
-		t.Errorf("writing to a closed connection succeeded")
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); !errors.Is(err, servercodec.ErrStreamFailed) {
+		t.Errorf("finish after a failed write: %v", err)
 	}
 }
 

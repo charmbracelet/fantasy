@@ -148,6 +148,10 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, s.fail(err))
 			return
 		}
+		if fe := replyError(rs, reply); fe != nil {
+			yield(fantasy.Event{}, s.fail(fe))
+			return
+		}
 		s.replay(rs, yield)
 	}
 }

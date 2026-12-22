@@ -131,8 +131,8 @@ func parseErrorBody(b []byte) (ErrorBody, bool) {
 }
 
 // upstream puts the upstream's own error in e when metadata.raw carries
-// one, as the message in front of it says nothing: its message, type and
-// code, or its type as the code. Text that is no error body is added to the
+// one, as the message in front of it says nothing: its message, type,
+// param and code, or its type as the code. Text that is no error body is added to the
 // message, except a page of HTML.
 func (e *ErrorBody) upstream() {
 	if e.raw == "" || e.raw[0] == '<' {
@@ -150,6 +150,9 @@ func (e *ErrorBody) upstream() {
 	}
 	if in.Code != "" {
 		e.Code = in.Code
+	}
+	if in.Param != "" {
+		e.Param = in.Param
 	}
 }
 
@@ -224,6 +227,16 @@ func chunkError(e *ErrorBody, data []byte) error {
 		fe.Message = streamErrorMessage
 	}
 	return fe
+}
+
+// foreignReply is the error of a 200 JSON reply that is no completion:
+// whatever message, detail or code it has, else its text.
+func foreignReply(data []byte) error {
+	e, ok := parseErrorBody(data)
+	if !ok {
+		e.Message = wire.Snippet(data)
+	}
+	return chunkError(&e, data)
 }
 
 // streamError maps an SSE event named "error".

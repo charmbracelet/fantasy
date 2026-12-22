@@ -35,6 +35,36 @@ func statusFromBody(st *Status) *fantasy.Error {
 	return fe
 }
 
+// replyError reports a 200 JSON body that is no Response, some gateway's
+// {"message":"Unauthorized"}, which would otherwise replay as a stream cut
+// short and be retried. A number in its code is read as an HTTP status.
+func replyError(rs []Response, reply []byte) *fantasy.Error {
+	for i := range rs {
+		r := &rs[i]
+		if len(r.Candidates) > 0 || r.Error != nil || r.PromptFeedback.BlockReason != "" ||
+			r.ResponseID != "" || r.UsageMetadata != (UsageMetadata{}) {
+			return nil
+		}
+	}
+	if len(rs) == 0 {
+		return nil
+	}
+	m := rs[0].Extra["message"]
+	if m.Kind() != '"' {
+		m = rs[0].Extra["detail"]
+	}
+	var msg []byte
+	if m.Kind() == '"' {
+		msg, _ = jsontext.AppendUnquote(nil, m)
+	}
+	return &fantasy.Error{
+		Kind:    wire.CodeKind(string(rs[0].Extra["code"])),
+		API:     API,
+		Message: cmp.Or(string(msg), wire.Snippet(reply)),
+		Body:    reply,
+	}
+}
+
 // streamErrorMessage is the message of an in-stream error that has none.
 const streamErrorMessage = "error in stream"
 

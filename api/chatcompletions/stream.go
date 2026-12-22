@@ -136,6 +136,12 @@ func (s *stream) run(src sse.Source, reply []byte, trailer func() http.Header) {
 			s.fail(chunkError(s.chunk.Error, data))
 			return
 		}
+		// A whole reply with no id, choices or usage is some gateway's JSON
+		// ({"message":"Unauthorized"}), not a completion cut short.
+		if src == nil && s.chunk.ID == "" && len(s.chunk.Choices) == 0 && s.chunk.Usage == nil {
+			s.fail(foreignReply(data))
+			return
+		}
 		if !s.handle(&s.chunk) {
 			return
 		}

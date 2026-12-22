@@ -1,6 +1,8 @@
 package messages
 
 import (
+	"encoding/json/jsontext"
+	"strings"
 	"testing"
 
 	"charm.land/fantasy/v2"
@@ -66,8 +68,8 @@ func TestRawJSONErrorAsEventStream(t *testing.T) {
 	}
 }
 
-// TestCompactionDelta: a compaction block's summary arrives in a
-// compaction_delta and must be in the block that is replayed.
+// TestCompactionDelta: a compaction block's summary, plain and encrypted,
+// arrives in a compaction_delta and must be in the block that is replayed.
 func TestCompactionDelta(t *testing.T) {
 	const start = `{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":null}}`
 	for _, c := range []struct {
@@ -78,6 +80,9 @@ func TestCompactionDelta(t *testing.T) {
 		{"whole", []string{`{"type":"compaction_delta","content":"SUMMARY"}`}, `{"type":"compaction","content":"SUMMARY"}`},
 		{"pieces", []string{`{"type":"compaction_delta","content":"a\"b\n"}`, `{"type":"compaction_delta","content":"c"}`}, `{"type":"compaction","content":"a\"b\nc"}`},
 		{"failed", []string{`{"type":"compaction_delta","content":null}`}, `{"type":"compaction","content":null}`},
+		{"encrypted too", []string{`{"type":"compaction_delta","content":"SUMMARY","encrypted_content":"RW5j\"="}`}, `{"type":"compaction","content":"SUMMARY","encrypted_content":"RW5j\"="}`},
+		{"encrypted only", []string{`{"type":"compaction_delta","content":null,"encrypted_content":"RW5j"}`}, `{"type":"compaction","content":null,"encrypted_content":"RW5j"}`},
+		{"null keeps the last", []string{`{"type":"compaction_delta","content":"S","encrypted_content":"RW5j"}`, `{"type":"compaction_delta","content":null,"encrypted_content":null}`}, `{"type":"compaction","content":"S","encrypted_content":"RW5j"}`},
 	} {
 		events := []string{evStart, start}
 		for _, d := range c.deltas {
@@ -97,7 +102,73 @@ func TestCompactionDelta(t *testing.T) {
 	}
 	// A delta of a type yet to come may give content any shape.
 	if _, err := r4Generate(t, "text/event-stream", sseBody(evStart, start,
-		`{"type":"content_block_delta","index":0,"delta":{"type":"future_delta","content":[{"x":1}]}}`, evStop)); err != nil {
+		`{"type":"content_block_delta","index":0,"delta":{"type":"future_delta","content":[{"x":1}],"encrypted_content":{"x":1}}}`, evStop)); err != nil {
 		t.Errorf("future delta: %v", err)
+	}
+}
+
+// TestForeignReply: a 200 whose JSON is some gateway's error, not a
+// message, fails for good; it used to end as an empty turn.
+func TestForeignReply(t *testing.T) {
+	for body, message := range map[string]string{
+		`{"message":"Unauthorized"}`:              "Unauthorized",
+		`{"detail":"Unauthorized"}`:               "Unauthorized",
+		`{"error":"Unauthorized"}`:                "Unauthorized",
+		`{"error":{"message":"Unauthorized"}}`:    "Unauthorized",
+		`{"error":null,"message":"Unauthorized"}`: "Unauthorized",
+		`{"detail":[{"msg":"field required"}]}`:   `{"detail":[{"msg":"field required"}]}`,
+		`{"error":{"reason":"nope"}}`:             `{"reason":"nope"}`,
+	} {
+		for _, ctype := range []string{"application/json", "text/event-stream"} {
+			_, err := r4Generate(t, ctype, body)
+			fe, ok := err.(*fantasy.Error)
+			if !ok || fe.Message != message || fe.Kind != fantasy.ErrUnknown || fe.Retryable() || string(fe.Body) != body {
+				t.Errorf("%s as %s: %v, want message %q", body, ctype, err, message)
+			}
+		}
+	}
+	for _, body := range []string{
+		`{"id":"msg_1","content":[],"message":"note"}`,
+		`{"content":[{"type":"text","text":"ok"}],"message":"note"}`,
+		`{"content":[],"message":"note"}`,
+		`{"stop_reason":"end_turn","message":"note"}`,
+	} {
+		if _, err := r4Generate(t, "application/json", body); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// TestQuotedErrorCode: a gateway's "429" is the status 429 is.
+func TestQuotedErrorCode(t *testing.T) {
+	for _, code := range []string{`429`, `"429"`} {
+		detail := `{"error":{"code":` + code + `,"message":"slow"}}`
+		for name, body := range map[string]string{
+			"mid-stream": "data: " + evStart + "\n\ndata: " + detail + "\n\n",
+			"reply":      detail,
+		} {
+			_, err := r4Generate(t, "text/event-stream", body)
+			if fantasy.KindOf(err) != fantasy.ErrRateLimit {
+				t.Errorf("%s, code %s: %v", name, code, err)
+			}
+		}
+	}
+}
+
+// TestDecodeFullMembers: content and the stop members are read from a whole
+// reply only; a stream's message_start skips them, capture or not.
+func TestDecodeFullMembers(t *testing.T) {
+	const body = `{"id":"m","content":[{"type":"text","text":"a"}],"stop_reason":"end_turn","stop_sequence":"x"}`
+	for _, full := range []bool{false, true} {
+		var r Response
+		var s []byte
+		if err := r.decode(jsontext.NewDecoder(strings.NewReader(body)), &s, full, true); err != nil {
+			t.Fatal(err)
+		}
+		got := r.ID == "m" && len(r.Content) == 1 && r.StopReason == "end_turn" && r.StopSequence == "x"
+		none := r.ID == "m" && r.Content == nil && r.StopReason == "" && r.StopSequence == ""
+		if full && !got || !full && !none || len(r.infoExtra) != 0 || len(r.Extra) != 0 {
+			t.Errorf("full %v: %+v", full, r)
+		}
 	}
 }

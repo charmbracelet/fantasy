@@ -76,18 +76,21 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full, capture bool) er
 			r.Type, err = jsonr.Name(d, s, API, names[:])
 		case "usage":
 			err = r.Usage.decode(d, s, full, capture)
-		case "content", "stop_reason", "stop_sequence":
+		case "content":
 			if !full {
 				return d.SkipValue()
 			}
-			switch string(name) {
-			case "content":
-				err = r.Content.UnmarshalJSONFrom(d)
-			case "stop_reason":
-				r.StopReason, err = jsonr.Name(d, s, API, names[:])
-			default:
-				r.StopSequence, err = jsonr.String(d, s, API)
+			err = r.Content.UnmarshalJSONFrom(d)
+		case "stop_reason":
+			if !full {
+				return d.SkipValue()
 			}
+			r.StopReason, err = jsonr.Name(d, s, API, names[:])
+		case "stop_sequence":
+			if !full {
+				return d.SkipValue()
+			}
+			r.StopSequence, err = jsonr.String(d, s, API)
 		default:
 			if !full && !capture {
 				return d.SkipValue()
@@ -200,6 +203,11 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 				return d.SkipValue()
 			}
 			x.Content, err = jsonr.String(d, s, API)
+		case "encrypted_content":
+			if d.PeekKind() != '"' {
+				return d.SkipValue()
+			}
+			x.EncryptedContent, err = jsonr.String(d, s, API)
 		case "partial_json":
 			x.PartialJSON, err = jsonr.String(d, s, API)
 		case "stop_reason":

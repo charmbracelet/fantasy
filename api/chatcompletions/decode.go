@@ -2,6 +2,7 @@ package chatcompletions
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"errors"
 	"strconv"
@@ -410,6 +411,8 @@ func (s *scanner) errorBody() (e ErrorBody, ok bool) {
 		switch string(k) {
 		case "message":
 			e.Message = s.str("")
+		case "detail": // FastAPI's, a message only as a string
+			e.Message = cmp.Or(e.Message, s.str(""))
 		case "type":
 			e.Type = s.str("")
 		case "code":

@@ -57,7 +57,9 @@ type Client struct {
 	BaseURL string
 	// HTTP is the client to use; nil means http.DefaultClient. Unless it
 	// sets CheckRedirect, redirects to another origin are not followed:
-	// Go forwards custom headers such as x-api-key across hosts.
+	// Go forwards custom headers such as x-api-key across hosts. A custom
+	// RoundTripper's response bodies must unblock a pending Read on Close:
+	// that is how a read for trailers is bounded.
 	HTTP *http.Client
 	// Header is sent with every request a model makes: the api packages
 	// merge it with fantasy.Request.Header, which wins, before

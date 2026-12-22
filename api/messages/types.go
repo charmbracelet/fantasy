@@ -49,7 +49,8 @@ const (
 	// DeltaCitations adds delta.citation to the citations of a text block.
 	DeltaCitations = "citations_delta"
 	// DeltaCompaction adds delta.content to the content of a compaction
-	// block, which this package keeps as a provider part.
+	// block, which this package keeps as a provider part, and sets its
+	// encrypted_content.
 	DeltaCompaction = "compaction_delta"
 )
 
@@ -248,6 +249,9 @@ type Delta struct {
 	StopSequence string `json:"stop_sequence,omitzero"`
 	// Content is the summary a compaction_delta adds to its block.
 	Content string `json:"content,omitzero"`
+	// EncryptedContent is the opaque form of that summary, which goes back
+	// to the server with the block.
+	EncryptedContent string `json:"encrypted_content,omitzero"`
 
 	// Citation is the citation a citations_delta adds to its block, as
 	// the API sent the object.

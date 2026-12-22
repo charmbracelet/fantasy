@@ -272,7 +272,7 @@ var budgets = map[string]int64{
 	"core":                  36 << 10,  // 35.30 KiB
 	"chatcompletions":       366 << 10, // 361 KiB
 	"messages":              354 << 10, // 347 KiB
-	"bedrock":               380 << 10, // 377 KiB
+	"bedrock":               384 << 10, // 382 KiB
 	"bedrock-chat":          366 << 10, // 363 KiB
 	"converse":              370 << 10, // 368 KiB
 	"generatecontent":       376 << 10, // 374 KiB

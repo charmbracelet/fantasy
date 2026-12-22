@@ -2,6 +2,7 @@ package messages
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"fmt"
 	"strconv"
@@ -189,7 +190,17 @@ func (e *ErrorDetail) decode(d *jsontext.Decoder, s *[]byte) (err error) {
 		case "code":
 			var v jsontext.Value
 			v, err = d.ReadValue()
+			if len(v) > 1 && v[0] == '"' { // "429" is the status too
+				v = v[1 : len(v)-1]
+			}
 			e.code = string(v)
+		case "detail": // FastAPI's, a message only as a string
+			if d.PeekKind() != '"' {
+				return d.SkipValue()
+			}
+			var detail string
+			detail, err = jsonr.String(d, s, API)
+			e.Message = cmp.Or(e.Message, detail)
 		default:
 			err = d.SkipValue()
 		}

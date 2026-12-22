@@ -23,6 +23,7 @@ type block struct {
 	name string
 	text []byte // text, thinking or tool input JSON
 	sig  []byte
+	// data is redacted thinking, or a compaction block's encrypted_content.
 	data string
 	// cites are a text block's citations as they arrive, in order: those
 	// of content_block_start, then one per citations_delta.
@@ -270,6 +271,7 @@ func (s *stream) blockDelta(e *StreamEvent, yield func(fantasy.Event, error) boo
 		return true
 	case b.kind == fantasy.PartProvider && (d.Type == DeltaInputJSON || d.Type == DeltaCompaction):
 		b.text = jsonr.AppendGrow(b.text, d.PartialJSON+d.Content) // a delta has one
+		b.data = cmp.Or(d.EncryptedContent, b.data)
 		return true
 	default:
 		return true
@@ -319,18 +321,32 @@ func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool, complet
 		wire.FinishToolCall(p.ToolCall, b.text, !complete)
 	case fantasy.PartProvider:
 		data, name := jsontext.Value(b.raw), "input"
-		if b.typ == blockCompaction && len(b.text) > 0 {
-			name, b.text = "content", jsonw.AppendQuote(nil, string(b.text))
-		}
-		if len(b.text) > 0 && jsontext.Value(b.text).IsValid() {
-			if d, err := setMember(data, name, b.text); err == nil {
-				data = d
+		if b.typ == blockCompaction {
+			name = "content"
+			if len(b.text) > 0 {
+				b.text = jsonw.AppendQuote(nil, string(b.text))
+			}
+			// The server reads the summary back from this, content or not.
+			if b.data != "" {
+				data = patch(data, "encrypted_content", jsonw.AppendQuote(nil, b.data))
 			}
 		}
+		data = patch(data, name, b.text)
 		p.Provider = &fantasy.ProviderBlock{Producer: s.producer, Type: b.typ, Data: data}
 	}
 	b.text, b.sig, b.raw, b.cites = nil, nil, nil, nil // ownership moved to the part
 	return yield(fantasy.Event{Kind: fantasy.EventPartEnd, Index: b.part, Part: p}, nil)
+}
+
+// patch sets member name of the block obj to val, what its deltas added,
+// leaving obj as it is when val is not a whole JSON value.
+func patch(obj jsontext.Value, name string, val jsontext.Value) jsontext.Value {
+	if len(val) > 0 && val.IsValid() {
+		if d, err := setMember(obj, name, val); err == nil {
+			return d
+		}
+	}
+	return obj
 }
 
 // run decodes src to the end, then reports any error that stopped it.
@@ -387,10 +403,6 @@ func (s *stream) fail(err error) error { return wire.AnnotateError(err, s.header
 // replay feeds a non-streaming response through the stream machinery so
 // both paths emit identical events.
 func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
-	if fe := replyError(r); fe != nil {
-		yield(fantasy.Event{}, s.fail(fe))
-		return
-	}
 	var ev StreamEvent
 	emit := func(typ string, i int) bool {
 		ev.Type, ev.Index = typ, i
@@ -452,14 +464,21 @@ func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
 	return wire.FinishInfo(&s.fin, raw, "", wire.DrainTrailer(s.resp), s.extra, s.capture)
 }
 
-// replyError reports an error body that came with a 200 status or a
-// content type that hid it, {"type":"error","error":{...}}, which would
-// otherwise replay as an empty message.
-func replyError(r *Response) *fantasy.Error {
+// replyError reports a 200 reply that is no message: an error body that
+// came with a 200 status or a content type that hid it,
+// {"type":"error","error":{...}}, or some gateway's JSON
+// ({"message":"Unauthorized"}). Either would otherwise replay as an empty
+// message.
+func replyError(r *Response, reply []byte) *fantasy.Error {
 	raw, ok := r.Extra["error"]
-	if !ok || r.Type != "error" && (r.ID != "" || len(r.Content) > 0) {
-		return nil
+	if !ok || raw.Kind() == 'n' || r.Type != "error" && (r.ID != "" || len(r.Content) > 0) {
+		if r.ID != "" || r.Content != nil || r.StopReason != "" {
+			return nil
+		}
+		raw = reply
 	}
 	d := parseDetail(raw)
-	return streamError(&d)
+	fe := streamError(&d)
+	fe.Body = reply
+	return fe
 }

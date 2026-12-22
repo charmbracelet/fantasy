@@ -154,3 +154,51 @@ func TestDecodedEncodeOptions(t *testing.T) {
 		t.Errorf("nil: %+v", o)
 	}
 }
+
+// TestForeignReply: a 200 whose JSON is some gateway's error, not a
+// completion, fails for good; it used to be retried as an empty stream.
+func TestForeignReply(t *testing.T) {
+	for body, message := range map[string]string{
+		`{"message":"Unauthorized"}`:              "Unauthorized",
+		`{"detail":"Unauthorized"}`:               "Unauthorized",
+		`{"error":"Unauthorized"}`:                "Unauthorized",
+		`{"error":{"message":"Unauthorized"}}`:    "Unauthorized",
+		`{"object":"error","message":"no model"}`: "no model",
+		`{"detail":[{"msg":"field required"}]}`:   `{"detail":[{"msg":"field required"}]}`,
+		`{}`:                                      `{}`,
+	} {
+		for _, ctype := range []string{"application/json", "text/event-stream"} {
+			_, err := r4Generate(t, ctype, body)
+			fe, ok := err.(*fantasy.Error)
+			if !ok || fe.Message != message || fe.Kind != fantasy.ErrUnknown || fe.Retryable() || string(fe.Body) != body {
+				t.Errorf("%s as %s: %v, want message %q", body, ctype, err, message)
+			}
+		}
+	}
+	// A numeric code is the HTTP status it stands for.
+	if _, err := r4Generate(t, "application/json", `{"code":401,"message":"no"}`); fantasy.KindOf(err) != fantasy.ErrAuth {
+		t.Errorf("code 401: %v", err)
+	}
+	for _, body := range []string{
+		`{"id":"c","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"message":"note"}`,
+		`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"message":"note"}`,
+	} {
+		if _, err := r4Generate(t, "application/json", body); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// TestUpstreamParam: the param of the upstream's own error, behind
+// OpenRouter's metadata.raw, is the one that names what to fix.
+func TestUpstreamParam(t *testing.T) {
+	const body = `{"error":{"message":"Provider returned error","code":400,"metadata":{"raw":"{\"error\":{\"message\":\"bad\",\"type\":\"invalid_request_error\",\"param\":\"temperature\"}}"}}}`
+	fe := statusError(&transport.StatusError{Status: 400, Body: []byte(body)})
+	if fe.Param != "temperature" || fe.Message != "bad" {
+		t.Errorf("status: %q %q", fe.Param, fe.Message)
+	}
+	_, err := r4Generate(t, "text/event-stream", "data: "+body+"\n\n")
+	if fe, ok := err.(*fantasy.Error); !ok || fe.Param != "temperature" {
+		t.Errorf("mid-stream: %v", err)
+	}
+}

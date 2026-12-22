@@ -48,8 +48,9 @@ const (
 // once the body is read to io.EOF, so it reads what is left first. A server
 // may hold the connection open after its last event, so the read is bounded
 // in bytes and time: closing the body stops one still waiting, and a reply
-// that did not end by then has no trailers. The caller must read nothing
-// more.
+// that did not end by then has no trailers. A custom http.RoundTripper's
+// body must therefore unblock a pending Read on Close. The caller must read
+// nothing more.
 func DrainTrailer(resp *http.Response) http.Header {
 	if resp == nil {
 		return nil
@@ -59,8 +60,9 @@ func DrainTrailer(resp *http.Response) http.Header {
 		wait = drainDeclared
 	}
 	t := time.AfterFunc(wait, func() { _ = resp.Body.Close() })
-	_, _ = io.CopyN(io.Discard, resp.Body, drainMax)
-	if !t.Stop() {
+	// One byte past the bound, so a rest of exactly drainMax reaches its end.
+	_, err := io.CopyN(io.Discard, resp.Body, drainMax+1)
+	if !t.Stop() || err != io.EOF {
 		return nil // at most the declared names, without values
 	}
 	return Trailer(resp)

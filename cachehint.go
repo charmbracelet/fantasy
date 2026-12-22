@@ -2,11 +2,59 @@ package fantasy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 )
+
+// CacheConversation returns middleware that keeps a growing conversation
+// cached: on every request it marks a cache breakpoint on the last system
+// part and on the newest message part, so each call reads what the last
+// one wrote. A ttl of 0 means the API default.
+//
+// Only parts an API can mark count, so empty text, reasoning and provider
+// parts are passed over for the one before them, and a part that already
+// has a hint keeps it. It adds at most two breakpoints; the Messages API
+// allows four per request. The caller's request and history are not
+// touched. APIs without explicit breakpoints ignore the marks.
+func CacheConversation(ttl time.Duration) Middleware {
+	return Rewrite(func(_ context.Context, r *Request) (*Request, error) {
+		r.System, _ = cacheLast(r.System, ttl)
+		for i, m := range slices.Backward(r.Messages) {
+			if parts, ok := cacheLast(m.Parts, ttl); ok {
+				r.Messages = slices.Clone(r.Messages)
+				r.Messages[i].Parts = parts
+				break
+			}
+		}
+		return r, nil
+	})
+}
+
+// cacheLast returns parts with a breakpoint on the last one that can hold
+// it, in a copy, and whether there is one.
+func cacheLast(parts []Part, ttl time.Duration) ([]Part, bool) {
+	for i, p := range slices.Backward(parts) {
+		switch p.Kind {
+		case PartText:
+			if p.Text == "" {
+				continue // encoders drop it, and the mark with it
+			}
+		case PartFile, PartToolCall, PartToolResult:
+		default:
+			continue
+		}
+		if p.Cache == nil {
+			parts = slices.Clone(parts)
+			parts[i] = p.Cached(ttl)
+		}
+		return parts, true
+	}
+	return parts, false
+}
 
 // CacheHint is persisted inside Message, Part, ToolSpec and agent.State,
 // so its TTL needs a stable JSON form. encoding/json/v2 refuses to

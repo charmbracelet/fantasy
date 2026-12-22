@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"math/rand/v2"
+	"slices"
 	"time"
 )
 
@@ -115,15 +116,15 @@ func (m *retryModel) Unwrap() Model { return m.next }
 
 func (m *retryModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
-		for attempt := 1; ; attempt++ {
-			usage, err := m.attempt(ctx, req, yield)
+		for n := 1; ; n++ {
+			usage, err := attempt(ctx, m.next, req, yield)
 			if err == nil {
 				return
 			}
-			next, wait := m.decide(ctx, Retry{Request: req, Err: err, Attempt: attempt, Usage: usage})
+			next, wait := m.decide(ctx, Retry{Request: req, Err: err, Attempt: n, Usage: usage})
 			if next == nil {
-				if attempt > 1 {
-					err = &RetryError{Attempts: attempt, Err: err}
+				if n > 1 {
+					err = &RetryError{Attempts: n, Err: err}
 				}
 				yield(Event{}, err)
 				return
@@ -138,13 +139,14 @@ func (m *retryModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, 
 	}
 }
 
-// attempt forwards one call and returns its error only when it failed
-// before output, i.e. when a retry is still invisible, with the usage it
-// held back.
-func (m *retryModel) attempt(ctx context.Context, req *Request, yield func(Event, error) bool) (Usage, error) {
+// attempt forwards one call to m and returns its error only when it failed
+// before output, i.e. when another call, to m again (WithRetry) or to a
+// different model (Fallback), is still invisible, with the usage it held
+// back.
+func attempt(ctx context.Context, m Model, req *Request, yield func(Event, error) bool) (Usage, error) {
 	var h held
 	started := false
-	for ev, err := range m.next.Stream(ctx, req) {
+	for ev, err := range m.Stream(ctx, req) {
 		if err != nil {
 			if !started {
 				return h.usage, err
@@ -177,6 +179,53 @@ func (m *retryModel) attempt(ctx context.Context, req *Request, yield func(Event
 		h.flush(yield)
 	}
 	return Usage{}, nil
+}
+
+// Fallback returns a Model that sends each request to the first of models
+// and, when that call fails before output, to the next, until one answers.
+// Any failure moves on, since another model may well take what one refuses
+// (a context overflow, a missing model), except when ctx has ended: then
+// the error is returned at once. Once a part starts, a later error ends
+// the stream as is, by the same rule as WithRetry, so callers never see a
+// response restart; what a failed model reported before output, usage
+// included, is dropped.
+//
+// It never waits: a failed model's RetryAfter says nothing about the next
+// model. The error of the last model is returned bare. Wrap a model in
+// WithRetry to retry it before moving on, in WithIdleTimeout to move on
+// when it goes silent, and in At to give it its own Request.Model:
+//
+//	fantasy.Fallback(fantasy.At(claude, "claude-sonnet-4-5"), fantasy.At(gpt, "gpt-5"))
+//
+// Nil models are ignored; with none left every call fails with an
+// ErrInvalidRequest Error. Unwrap returns the first model, so Describe and
+// NewEncodeCache answer for it whichever model ends up replying.
+func Fallback(models ...Model) Model {
+	return &fallbackModel{slices.DeleteFunc(slices.Clone(models), func(m Model) bool { return m == nil })}
+}
+
+type fallbackModel struct{ models []Model }
+
+func (f *fallbackModel) Unwrap() Model {
+	if len(f.models) == 0 {
+		return nil
+	}
+	return f.models[0]
+}
+
+func (f *fallbackModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		var err error = &Error{Kind: ErrInvalidRequest, Message: "Fallback has no models"}
+		for _, m := range f.models {
+			if _, err = attempt(ctx, m, req, yield); err == nil {
+				return
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		yield(Event{}, err)
+	}
 }
 
 // held is what an attempt has received but not yet passed on. Usage is

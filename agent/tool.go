@@ -27,6 +27,9 @@ var (
 	ErrPending = errors.New("agent: tool calls are still pending")
 	// ErrStopped means the caller's yield returned false.
 	ErrStopped = errors.New("agent: stopped by caller")
+	// ErrMaxSteps means Run made Agent.MaxSteps model calls and the model
+	// still wanted to go on. The State is complete: Run again to continue.
+	ErrMaxSteps = errors.New("agent: step limit reached")
 	// ErrPanic is wrapped by the error result of a tool, Policy or Repair
 	// that panicked. The result is a *PanicError carrying the tool name
 	// and the panic value; the run keeps going.
@@ -138,8 +141,12 @@ func (t Tool) With(mw ...Middleware) Tool {
 }
 
 // NewTool builds a tool from a typed function. Its schema is generated
-// from In, the call input is decoded into In, and a string output becomes
-// a text result. Decoding is strict against the generated schema at every
+// from In and the call input is decoded into In. The output reaches the
+// model as text: a string as it is, any other type as its JSON, and a
+// Result unchanged. When fn fails, a string or Result it also returns is
+// what the model sees in place of the error; other types are dropped.
+//
+// Decoding is strict against the generated schema at every
 // level: the input must be a JSON object, null and non-objects are
 // rejected, unknown members are rejected naming the member, every nested
 // object must carry its required members, and null is rejected wherever
@@ -149,7 +156,7 @@ func (t Tool) With(mw ...Middleware) Tool {
 // error result so the model can correct itself. It panics if In is not a
 // struct or string-keyed map, since tool inputs are JSON objects, or if
 // In cannot be described (see schema.For).
-func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context.Context, in In) (Out, error)) Tool {
+func NewTool[In, Out any](name, desc string, fn func(ctx context.Context, in In) (Out, error)) Tool {
 	if !objectType(reflect.TypeFor[In]()) {
 		panic(fmt.Sprintf("agent.NewTool %q: input type %v is not a JSON object", name, reflect.TypeFor[In]()))
 	}
@@ -178,7 +185,15 @@ func NewTool[In any, Out string | Result](name, desc string, fn func(ctx context
 		case Result:
 			return v, err
 		}
-		panic("unreachable")
+		if err != nil {
+			return Result{}, err // a zero Out would hide it from the model
+		}
+		// Deterministic, so equal outputs are equal bytes in history.
+		b, err := json.Marshal(out, json.Deterministic(true))
+		if err != nil {
+			return Result{}, fmt.Errorf("encode tool output: %w", err)
+		}
+		return Text(string(b)), nil
 	}}
 }
 
@@ -219,7 +234,7 @@ type Verdict uint8
 const (
 	Deny Verdict = iota // the model sees Reason as an error result; zero denies
 	Allow
-	Defer // the call stays pending until State.Resolve or a later Run
+	Defer // the call stays pending until State.Approve, Deny or Resolve; a later Run asks again
 )
 
 func (v Verdict) String() string {
@@ -251,6 +266,17 @@ type Decision struct {
 	// Reason. Run reports it on StepDone.Halt.
 	Halt bool
 }
+
+// Allowed returns the Decision that runs the call.
+func Allowed() Decision { return Decision{Verdict: Allow} }
+
+// Denied returns the Decision that refuses the call and tells the model
+// why; an empty reason reads "permission denied".
+func Denied(reason string) Decision { return Decision{Verdict: Deny, Reason: reason} }
+
+// Deferred returns the Decision that leaves the call pending, for someone
+// to answer later with State.Approve, State.Deny or State.Resolve.
+func Deferred() Decision { return Decision{Verdict: Defer} }
 
 type denial struct {
 	reason string

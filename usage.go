@@ -15,7 +15,8 @@ type Usage struct {
 	OutputTokens     int64 `json:"output_tokens,omitzero"`
 	ReasoningTokens  int64 `json:"reasoning_tokens,omitzero"`
 	// CostUSD is what the API says the call cost (OpenRouter, Vercel);
-	// fantasy never prices usage itself.
+	// fantasy never fills it in itself. modelcatalog.Cost estimates a cost
+	// from list prices.
 	CostUSD float64 `json:"cost_usd,omitzero"`
 }
 

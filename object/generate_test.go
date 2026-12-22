@@ -269,8 +269,14 @@ func TestRetries(t *testing.T) {
 			t.Errorf("res %+v attempts %d usage %+v", res.Object, res.Attempts, res.Usage)
 		}
 		rs := f.Requests()
-		if len(rs) != 3 || !reflect.DeepEqual(rs[0], rs[1]) || !reflect.DeepEqual(rs[1], rs[2]) {
-			t.Errorf("retries must resend the identical request: %d requests", len(rs))
+		if len(rs) != 3 || len(rs[1].Messages) != 3 || len(rs[2].Messages) != 5 {
+			t.Fatalf("%d requests, want 3 that grow by a reply and its error", len(rs))
+		}
+		for i := range rs {
+			rs[i].Messages = rs[i].Messages[:1]
+		}
+		if !reflect.DeepEqual(rs[0], rs[1]) || !reflect.DeepEqual(rs[1], rs[2]) {
+			t.Error("retries must change nothing but the messages")
 		}
 	})
 	t.Run("exhausted", func(t *testing.T) {

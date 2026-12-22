@@ -13,9 +13,11 @@
 //
 // A reply is accepted only when it is JSON that decodes strictly: no
 // members the schema does not name, none of its required members missing,
-// no null where the schema does not allow one, then [Call.Validate]. A
-// reply that is not JSON, or cannot be decoded, is repaired once
-// ([Call.Repair]) and, when [Call.Retries] allows, asked for again.
+// no null where the schema does not allow one, then the type's own
+// Validate() error method, if *T has one, and [Call.Validate]. A reply
+// that is not JSON, or cannot be decoded, is repaired once ([Call.Repair]).
+// A reply that still fails is asked for again when [Call.Retries] allows,
+// with the reply and what was wrong with it added to the conversation.
 // Whatever happens, the error carries the usage of every attempt: see
 // [Error].
 //
@@ -117,6 +119,7 @@ type Call struct {
 	// system prompt, tools, limits and options. Every attempt sends a
 	// clone of it with the mode's changes: Output (native), a tool and a
 	// named ToolChoice (tool), or the schema appended to System (text).
+	// A retry also adds to Messages (see Retries).
 	// The template and the Option values it holds are never modified. Its
 	// own Output is ignored; Tools, kept in native and text mode, stay in
 	// tool mode beside the object's tool.
@@ -145,12 +148,18 @@ type Call struct {
 	// DisableRepair turns off repair, including the mode's default.
 	DisableRepair bool
 	// Retries is how many more times the call may be sent when replies
-	// fail; zero (or less) means one call and no retry. Each retry resends
-	// the identical request. ModeAuto's one fallback is not a retry of this
-	// budget, though Result.Attempts counts it.
+	// fail; zero (or less) means one call and no retry. Each retry sends
+	// the conversation so far: after the template's messages come every
+	// rejected reply and the error that rejected it, as an error result for
+	// a tool call and as a user message otherwise. What Validate returns is
+	// thus read by the model: say what to fix. ModeAuto's one fallback is
+	// not a retry of this budget, though Result.Attempts counts it, and
+	// says nothing of the reply it replaces.
 	Retries int
 	// Validate checks the decoded object's JSON, for rules a schema cannot
-	// state. A non-nil error fails the attempt like a malformed reply.
+	// state. A non-nil error fails the attempt like a malformed reply. When
+	// *T has a Validate() error method, Generate and Stream call it first,
+	// with the same effect; GenerateValue has no T.
 	Validate func(jsontext.Value) error
 }
 

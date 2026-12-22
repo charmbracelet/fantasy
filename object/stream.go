@@ -176,7 +176,7 @@ const partialAlways = 4096
 // (see [Call.Repair]): with an effective Repair the object is found inside
 // prose; without one (ModeNative by default, or DisableRepair) the reply
 // must be exactly the JSON. Partials are not checked for required members,
-// which arrive late, nor Call.Validate; Result is the authority on the
+// which arrive late, nor by Validate; Result is the authority on the
 // final object.
 func (s *StreamResult[T]) Partial() iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {

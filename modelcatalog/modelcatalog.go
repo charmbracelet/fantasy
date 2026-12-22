@@ -1,7 +1,7 @@
 // Package modelcatalog maps a Charm Catwalk catalog onto fantasy's neutral
 // request settings: it clamps a chosen reasoning effort to the levels a
-// model advertises, and turns a provider's declared request encoding into
-// a transport compressor.
+// model advertises, turns a provider's declared request encoding into a
+// transport compressor, and prices a call's usage.
 //
 // The api packages already know how to put fantasy.ReasoningConfig on their
 // own wire; what a catalog adds is which levels a model takes, so a caller
@@ -16,6 +16,7 @@
 package modelcatalog
 
 import (
+	"cmp"
 	"slices"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -173,4 +174,21 @@ func Reasoning(m catwalk.Model) (fantasy.ReasoningConfig, bool) {
 	// DefaultEffort reports EffortAuto when there is no level to name.
 	e, _ := DefaultEffort(m)
 	return fantasy.ReasoningConfig{Effort: e}, true
+}
+
+// Cost prices u at the catalog's rates for m, in US dollars. Every token is
+// billed once: cache reads and writes, which Usage.InputTokens includes, at
+// their own rates and the rest of the input at the input rate. Reasoning
+// tokens are part of the output.
+//
+// The catalog leaves a cache rate at zero when the provider does not price
+// that kind separately, so those tokens cost what ordinary input does. A
+// model with no prices at all costs 0. This is an estimate from list
+// prices; when the API reports what it charged, Usage.CostUSD is the truth.
+func Cost(m catwalk.Model, u fantasy.Usage) float64 {
+	p := m.Pricing
+	return (float64(u.FreshInputTokens())*p.Input +
+		float64(u.CacheReadTokens)*cmp.Or(p.CacheHit, p.Input) +
+		float64(u.CacheWriteTokens)*cmp.Or(p.CacheCreate, p.Input) +
+		float64(u.OutputTokens)*p.Output) / 1e6
 }

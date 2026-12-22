@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonshape"
@@ -92,6 +93,16 @@ func prepare[T any](m fantasy.Model, c Call) (*typed[T], error) {
 		}
 		t.obj = obj
 		return nil
+	}
+	// t.obj holds the reply being checked by the time Validate runs.
+	if x, ok := any(&t.obj).(interface{ Validate() error }); ok {
+		validate := d.c.Validate
+		d.c.Validate = func(v jsontext.Value) error {
+			if err := x.Validate(); err != nil || validate == nil {
+				return err
+			}
+			return validate(v)
+		}
 	}
 	return t, nil
 }
@@ -291,7 +302,35 @@ func (d *driver) run(ctx context.Context) (out outcome, err error) {
 		if failures++; failures > d.c.Retries {
 			return fail(cause)
 		}
+		d.feedback(resp.Message, cause)
 	}
+}
+
+// feedback adds a rejected reply and why it was rejected to the messages
+// of the next attempts, so the model corrects it instead of guessing
+// again. Every tool call in the reply gets an error result, as the APIs
+// require; a reply without one is answered by the user.
+func (d *driver) feedback(reply fantasy.Message, cause error) {
+	why := []fantasy.Part{{Kind: fantasy.PartText, Text: "Rejected: " + cause.Error() + ". Send the complete corrected JSON."}}
+	answer := fantasy.Message{Role: fantasy.RoleUser, Parts: why}
+	said := false // the reply has more to show than reasoning
+	for i := range reply.Parts {
+		switch p := &reply.Parts[i]; {
+		case p.ToolCall != nil:
+			if answer.Role == fantasy.RoleUser {
+				answer = fantasy.Message{Role: fantasy.RoleTool}
+			}
+			said = true
+			answer.Parts = append(answer.Parts, fantasy.Part{Kind: fantasy.PartToolResult, ToolResult: &fantasy.ToolResult{CallID: p.ToolCall.ID, Name: p.ToolCall.Name, Parts: why, IsError: true}})
+		case strings.TrimSpace(p.Text) != "":
+			said = true
+		}
+	}
+	msgs := slices.Clip(d.c.Request.Messages) // the caller's array is never written
+	if said {
+		msgs = append(msgs, reply) // the APIs refuse an assistant message without content
+	}
+	d.c.Request.Messages = append(msgs, answer)
 }
 
 // call sends req and collects the reply, showing each event to the hook.

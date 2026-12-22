@@ -143,6 +143,7 @@ func (s *State) commit(resp *fantasy.Response, closed bool) ResponseDone {
 		return rd
 	}
 	s.Pending = cloneToolCalls(calls)
+	s.Approved = nil // nothing was pending, so nothing of these is approved
 	invalid := slices.ContainsFunc(calls, func(c fantasy.ToolCall) bool { return c.Invalid })
 	if closed && (resp.Finish == fantasy.FinishToolCalls || resp.Finish == fantasy.FinishStop && !invalid) {
 		rd.Calls = calls

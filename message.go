@@ -151,6 +151,16 @@ func ToolCallPart(c ToolCall) Part { return Part{Kind: PartToolCall, ToolCall: &
 // ToolResultPart returns a tool result part.
 func ToolResultPart(r ToolResult) Part { return Part{Kind: PartToolResult, ToolResult: &r} }
 
+// Cached returns a copy of p marked as the end of a cacheable prefix, for
+// the ttl given or the API's default.
+func (p Part) Cached(ttl ...time.Duration) Part {
+	p.Cache = new(CacheHint)
+	if len(ttl) > 0 {
+		p.Cache.TTL = ttl[0]
+	}
+	return p
+}
+
 // Reasoning is model thinking. Signature and Encrypted are bytes defined
 // by their producer: fantasy stores and replays them as is, never parses
 // them, and only the model that produced them accepts them back.

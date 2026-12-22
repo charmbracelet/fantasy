@@ -30,6 +30,10 @@ type State struct {
 	// Resolved holds answers to that message's other calls until the tool
 	// message is written.
 	Resolved map[string]fantasy.ToolResult `json:"resolved,omitzero"`
+	// Approved holds the IDs of pending calls the app said yes to (see
+	// Approve): the next Run runs them without asking Policy again. An ID
+	// leaves it when its call is answered.
+	Approved []string `json:"approved,omitempty"`
 	// Usage sums every model call, including failed and canceled ones.
 	Usage fantasy.Usage `json:"usage,omitzero"`
 
@@ -87,6 +91,30 @@ func (s *State) Resolve(id string, r Result, err error) error {
 	return s.answer([]fantasy.ToolResult{toolResult(s.Pending[i], r, contextError(err))})
 }
 
+// Approve lets a pending call run: the next Run (or RunTools given
+// s.Approved) runs its tool without asking Policy again, as it stands in
+// s.Pending. The approval is saved with s, so it can come from another
+// process, long after Policy deferred the call. It answers Policy only: a
+// tool that calls Confirm still asks, and a tool without a Run still waits
+// for Resolve.
+func (s *State) Approve(callID string) error {
+	if !slices.ContainsFunc(s.Pending, func(c fantasy.ToolCall) bool { return c.ID == callID }) {
+		return fmt.Errorf("agent: no pending tool call %q", callID)
+	}
+	if !slices.Contains(s.Approved, callID) {
+		// Copies of State share Approved; never append to its array.
+		s.Approved = append(slices.Clip(s.Approved), callID)
+	}
+	return nil
+}
+
+// Deny answers a pending call with an error result telling the model
+// reason, or "permission denied" when that is empty: what a Policy that
+// denied the call would have done.
+func (s *State) Deny(callID, reason string) error {
+	return s.Resolve(callID, Result{}, deny(Denied(reason)))
+}
+
 // Apply records a RunTools batch run over all of s.Pending (as Run does):
 // its results answer their calls, and its Pending becomes s.Pending,
 // carrying any input Policy rewrote, and repaired calls replace theirs in
@@ -107,6 +135,10 @@ func (s *State) Apply(b Batch) error {
 	if err := s.recordCalls(b.rewritten, "rewritten"); err != nil {
 		return err
 	}
+	// A repaired call is not the one that was approved.
+	s.keepApproved(func(id string) bool {
+		return !slices.ContainsFunc(b.Repaired, func(c fantasy.ToolCall) bool { return c.ID == id })
+	})
 	return s.settle(b.Results, slices.Clone(b.Pending))
 }
 
@@ -176,6 +208,9 @@ func (s *State) checkPending(results []fantasy.ToolResult, pending []fantasy.Too
 func (s *State) settle(results []fantasy.ToolResult, remaining []fantasy.ToolCall) error {
 	results = cloneToolResults(results)
 	remaining = cloneToolCalls(remaining)
+	s.keepApproved(func(id string) bool {
+		return slices.ContainsFunc(remaining, func(c fantasy.ToolCall) bool { return c.ID == id })
+	})
 	switch {
 	case len(remaining) == 0 && len(s.Resolved) == 0 &&
 		slices.EqualFunc(results, s.Pending, func(r fantasy.ToolResult, c fantasy.ToolCall) bool { return r.CallID == c.ID }):
@@ -201,6 +236,17 @@ func (s *State) settle(results []fantasy.ToolResult, remaining []fantasy.ToolCal
 		return nil
 	}
 	return s.flush()
+}
+
+// keepApproved drops the approvals keep refuses, leaving copies of s alone.
+func (s *State) keepApproved(keep func(id string) bool) {
+	var kept []string
+	for _, id := range s.Approved {
+		if keep(id) {
+			kept = append(kept, id)
+		}
+	}
+	s.Approved = kept
 }
 
 // flush writes the tool message from Resolved, in call order.

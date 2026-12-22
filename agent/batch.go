@@ -45,6 +45,7 @@ type batch struct {
 	rewritten []*fantasy.ToolCall
 	results   []fantasy.ToolResult
 	slots     []uint8
+	approved  []string // IDs of calls that run without asking Policy
 	halt      atomic.Bool
 	confirm   confirmFunc // the caller's confirmer, if any
 
@@ -59,21 +60,25 @@ type batch struct {
 // holds back tools when they report progress. If yield returns false or ctx ends, nothing is left pending:
 // unanswered calls are answered as canceled.
 //
+// Calls whose IDs are in approved run without asking Policy: pass
+// State.Approved with State.Pending, as Run does. An approval is for the
+// call as it stood, so one that Repair changes goes to Policy after all.
+//
 // The error reports an Agent whose tool names are empty or ambiguous (see
 // Agent.Run), before anything ran: the Batch is then empty and must not be
 // applied. A failed call is not an error of the batch but a result in it.
-func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield func(Event) bool) (Batch, error) {
+func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield func(Event) bool, approved ...string) (Batch, error) {
 	if err := a.validateTools(); err != nil {
 		return Batch{}, err
 	}
 	if yield == nil {
 		yield = func(Event) bool { return true }
 	}
-	return a.runToolsMany(ctx, calls, yield), nil
+	return a.runToolsMany(ctx, calls, approved, yield), nil
 }
 
-func (a *Agent) runToolsMany(ctx context.Context, calls []fantasy.ToolCall, yield func(Event) bool) Batch {
-	b := &batch{a: a, calls: make([]fantasy.ToolCall, 0, len(calls))}
+func (a *Agent) runToolsMany(ctx context.Context, calls []fantasy.ToolCall, approved []string, yield func(Event) bool) Batch {
+	b := &batch{a: a, approved: approved, calls: make([]fantasy.ToolCall, 0, len(calls))}
 	b.calls = append(b.calls, calls...)
 	b.results = make([]fantasy.ToolResult, len(b.calls))
 	b.repaired = make([]*fantasy.ToolCall, len(b.calls))
@@ -199,7 +204,8 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 		}
 		stage, name = "tool", c.Name
 	}
-	if p := b.a.Policy; p != nil {
+	approved := b.repaired[i] == nil && slices.Contains(b.approved, c.ID)
+	if p := b.a.Policy; p != nil && !approved {
 		stage = "policy"
 		d := p(ctx, *c)
 		stage, name = "tool", c.Name

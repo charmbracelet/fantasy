@@ -56,8 +56,12 @@ type Agent struct {
 	// MaxParallel caps concurrent parallel tool calls; zero or negative
 	// means 5.
 	MaxParallel int
+	// MaxSteps, when positive, caps the model calls of one Run. A Run
+	// whose model still wants to go on after that many yields ErrMaxSteps.
+	MaxSteps int
 	// KeepToolChoice forces a required or named ToolChoice on every step.
-	// Pair it with a tool that halts (ErrHalt), or Run never ends.
+	// Pair it with a tool that halts (ErrHalt) or with MaxSteps, or Run
+	// never ends.
 	KeepToolChoice bool
 }
 
@@ -70,13 +74,20 @@ type Agent struct {
 //
 // A nil error with s.Pending non-empty means the run paused: a later Run
 // re-runs Policy for those pending calls before they run or stay pending
-// again. StepDone.Halt reports whether a tool or Policy halted the run.
+// again, except those State.Approve approved, which run without asking.
+// StepDone.Halt reports whether a tool or Policy halted the run.
 // State is used by one Run at a time; a concurrent Run yields ErrBusy.
 //
 // A model error ends Run with nothing of that response committed (see
 // Step); State.Usage still counts the attempt. Retrying is the caller's
 // call: run again on the same State, or put fantasy.WithRetry on the
 // Model, which retries only before output.
+//
+// ErrMaxSteps comes after the last step's StepDone, with its tool results
+// committed: another Run on s continues where this one stopped, with
+// MaxSteps steps of its own. A reply that calls no tools ends Run without
+// the error, even at the cap, and finishing calls an earlier run left
+// pending is not a step.
 func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		if !s.acquire() {
@@ -96,11 +107,11 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 			return !stopped
 		}
 		var resp *fantasy.Response
-		for {
+		for steps := 0; ; steps++ {
 			if len(s.Pending) > 0 {
 				// RunTools would validate the tools again; Run did at its
 				// start and the Agent does not change during a run.
-				b := a.runToolsMany(ctx, s.Pending, emit)
+				b := a.runToolsMany(ctx, s.Pending, s.Approved, emit)
 				err := s.Apply(b)
 				if stopped {
 					return
@@ -121,6 +132,10 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 				}
 			} else if resp != nil {
 				yield(StepDone{Response: cloneResponse(resp)}, nil)
+				return
+			}
+			if a.MaxSteps > 0 && steps >= a.MaxSteps {
+				yield(nil, ErrMaxSteps)
 				return
 			}
 			rd, err := a.step(ctx, s, emit)

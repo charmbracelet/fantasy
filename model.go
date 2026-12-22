@@ -86,6 +86,51 @@ func Wrap(m Model, mw ...Middleware) Model {
 	return m
 }
 
+// Rewrite returns middleware that sends the model what fn makes of each
+// request. fn gets a shallow copy: it may set the copy's fields and return
+// it, or return another request, but what the fields point to still belongs
+// to the caller, so replace a slice, map or pointer rather than editing it
+// in place, or edit a Request.Clone. An error from fn is yielded and
+// nothing is sent; so is a nil request.
+//
+// The wrapper has an Unwrap method, so Describe and NewEncodeCache see the
+// model below.
+func Rewrite(fn func(context.Context, *Request) (*Request, error)) Middleware {
+	return func(m Model) Model { return &rewriteModel{next: m, fn: fn} }
+}
+
+type rewriteModel struct {
+	next Model
+	fn   func(context.Context, *Request) (*Request, error)
+}
+
+func (m *rewriteModel) Unwrap() Model { return m.next }
+
+func (m *rewriteModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		r := *req
+		out, err := m.fn(ctx, &r)
+		if err == nil && out == nil {
+			err = errors.New("fantasy: Rewrite function returned a nil Request")
+		}
+		if err != nil {
+			yield(Event{}, err)
+			return
+		}
+		m.next.Stream(ctx, out)(yield)
+	}
+}
+
+// At binds m to a model name: every request goes out with Request.Model
+// set to model, whatever the caller put there. It lets models that need
+// different names share one request, as under Fallback.
+func At(m Model, model string) Model {
+	return Rewrite(func(_ context.Context, r *Request) (*Request, error) {
+		r.Model = model
+		return r, nil
+	})(m)
+}
+
 // Response is a collected stream. It reports one call; it is not a
 // storage format and may gain fields. Persist Response.Message (or an
 // agent.State), which round-trips through JSON.

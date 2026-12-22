@@ -5,6 +5,7 @@ package googleauth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -62,11 +63,18 @@ func (s *flight[T]) do(ctx context.Context, f func() (T, error)) (T, error) {
 		c = &fetch[T]{done: make(chan struct{})}
 		s.cur = c
 		go func() {
+			defer func() {
+				// No caller can recover a panic on this goroutine, which
+				// would end the process.
+				if r := recover(); r != nil {
+					c.err = fmt.Errorf("googleauth: token fetch panicked: %v", r)
+				}
+				s.mu.Lock()
+				s.cur = nil
+				s.mu.Unlock()
+				close(c.done)
+			}()
 			c.v, c.err = f()
-			s.mu.Lock()
-			s.cur = nil
-			s.mu.Unlock()
-			close(c.done)
 		}()
 	}
 	s.mu.Unlock()

@@ -185,10 +185,10 @@ func TestStreamInvalidEmptyObjectCall(t *testing.T) {
 	}
 }
 
-// TestStreamCutAndCompleteToolCalls: a complete call may come before a cut
-// one, since what follows its contentBlockStop tells the client it was whole.
-// In any other order the max_tokens stop would mark the complete call cut, so
-// the encoder refuses it.
+// TestStreamCutAndCompleteToolCalls: complete and cut calls go out in any
+// order. A client marks a call cut when max_tokens directly follows its
+// contentBlockStop, so there the encoder puts an empty delta of a cut call
+// between the two.
 func TestStreamCutAndCompleteToolCalls(t *testing.T) {
 	start := func(i int) fantasy.Event {
 		return fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: fmt.Sprint("t", i), Name: "f"}}}
@@ -204,28 +204,21 @@ func TestStreamCutAndCompleteToolCalls(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		events []fantasy.Event
-		calls  []bool // Invalid of each call read back; nil when the last event is refused
+		calls  []bool // Invalid of each call read back
 	}{
 		{"complete then cut", []fantasy.Event{start(0), end(0, whole), start(1), end(1, cut)}, []bool{whole, cut}},
 		{"two complete then cut", []fantasy.Event{start(0), end(0, whole), start(1), end(1, whole), start(2), end(2, cut)}, []bool{whole, whole, cut}},
-		{"interleaved complete then cut", []fantasy.Event{start(0), end(0, whole), start(1), end(1, whole), start(2), start(3), end(2, whole), end(3, cut)}, nil},
-		{"cut then complete", []fantasy.Event{start(0), end(0, cut), start(1), end(1, whole)}, nil},
-		{"cut then interleaved complete", []fantasy.Event{start(0), start(1), end(0, cut), end(1, whole)}, nil},
+		{"interleaved, cut ends last", []fantasy.Event{start(0), start(1), end(0, whole), end(1, cut)}, []bool{whole, cut}},
+		{"interleaved, cut started first", []fantasy.Event{start(0), start(1), end(1, whole), end(0, cut)}, []bool{cut, whole}},
+		{"complete calls then interleaved", []fantasy.Event{start(0), end(0, whole), start(1), end(1, whole), start(2), start(3), end(2, whole), end(3, cut)}, []bool{whole, whole, whole, cut}},
+		{"cut then complete", []fantasy.Event{start(0), end(0, cut), start(1), end(1, whole)}, []bool{cut, whole}},
+		{"cut then interleaved complete", []fantasy.Event{start(0), start(1), end(0, cut), end(1, whole)}, []bool{cut, whole}},
+		{"complete between cuts", []fantasy.Event{start(0), start(1), start(2), end(0, cut), end(1, whole), end(2, cut)}, []bool{cut, whole, cut}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, last := newTestEncoder(), len(tc.events)-1
-			out := encodeEvents(t, e, append([]fantasy.Event{reviewStart()}, tc.events[:last]...))
-			ps, err := e.Event(tc.events[last])
-			if tc.calls == nil {
-				reviewInvalid(t, tc.name, err)
-				reviewSticky(t, e, err)
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, ps...)
-			out = append(out, encodeEvents(t, e, []fantasy.Event{{Kind: fantasy.EventFinish, Finish: fantasy.FinishLength}})...)
+			e := newTestEncoder()
+			out := encodeEvents(t, e, append([]fantasy.Event{reviewStart()}, tc.events...))
+			out = append(out, encodeEvents(t, e, []fantasy.Event{{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls}})...)
 			resp := gather(t, readBack(t, out, "m"))
 			calls := resp.Message.ToolCalls()
 			if len(calls) != len(tc.calls) || resp.Finish != fantasy.FinishLength {

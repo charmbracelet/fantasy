@@ -15,6 +15,7 @@ import (
 	"charm.land/fantasy/v2/fantasytest"
 	"charm.land/fantasy/v2/internal/eventstream"
 	"charm.land/fantasy/v2/internal/servercodec"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -643,5 +644,46 @@ func TestServerStreamExplicitFlushSticky(t *testing.T) {
 	}
 	if w.Len() != n {
 		t.Errorf("wrote after a failed Flush: %d bytes", w.Len()-n)
+	}
+}
+
+// TestServerStreamParallelNullArguments: a model that sends null for a call
+// without arguments has not been cut off, so parallel calls go through.
+func TestServerStreamParallelNullArguments(t *testing.T) {
+	var none, some fantasy.ToolCall
+	none.ID, none.Name, some.ID, some.Name = "t0", "f", "t1", "g"
+	wire.FinishToolCall(&none, []byte("null"), false)
+	wire.FinishToolCall(&some, []byte(`{"a":1}`), false)
+	events := []fantasy.Event{{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}}
+	for i, c := range []*fantasy.ToolCall{&none, &some} {
+		events = append(events,
+			fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: c.ID, Name: c.Name}}},
+			fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: c}})
+	}
+	events = append(events, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls})
+	got := gather(t, readBack(t, encodeEvents(t, newTestEncoder(), events), "m"))
+	calls := got.Message.ToolCalls()
+	if got.Finish != fantasy.FinishToolCalls || len(calls) != 2 ||
+		calls[0].Invalid || string(calls[0].Input) != `{}` || calls[1].Invalid || string(calls[1].Input) != `{"a":1}` {
+		t.Errorf("read back %+v, finish %v", calls, got.Finish)
+	}
+}
+
+// closedWriter fails every write.
+type closedWriter struct{}
+
+func (closedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// TestStreamWriteFailureState: after a failed write the stream answers that
+// it failed, as its state says, not the write's own error again: the state is
+// read after the event, not before it.
+func TestStreamWriteFailureState(t *testing.T) {
+	e := NewStreamEncoder(closedWriter{}, EncodeOptions{})
+	ev := fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}
+	if err := e.Event(ev); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write error %v", err)
+	}
+	if err := e.Event(ev); !errors.Is(err, servercodec.ErrStreamFailed) {
+		t.Errorf("after a failed write: %v", err)
 	}
 }

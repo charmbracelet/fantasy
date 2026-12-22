@@ -10,16 +10,16 @@ import (
 // FinishToolCall sets tc.Input and tc.Invalid from the arguments a stream
 // accumulated. cut means the turn ended inside the call (max tokens, a
 // stop reason that says so), which makes it Invalid whatever the text
-// looks like; so does text that is not a JSON object, null included: every
-// API takes arguments back as an object only. An Invalid call keeps its text
-// as a JSON string, so a truncated call never looks like a valid {} one and
-// nothing runs it as an object. No arguments, or only white space, mean {}.
+// looks like; so does text that is not a JSON object. An Invalid call keeps
+// its text as a JSON string, so a truncated call never looks like a valid {}
+// one and nothing runs it as an object. No arguments, only white space, or
+// null, which some models send for a call without any, mean {}.
 //
 // args is moved into the call, not copied: the caller must not reuse it.
 func FinishToolCall(tc *fantasy.ToolCall, args []byte, cut bool) {
 	tc.Input = args
 	switch {
-	case !cut && Blank(args):
+	case !cut && (Blank(args) || tc.Input.Kind() == 'n' && tc.Input.IsValid()):
 		tc.Input = jsontext.Value("{}")
 	case cut || tc.Input.Kind() != '{' || !tc.Input.IsValid():
 		tc.Input, _ = jsontext.AppendQuote(nil, args)

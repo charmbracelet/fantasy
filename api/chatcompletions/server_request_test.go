@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -649,5 +650,43 @@ func TestDecodeRequestToolContentNull(t *testing.T) {
 	fe := checkInvalidRequest(t, `{"model":"m","messages":[{"role":"tool","tool_call_id":"c","content":null}]}`, "messages[0].content")
 	if !strings.Contains(fe.Message, "tool") {
 		t.Errorf("message %q does not name role tool", fe.Message)
+	}
+}
+
+// TestDecodeNonUTF8TextFile: a text file that is not UTF-8 (Latin-1, UTF-16)
+// cannot be sent back as a string without replacing bytes, so it stays the
+// part it came as.
+func TestDecodeNonUTF8TextFile(t *testing.T) {
+	for name, data := range map[string]string{"latin-1": "caf\xe9", "utf-16": "\xff\xfeh\x00i\x00"} {
+		uri := "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte(data))
+		body := `{"model":"m","messages":[{"role":"user","content":[{"type":"file","file":{"filename":"a.txt","file_data":"` + uri + `"}}]}]}`
+		r, err := decodeReq([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := r.Messages[0].Parts[0]; p.Kind != fantasy.PartProvider {
+			t.Fatalf("%s: decoded %+v, want a provider part", name, p)
+		}
+		out, err := NewRequest(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := encodeString(t, out); !strings.Contains(got, uri) || strings.Contains(got, "\uFFFD") {
+			t.Errorf("%s: bytes not kept: %s", name, got)
+		}
+	}
+}
+
+// TestSendableFile: the decoder's media type test agrees with filePart, which
+// sends what it accepts.
+func TestSendableFile(t *testing.T) {
+	for _, mt := range []string{"image/png", "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/ogg", "application/pdf", "application/zip", "text/plain", "video/mp4"} {
+		for _, name := range []string{"", "a.bin"} {
+			f := &fantasy.File{Name: name, MediaType: mt, Data: []byte("hi")}
+			_, err := filePart(f)
+			if got := sendable(f); got != (err == nil) {
+				t.Errorf("%s %q: sendable %v, filePart error %v", mt, name, got, err)
+			}
+		}
 	}
 }

@@ -486,6 +486,17 @@ func (c *converter) addResult(p *fantasy.Part, m Message) {
 	}
 }
 
+// sendable reports whether filePart takes f, an inline file with data and a
+// media type, without encoding it.
+func sendable(f *fantasy.File) bool {
+	switch mt := f.MediaType; mt {
+	case "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "application/pdf":
+		return true
+	default:
+		return f.Name != "" || strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "text/")
+	}
+}
+
 // filePart maps a file: images to image_url, wav/mp3 to input_audio, PDF
 // and any other named inline file to file, and text/* inline as text.
 func filePart(f *fantasy.File) (ContentPart, error) {

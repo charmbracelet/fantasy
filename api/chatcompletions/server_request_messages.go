@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/fantasy/v2"
 )
@@ -462,7 +463,8 @@ func (d *requestDecoder) contentPart(c *serverContent, where string) {
 
 // decodeFile reads the file member of a file part, or returns nil for one
 // that is not inline data this package could send back: a file_id, a URL, a
-// member it does not know. A null member is an absent one.
+// member it does not know, a text file that is not UTF-8. A null member is an
+// absent one.
 func decodeFile(raw []byte) *fantasy.File {
 	var s scanner
 	s.reset(raw)
@@ -505,7 +507,12 @@ func decodeFile(raw []byte) *fantasy.File {
 	if typ, sub, _ := strings.Cut(f.MediaType, "/"); typ == "" || sub == "" {
 		return nil
 	}
-	if _, err := filePart(f); err != nil {
+	if !sendable(f) {
+		return nil
+	}
+	// A text file goes out as a JSON string, which would replace what is
+	// not UTF-8.
+	if strings.HasPrefix(f.MediaType, "text/") && !utf8.Valid(b) {
 		return nil
 	}
 	return f

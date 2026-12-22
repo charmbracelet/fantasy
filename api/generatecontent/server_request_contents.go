@@ -74,6 +74,7 @@ func (d *requestDecoder) readContents(v jsontext.Value) {
 // every other API pairs a result with its call by nothing else.
 func pairCalls(msgs []fantasy.Message) {
 	used := map[string]bool{}
+	answered := map[string]bool{} // by id, from the start for a response that names one
 	missing := false
 	each := func(f func(call *fantasy.ToolCall, res *fantasy.ToolResult)) {
 		for i := range msgs {
@@ -90,6 +91,7 @@ func pairCalls(msgs []fantasy.Message) {
 			id = call.ID
 		} else {
 			id = res.CallID
+			answered[id] = id != ""
 		}
 		used[id] = true
 		missing = missing || id == ""
@@ -107,7 +109,6 @@ func pairCalls(msgs []fantasy.Message) {
 		}
 	}
 	open := map[string][]string{} // the ids of the calls so far, by name
-	answered := map[string]bool{}
 	each(func(call *fantasy.ToolCall, res *fantasy.ToolResult) {
 		if call != nil {
 			if call.ID == "" {

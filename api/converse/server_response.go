@@ -38,8 +38,7 @@ func EncodeResponse(resp *fantasy.Response, _ EncodeOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
-	var blocks []ContentBlock
-	cut := false
+	var blocks, cutBlocks []ContentBlock
 	for i := range resp.Message.Parts {
 		p := &resp.Message.Parts[i]
 		switch p.Kind {
@@ -64,19 +63,22 @@ func EncodeResponse(resp *fantasy.Response, _ EncodeOptions) ([]byte, error) {
 			id := servercodec.NewID("tooluse_", c.ID, false)
 			input := c.Input
 			if c.Invalid {
-				cut = true
 				input = jsontext.Value("{}")
 				if raw, err := jsontext.AppendUnquote(nil, c.Input); err == nil && jsontext.Value(raw).IsValid() {
 					input = raw
 				}
-			} else if len(input) == 0 || !input.IsValid() {
+				cutBlocks = append(cutBlocks, ContentBlock{ToolUse: &ToolUseBlock{ToolUseID: id, Name: c.Name, Input: input}})
+				continue
+			}
+			if len(input) == 0 || !input.IsValid() {
 				input = jsontext.Value("{}")
 			}
 			blocks = append(blocks, ContentBlock{ToolUse: &ToolUseBlock{ToolUseID: id, Name: c.Name, Input: input}})
 		}
 	}
 	stop := serverStop(resp.Finish, resp.Info.FinishRaw)
-	if cut {
+	if len(cutBlocks) > 0 {
+		blocks = append(blocks, cutBlocks...)
 		stop = StopMaxTokens
 	}
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 256)}}

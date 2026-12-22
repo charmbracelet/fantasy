@@ -44,9 +44,9 @@ import (
 // once (even when they are exactly {}), the block gets no contentBlockStop
 // and the message stops on max_tokens, which is how a client reads the call
 // back as Invalid. That stop also marks a complete call cut when nothing
-// follows the call's contentBlockStop, so a complete call can only come
-// before a cut one, and end before the cut one starts: any other order is
-// refused.
+// follows the call's contentBlockStop, so there an empty input delta of a cut
+// call goes between the two, and complete and cut calls may come in any
+// order.
 //
 // An event that breaks the stream contract (servercodec.Contract), or that
 // cannot be encoded (a message over the eventstream size limit), is refused,
@@ -68,9 +68,12 @@ type StreamEncoder struct {
 	state    servercodec.State
 	contract servercodec.Contract
 	blocks   map[int]*streamBlock
-	next     int  // the next contentBlockIndex, given as blocks open
-	truncat  bool // a tool call marked Invalid was seen
-	complete int  // complete (not Invalid) tool calls ended
+	next     int // the next contentBlockIndex, given as blocks open
+	// cut is the block of a tool call marked Invalid, nil when none was.
+	cut *streamBlock
+	// toolStopped reports that the last message written was a tool call's
+	// contentBlockStop.
+	toolStopped bool
 
 	en    enc    // builds each event's JSON, its buffer reused
 	frame []byte // reused for each event's message
@@ -82,9 +85,6 @@ type streamBlock struct {
 	index int // the wire contentBlockIndex
 	open  bool
 	sent  int // text, reasoning or input bytes written
-	// before is how many complete tool calls had ended when this one, a tool
-	// call, started.
-	before int
 	// held is a reasoning part's text deltas, written only at its end.
 	held []string
 	// carry holds the leading bytes of a rune cut at the end of the part's
@@ -116,7 +116,8 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	if err := e.contract.Check(API, e.state, &ev); err != nil {
 		return err
 	}
-	return e.contract.Latch(e.state, e.event(ev))
+	err := e.event(ev) // first: it may change e.state
+	return e.contract.Latch(e.state, err)
 }
 
 func (e *StreamEncoder) event(ev fantasy.Event) error {
@@ -163,6 +164,7 @@ func (e *StreamEncoder) write(kind eventstream.Kind, typ string) error {
 	if e.en.Err != nil {
 		return e.en.Err
 	}
+	e.toolStopped = false
 	var err error
 	if e.frame, err = eventstream.Append(e.frame[:0], kind, typ, e.en.B); err != nil {
 		return err
@@ -180,7 +182,7 @@ func (e *StreamEncoder) write(kind eventstream.Kind, typ string) error {
 // contentBlockStart at once, so its input deltas have a block to belong to.
 func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 	p := ev.Part
-	b := &streamBlock{kind: p.Kind, before: e.complete}
+	b := &streamBlock{kind: p.Kind}
 	e.blocks[ev.Index] = b
 	if p.Kind != fantasy.PartToolCall {
 		return nil
@@ -241,15 +243,8 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 		}
 	case fantasy.PartToolCall:
 		c := p.ToolCall
-		switch {
-		case !c.Invalid && e.truncat:
-			return invalid("events", "a complete tool call cannot follow a cut one: the max_tokens stop would mark it cut")
-		case !c.Invalid:
-			e.complete++
-		case e.complete != b.before:
-			return invalid("events", "a complete tool call cannot be interleaved with a cut one: the max_tokens stop would mark it cut")
-		default:
-			e.truncat = true
+		if c.Invalid {
+			e.cut = b
 		}
 		full := string(c.Input)
 		if c.Invalid {
@@ -279,7 +274,9 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 	o := e.object()
 	o.Int("contentBlockIndex", int64(b.index))
 	o.End()
-	return e.commit(EventContentBlockStop)
+	err := e.commit(EventContentBlockStop)
+	e.toolStopped = p.Kind == fantasy.PartToolCall
+	return err
 }
 
 // rest streams the rest of full, the part's whole content at its end, past
@@ -372,8 +369,15 @@ func (e *StreamEncoder) finish(ev fantasy.Event) error {
 		raw = ev.Info.FinishRaw
 	}
 	stop := serverStop(ev.Finish, raw)
-	if e.truncat {
+	if e.cut != nil {
 		stop = StopMaxTokens
+		// Right after a call's contentBlockStop, max_tokens would mark
+		// that call cut: an empty delta of the cut one says it was whole.
+		if e.toolStopped {
+			if err := e.blockDelta(e.cut, "toolUse", "input", ""); err != nil {
+				return err
+			}
+		}
 	}
 	o := e.object()
 	o.StrAlways("stopReason", stop)

@@ -730,3 +730,20 @@ func TestServerStreamFinishFailedWrite(t *testing.T) {
 		t.Errorf("written after the failed Finish: %s", w.String()[len(before):])
 	}
 }
+
+// TestStreamWriteFailureState: after a failed write the stream answers that
+// it failed, as its state says, not the write's own error again: the state is
+// read after the event, not before it.
+func TestStreamWriteFailureState(t *testing.T) {
+	e := NewStreamEncoder(failingWriter{err: io.ErrClosedPipe}, EncodeOptions{})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Part: &fantasy.Part{Kind: fantasy.PartText}}); err != nil {
+		t.Fatal(err)
+	}
+	ev := fantasy.Event{Kind: fantasy.EventTextDelta, Delta: "x"}
+	if err := e.Event(ev); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write error %v", err)
+	}
+	if err := e.Event(ev); !errors.Is(err, servercodec.ErrStreamFailed) {
+		t.Errorf("after a failed write: %v", err)
+	}
+}

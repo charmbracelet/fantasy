@@ -148,7 +148,8 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	if err := e.contract.Check(API, e.state, &ev); err != nil {
 		return err
 	}
-	return e.contract.Latch(e.state, e.event(ev))
+	err := e.event(ev) // first: it may change e.state
+	return e.contract.Latch(e.state, err)
 }
 
 func (e *StreamEncoder) event(ev fantasy.Event) error {

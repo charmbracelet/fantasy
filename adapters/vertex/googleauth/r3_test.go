@@ -3,6 +3,7 @@ package googleauth
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,5 +56,26 @@ func TestStalledFetchHonorsContext(t *testing.T) {
 		if tok, err := a.Token(t.Context()); err != nil || tok != "tok" {
 			t.Fatalf("Token = %q, %v", tok, err)
 		}
+	}
+}
+
+type panicSource struct{ calls int }
+
+func (s *panicSource) Token() (*oauth2.Token, error) {
+	if s.calls++; s.calls == 1 {
+		panic("broken source")
+	}
+	return &oauth2.Token{AccessToken: "tok", Expiry: time.Now().Add(time.Hour)}, nil
+}
+
+// The fetch runs on its own goroutine, where a panic would end the process
+// whatever the caller recovers.
+func TestPanickingTokenSource(t *testing.T) {
+	a := New(&panicSource{})
+	if _, err := a.Token(t.Context()); err == nil || !strings.Contains(err.Error(), "broken source") {
+		t.Fatalf("err = %v, want the panic", err)
+	}
+	if tok, err := a.Token(t.Context()); err != nil || tok != "tok" {
+		t.Fatalf("Token after a panic = %q, %v", tok, err)
 	}
 }

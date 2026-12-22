@@ -248,8 +248,9 @@ type held struct {
 func (h *held) hold(ev Event) bool {
 	switch {
 	case ev.Kind == EventStart:
-		// A second start replaces the response, and what it had reported.
-		*h = held{start: ev, hasStart: true}
+		// A second start replaces the response, but what the first one
+		// reported was still spent, so its usage stays.
+		h.start, h.hasStart = ev, true
 	case ev.Kind == EventUsage:
 		if ev.Usage != nil {
 			h.usage, h.hasUsage = h.usage.Merge(*ev.Usage), true

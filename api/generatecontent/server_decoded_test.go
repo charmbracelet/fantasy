@@ -2,6 +2,8 @@ package generatecontent
 
 import (
 	"encoding/json/jsontext"
+	"strings"
+	"testing"
 
 	"charm.land/fantasy/v2"
 )
@@ -26,4 +28,32 @@ func extraOf(r *fantasy.Request) map[string]jsontext.Value {
 		return o.Extra
 	}
 	return nil
+}
+
+// TestDecodePairsMixedIDs: a response with an id answers that call, so one
+// without an id before it takes the other call, not the same one.
+func TestDecodePairsMixedIDs(t *testing.T) {
+	const (
+		bare  = `{"functionCall":{"name":"f","args":{}}}`
+		given = `{"functionCall":{"id":"x","name":"f","args":{}}}`
+		none  = `{"functionResponse":{"name":"f","response":{"output":"a"}}}`
+		named = `{"functionResponse":{"id":"x","name":"f","response":{"output":"b"}}}`
+	)
+	for _, calls := range []string{given + "," + bare, bare + "," + given} {
+		req, err := decodeReq([]byte(`{"contents":[{"role":"model","parts":[` + calls + `]},{"role":"user","parts":[` + none + `,` + named + `]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, m := range req.Messages {
+			for _, p := range m.Parts {
+				if p.ToolResult != nil {
+					ids = append(ids, p.ToolResult.CallID)
+				}
+			}
+		}
+		if got := strings.Join(ids, ","); got != "call_1,x" {
+			t.Errorf("calls %s: results answer %s, want call_1,x", calls, got)
+		}
+	}
 }

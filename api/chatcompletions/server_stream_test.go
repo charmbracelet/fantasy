@@ -629,3 +629,22 @@ func TestServerStreamModelOverrideAndUsageExtra(t *testing.T) {
 		t.Errorf("UsageExtra members missing from the usage chunk:\n%s", wire)
 	}
 }
+
+// closedWriter fails every write.
+type closedWriter struct{}
+
+func (closedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// TestStreamWriteFailureState: after a failed write the stream answers that
+// it failed, as its state says, not the write's own error again: the state is
+// read after the event, not before it.
+func TestStreamWriteFailureState(t *testing.T) {
+	e := NewStreamEncoder(closedWriter{}, EncodeOptions{})
+	ev := fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}
+	if err := e.Event(ev); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write error %v", err)
+	}
+	if err := e.Event(ev); !errors.Is(err, servercodec.ErrStreamFailed) {
+		t.Errorf("after a failed write: %v", err)
+	}
+}

@@ -5,11 +5,13 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/internal/wire"
 )
 
@@ -525,3 +527,48 @@ func TestServerEncodeResponse(t *testing.T) {
 		t.Fatal("a nameless tool call encoded")
 	}
 }
+
+// TestServerStreamParallelNullArguments: a model that sends null for a call
+// without arguments has not been cut off, so parallel calls go through.
+func TestServerStreamParallelNullArguments(t *testing.T) {
+	var none, some fantasy.ToolCall
+	none.ID, none.Name, some.ID, some.Name = "t0", "f", "t1", "g"
+	wire.FinishToolCall(&none, []byte("null"), false)
+	wire.FinishToolCall(&some, []byte(`{"a":1}`), false)
+	events := []fantasy.Event{{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}}
+	for i, c := range []*fantasy.ToolCall{&none, &some} {
+		events = append(events,
+			fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: c.ID, Name: c.Name}}},
+			fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: c}})
+	}
+	events = append(events, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls})
+	_, read := encodeEvents(t, events, EncodeOptions{})
+	got := gather(t, read)
+	calls := got.Message.ToolCalls()
+	if got.Finish != fantasy.FinishToolCalls || len(calls) != 2 ||
+		calls[0].Invalid || string(calls[0].Input) != `{}` || calls[1].Invalid || string(calls[1].Input) != `{"a":1}` {
+		t.Errorf("read back %+v, finish %v", calls, got.Finish)
+	}
+}
+
+// TestStreamWriteFailureState: after a failed write the stream answers that
+// it failed, as its state says, not the write's own error again: the state is
+// read after the event, not before it.
+func TestStreamWriteFailureState(t *testing.T) {
+	e := NewStreamEncoder(closedWriter{}, EncodeOptions{})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Part: &fantasy.Part{Kind: fantasy.PartText}}); err != nil {
+		t.Fatal(err)
+	}
+	ev := fantasy.Event{Kind: fantasy.EventTextDelta, Delta: "x"}
+	if err := e.Event(ev); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write error %v", err)
+	}
+	if err := e.Event(ev); !errors.Is(err, servercodec.ErrStreamFailed) {
+		t.Errorf("after a failed write: %v", err)
+	}
+}
+
+// closedWriter fails every write.
+type closedWriter struct{}
+
+func (closedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

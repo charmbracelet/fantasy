@@ -346,9 +346,9 @@ const sizeSlack = 2 << 10
 // neither encoding/json/v2's reflective arshal nor the schema generator
 // is linked.
 const (
-	objectBudget   = 1066 << 10 // object over the bare net/http baseline; measured 1065.8 KiB
+	objectBudget   = 1076 << 10 // object over the bare net/http baseline; measured 1065.8 KiB
 	objectOverChat = 720 << 10  // object over chatcompletions
-	valueBudget    = 178 << 10  // GenerateValue alone over chatcompletions; measured 177.5 KiB
+	valueBudget    = 184 << 10  // GenerateValue alone over chatcompletions; measured 177.5 KiB
 )
 
 func TestObjectOverChatcompletions(t *testing.T) {

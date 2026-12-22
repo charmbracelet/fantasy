@@ -100,7 +100,7 @@ func TestCallFromContext(t *testing.T) {
 		Model: script(turn{calls: []fantasy.ToolCall{call("r1", "rw", `{"path":"a"}`)}}),
 		Tools: []Tool{rewritten},
 		Policy: func(context.Context, fantasy.ToolCall) Decision {
-			return Decision{Input: []byte(`{"path":"b"}`)}
+			return Decision{Verdict: Allow, Input: []byte(`{"path":"b"}`)}
 		},
 	}).RunTools(t.Context(), []fantasy.ToolCall{call("r1", "rw", `{"path":"a"}`)}, nil)
 	if len(b.Results) != 1 || resultText(b.Results[0]) != `{"path":"b"}` {

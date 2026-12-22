@@ -62,7 +62,7 @@ func TestDurableLoop(t *testing.T) {
 			if c.Name == "deploy" {
 				return agent.Decision{Verdict: agent.Defer}
 			}
-			return agent.Decision{}
+			return agent.Decision{Verdict: agent.Allow}
 		},
 	}
 	save := func(s *agent.State) []byte {

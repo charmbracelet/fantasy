@@ -175,8 +175,14 @@ func encoding(r *http.Request) (string, bool) {
 	return "", false
 }
 
+// maxCompressedOverhead is how many compressed bytes beyond MaxBody a
+// body may carry before it is refused: enough for framing and codec
+// overhead, small enough that a stream expanding to nothing cannot make
+// the server read it forever.
+const maxCompressedOverhead = 64 << 10
+
 func (d *decoder) decode(r *http.Request, enc, scope string, dicts bool) ([]byte, error) {
-	src := &countingReader{r: r.Body}
+	src := &countingReader{r: r.Body, max: d.opts.MaxBody + maxCompressedOverhead}
 	// gzip reads a ByteReader without buffering past its member, which
 	// lets us see trailing bytes; brotli gets the same view.
 	in := bufio.NewReaderSize(src, 16<<10)
@@ -250,6 +256,9 @@ func (d *decoder) decode(r *http.Request, enc, scope string, dicts bool) ([]byte
 			return buf, nil
 		}
 		if err != nil {
+			if errors.Is(err, ErrTooLarge) {
+				return nil, ErrTooLarge
+			}
 			if enc == "" {
 				return nil, err
 			}
@@ -270,13 +279,17 @@ func exact(b []byte) []byte {
 }
 
 type countingReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	max int64 // >0: compressed input cap
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	if c.max > 0 && c.n > c.max {
+		return 0, ErrTooLarge
+	}
 	return n, err
 }
 

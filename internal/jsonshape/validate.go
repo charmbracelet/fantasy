@@ -26,6 +26,19 @@ type checker struct {
 	root  string
 	path  []string
 	depth int
+	steps int
+	// off is where the value being checked starts in the root value.
+	off int
+	// seen holds the outcome of every combinator schema at every value it
+	// was checked against: alternatives of a recursive union revisit the
+	// same pairs, exponentially often without it.
+	seen map[visit]error
+}
+
+// visit is one schema checked against one value.
+type visit struct {
+	s   *Shape
+	off int
 }
 
 func (c *checker) String() string {
@@ -48,16 +61,43 @@ func (c *checker) at(name string) string { return c.String() + "." + name }
 // maxCheckDepth bounds walk recursion. A value's nesting is already
 // bounded by valid JSON; this stops a schema whose combinators refer back
 // to themselves at the same value from recursing forever.
-const maxCheckDepth = 1 << 16
+const maxCheckDepth = 256
+
+// maxCheckSteps bounds the schema and value pairs one Check visits.
+const maxCheckSteps = 1_000_000
+
+// errCheckLimit ends the whole Check: running out of depth or steps says
+// nothing about whether a value matches, so no anyOf may treat it as one
+// alternative failing and go on to accept another.
+var errCheckLimit = errors.New("schema is too recursive to check")
 
 func (s *Shape) walk(v jsontext.Value, c *checker) error {
 	if s == nil {
 		return nil
 	}
-	if c.depth++; c.depth > maxCheckDepth {
-		return errors.New("schema is too recursive to check")
+	if c.depth >= maxCheckDepth || c.steps >= maxCheckSteps {
+		return errCheckLimit
 	}
+	c.depth++
+	c.steps++
 	defer func() { c.depth-- }()
+	if len(s.anyOf) == 0 && len(s.allOf) == 0 {
+		return s.check(v, c)
+	}
+	key := visit{s, c.off}
+	if err, ok := c.seen[key]; ok {
+		return err
+	}
+	err := s.check(v, c)
+	if c.seen == nil {
+		c.seen = map[visit]error{}
+	}
+	c.seen[key] = err
+	return err
+}
+
+// check is walk for one schema and value not yet visited.
+func (s *Shape) check(v jsontext.Value, c *checker) error {
 	if s.Never {
 		return fmt.Errorf("%s: the schema allows no value here", c)
 	}
@@ -86,6 +126,9 @@ func (s *Shape) walk(v jsontext.Value, c *checker) error {
 				ok = true
 				break
 			}
+			if err == errCheckLimit {
+				return err
+			}
 			if first == nil {
 				first = err
 			}
@@ -106,17 +149,20 @@ func (s *Shape) walk(v jsontext.Value, c *checker) error {
 	case KindObject:
 		return s.walkObject(v, c)
 	case KindArray:
-		if s.items == nil {
+		if s.items == nil || s.tuple {
 			return nil
 		}
 		d := jsontext.NewDecoder(bytes.NewReader(v))
 		d.ReadToken()
+		base := c.off
+		defer func() { c.off = base }()
 		for i := 0; d.PeekKind() != ']'; i++ {
 			e, err := d.ReadValue()
 			if err != nil {
 				return errNotJSON
 			}
 			c.path = append(c.path, fmt.Sprintf("[%d]", i))
+			c.off = base + int(d.InputOffset()) - len(e)
 			err = s.items.walk(e, c)
 			c.path = c.path[:len(c.path)-1]
 			if err != nil {
@@ -162,6 +208,8 @@ func (s *Shape) walkObject(v jsontext.Value, c *checker) error {
 	}
 	d := jsontext.NewDecoder(bytes.NewReader(v))
 	d.ReadToken()
+	base := c.off
+	defer func() { c.off = base }()
 	for d.PeekKind() != '}' {
 		tok, err := d.ReadToken()
 		if err != nil {
@@ -177,6 +225,7 @@ func (s *Shape) walkObject(v jsontext.Value, c *checker) error {
 			return errNotJSON
 		}
 		c.path = append(c.path, name)
+		c.off = base + int(d.InputOffset()) - len(val)
 		err = child.walk(val, c)
 		c.path = c.path[:len(c.path)-1]
 		if err != nil {

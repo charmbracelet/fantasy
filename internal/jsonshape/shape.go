@@ -104,6 +104,8 @@ type Shape struct {
 	closed   bool   // additionalProperties is false
 	extra    *Shape // additionalProperties is a schema
 	items    *Shape
+	open     bool // patternProperties: names it matches are not listed
+	tuple    bool // prefixItems: items does not cover every element
 	anyOf    []*Shape
 	allOf    []*Shape
 	// single is the one alternative of an anyOf that is not just null: the
@@ -118,10 +120,33 @@ type builder struct {
 	root  jsontext.Value
 	memo  map[string]*Shape
 	nodes int
+	depth int
 }
 
 // maxShapeNodes bounds the work a hostile or runaway schema can cause.
 const maxShapeNodes = 100000
+
+// maxShapeDepth bounds how deeply schemas nest: every level reads the
+// whole of what is below it, so depth times size is the cost of parsing.
+const maxShapeDepth = 128
+
+var errTooDeep = errors.New("schema is nested too deeply")
+
+// tooDeep reports whether schema's JSON nests further than a schema of
+// maxShapeDepth can (two containers a level, plus room for enum and
+// default values). It stops there, so refusing such a schema costs
+// little: reading it level by level would not.
+func tooDeep(schema []byte) bool {
+	d := jsontext.NewDecoder(bytes.NewBuffer(schema))
+	for {
+		if _, err := d.ReadToken(); err != nil {
+			return false // the builder reports what is wrong
+		}
+		if d.StackDepth() > 2*maxShapeDepth+32 {
+			return true
+		}
+	}
+}
 
 // Parse reads schema into a Shape. A $ref loop resolves to the shared
 // node it starts from instead of being followed forever.
@@ -130,11 +155,19 @@ func Parse(schema jsontext.Value) (*Shape, error) {
 	if len(root) == 0 {
 		return nil, errors.New("empty schema")
 	}
+	if tooDeep(root) {
+		return nil, errTooDeep
+	}
 	b := &builder{root: root, memo: map[string]*Shape{}}
 	return b.build(root)
 }
 
 func (b *builder) build(sch jsontext.Value) (*Shape, error) {
+	if b.depth >= maxShapeDepth {
+		return nil, errTooDeep
+	}
+	b.depth++
+	defer func() { b.depth-- }()
 	sch = bytes.TrimSpace(sch)
 	switch string(sch) {
 	case "true":
@@ -145,7 +178,9 @@ func (b *builder) build(sch jsontext.Value) (*Shape, error) {
 	if b.nodes++; b.nodes > maxShapeNodes {
 		return nil, errors.New("schema too large")
 	}
-	d := jsontext.NewDecoder(bytes.NewReader(sch))
+	// A Buffer is decoded in place; another reader would be copied into
+	// the decoder at every level.
+	d := jsontext.NewDecoder(bytes.NewBuffer(sch))
 	if tok, err := d.ReadToken(); err != nil || tok.Kind() != '{' {
 		return nil, errors.New("a schema must be an object or a boolean")
 	}
@@ -176,6 +211,12 @@ func (b *builder) build(sch jsontext.Value) (*Shape, error) {
 			s.required, err = readNames(d)
 		case "items":
 			err = b.readOne(d, &s.items, '{', 't', 'f')
+		case "patternProperties":
+			s.open = true
+			err = d.SkipValue()
+		case "prefixItems":
+			s.tuple = true
+			err = d.SkipValue()
 		case "additionalProperties":
 			v, rerr := d.ReadValue()
 			if rerr != nil {
@@ -467,6 +508,11 @@ func (s *Shape) Member(name []byte) (*Shape, bool) {
 	if c, ok := s.props[string(name)]; ok {
 		return c, true
 	}
+	if s.open {
+		// The patterns are not evaluated, so neither closed nor the
+		// schema for additional members can be applied.
+		return nil, true
+	}
 	if s.extra != nil {
 		return s.extra, true
 	}
@@ -476,7 +522,7 @@ func (s *Shape) Member(name []byte) (*Shape, bool) {
 // Elem returns the shape of an array element, nil when elements are
 // unconstrained.
 func (s *Shape) Elem() *Shape {
-	if s = s.eff(); s == nil {
+	if s = s.eff(); s == nil || s.tuple {
 		return nil
 	}
 	return s.items

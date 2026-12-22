@@ -143,7 +143,10 @@ func (c *Client) post(ctx context.Context, api, path string, body []byte, header
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 		if err != nil {
-			return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Cause: err}
+			// Do not wrap err: *url.Error prints the URL, including any
+			// password in its userinfo, which must stay out of the
+			// error returned to the caller.
+			return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Message: "invalid URL"}
 		}
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range clientHeader {
@@ -153,11 +156,21 @@ func (c *Client) post(ctx context.Context, api, path string, body []byte, header
 			req.Header[k] = v
 		}
 		sent, encoded, owner := body, false, ref
+		var rest Compressor // to try if the server refuses this coding
 		// A caller-set Content-Encoding means the body is already encoded.
-		if comp != nil && req.Header.Get("Content-Encoding") == "" {
-			if out, enc, ok := comp.Compress(req, body); ok {
-				sent, encoded, owner = out, true, nil
-				req.Header.Set("Content-Encoding", enc)
+		if req.Header.Get("Content-Encoding") == "" {
+			for m := comp; m != nil; m = rest {
+				rest = nil
+				if ch, ok := m.(interface {
+					split() (Compressor, Compressor)
+				}); ok {
+					m, rest = ch.split()
+				}
+				if out, enc, ok := m.Compress(req, body); ok {
+					sent, encoded, owner = out, true, nil
+					req.Header.Set("Content-Encoding", enc)
+					break
+				}
 			}
 		}
 		setBody(req, sent, owner)
@@ -196,11 +209,7 @@ func (c *Client) post(ctx context.Context, api, path string, body []byte, header
 			// the chain is done. Only one Observer resend happens per
 			// request, so every further rejection advances a member and
 			// reaches plain: a server answering 415 forever cannot loop.
-			if next, ok := comp.(interface{ next() Compressor }); ok {
-				comp = next.next()
-			} else {
-				comp = nil
-			}
+			comp = rest
 		}
 	}
 	if resp.StatusCode/100 == 2 {
@@ -447,23 +456,36 @@ func wrapsDeadline(err error) bool {
 	return false
 }
 
+// maxRetryAfter caps a server's retry hint so a huge or infinite value
+// cannot overflow time.Duration.
+const maxRetryAfter = 24 * time.Hour
+
 // retryAfter reads retry-after-ms, then Retry-After (seconds or an HTTP
 // date), relative to now. It returns 0 when neither is usable.
 func retryAfter(h http.Header, now time.Time) time.Duration {
 	if ms, err := strconv.ParseFloat(h.Get("Retry-After-Ms"), 64); err == nil && ms > 0 {
-		return time.Duration(ms * float64(time.Millisecond))
+		return clampRetryAfter(ms, time.Millisecond)
 	}
 	v := h.Get("Retry-After")
 	if v == "" {
 		return 0
 	}
 	if s, err := strconv.ParseFloat(v, 64); err == nil && s > 0 {
-		return time.Duration(s * float64(time.Second))
+		return clampRetryAfter(s, time.Second)
 	}
 	if t, err := http.ParseTime(v); err == nil && t.After(now) {
-		return t.Sub(now)
+		return min(t.Sub(now), maxRetryAfter)
 	}
 	return 0
+}
+
+// clampRetryAfter converts a positive count of unit to a Duration, capped
+// at maxRetryAfter before the float-to-int conversion can overflow.
+func clampRetryAfter(v float64, unit time.Duration) time.Duration {
+	if v >= float64(maxRetryAfter/unit) {
+		return maxRetryAfter
+	}
+	return time.Duration(v * float64(unit))
 }
 
 // requestIDHeaders are where the APIs put the request id, most specific

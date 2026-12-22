@@ -456,7 +456,7 @@ func TestHaltAnyVerdictAndStepDone(t *testing.T) {
 	}{
 		{"policy allow halt", func() Tool {
 			return Tool{Name: "t", Run: func(context.Context, fantasy.ToolCall) (Result, error) { return Text("ok"), nil }}
-		}, func(context.Context, fantasy.ToolCall) Decision { return Decision{Halt: true} }, false},
+		}, func(context.Context, fantasy.ToolCall) Decision { return Decision{Verdict: Allow, Halt: true} }, false},
 		{"policy deny halt", func() Tool {
 			return Tool{Name: "t", Run: func(context.Context, fantasy.ToolCall) (Result, error) {
 				t.Error("denied tool ran")
@@ -510,7 +510,7 @@ func TestPauseRerunsPolicy(t *testing.T) {
 			if policies == 1 {
 				return Decision{Verdict: Defer}
 			}
-			return Decision{}
+			return Decision{Verdict: Allow}
 		},
 	}
 	s := &State{}
@@ -648,9 +648,9 @@ func TestPolicyInputRewriteRecorded(t *testing.T) {
 				}}},
 				Policy: func(_ context.Context, c fantasy.ToolCall) Decision {
 					if c.ID == "1" {
-						return Decision{Input: jsontext.Value(`{"v":"new"}`)}
+						return Decision{Verdict: Allow, Input: jsontext.Value(`{"v":"new"}`)}
 					}
-					return Decision{}
+					return Decision{Verdict: Allow}
 				},
 			}
 			s := &State{}

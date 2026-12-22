@@ -285,8 +285,13 @@ func (w *Writer) Event(name string, data []byte) error {
 	return w.write(b)
 }
 
-// Comment writes a comment line, useful as a keepalive.
+// Comment writes a comment line, useful as a keepalive. A newline in text
+// would end the comment and start another line or event, so Comment writes
+// nothing and returns ErrNewline for it.
 func (w *Writer) Comment(text string) error {
+	if strings.ContainsAny(text, "\r\n") {
+		return ErrNewline
+	}
 	w.buf = append(append(append(w.buf[:0], ": "...), text...), "\n\n"...)
 	return w.write(w.buf)
 }

@@ -63,7 +63,7 @@ func (m Message) Text() string {
 func (m Message) ToolCalls() []ToolCall {
 	var calls []ToolCall
 	for _, p := range m.Parts {
-		if p.Kind == PartToolCall {
+		if p.Kind == PartToolCall && p.ToolCall != nil {
 			calls = append(calls, *p.ToolCall)
 		}
 	}

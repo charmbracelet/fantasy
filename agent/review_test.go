@@ -198,7 +198,7 @@ func TestParentCancelSettlesPendingCalls(t *testing.T) {
 				<-ctx.Done()
 				return Decision{Verdict: Defer}
 			}
-			return Decision{}
+			return Decision{Verdict: Allow}
 		},
 	}
 	s := &State{}
@@ -242,7 +242,10 @@ func TestResponseDone(t *testing.T) {
 				ran.add(c.ID)
 				return Result{}, nil
 			}}},
-			Policy: func(_ context.Context, c fantasy.ToolCall) Decision { policies.add(c.ID); return Decision{} },
+			Policy: func(_ context.Context, c fantasy.ToolCall) Decision {
+				policies.add(c.ID)
+				return Decision{Verdict: Allow}
+			},
 		}
 		s := &State{}
 		for ev, err := range a.Run(t.Context(), s) {
@@ -464,7 +467,7 @@ func TestPanicsSettleBeforeSuccessor(t *testing.T) {
 					if where == "policy" && c.ID == "1" {
 						panic("policy bug")
 					}
-					return Decision{}
+					return Decision{Verdict: Allow}
 				},
 				Confirm: func(context.Context, fantasy.ToolCall, any) error {
 					if where == "confirm" {

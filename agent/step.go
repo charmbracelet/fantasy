@@ -131,11 +131,11 @@ func (a *Agent) step(ctx context.Context, s *State, yield func(Event) bool) (Res
 func (s *State) commit(resp *fantasy.Response, closed bool) ResponseDone {
 	// State owns a deep copy of the assistant message; resp and the events
 	// built from it own another, so editing an event never edits history.
-	s.Messages = append(s.Messages, cloneMessage(resp.Message))
+	s.Messages = append(slices.Clip(s.Messages), cloneMessage(resp.Message))
 	rd := ResponseDone{Response: resp}
 	var calls []fantasy.ToolCall
 	for _, p := range resp.Message.Parts {
-		if p.Kind == fantasy.PartToolCall {
+		if p.Kind == fantasy.PartToolCall && p.ToolCall != nil {
 			calls = append(calls, cloneToolCall(*p.ToolCall))
 		}
 	}
@@ -239,11 +239,13 @@ type openCall struct {
 // with the smallest unused n.
 type callIDs struct {
 	used map[string]struct{}
+	next map[string]int // next suffix to try per base ID
 }
 
 func (c *callIDs) assign(history []fantasy.Message, id string) string {
 	if c.used == nil {
 		c.used = make(map[string]struct{})
+		c.next = make(map[string]int)
 		for _, m := range history {
 			for _, p := range m.Parts {
 				switch {
@@ -258,12 +260,15 @@ func (c *callIDs) assign(history []fantasy.Message, id string) string {
 	got := id
 	if _, taken := c.used[got]; taken || got == "" {
 		base := cmp.Or(id, "call")
-		for n := 1; ; n++ {
+		n := max(c.next[base], 1)
+		for {
 			got = base + "_" + strconv.Itoa(n)
+			n++
 			if _, taken := c.used[got]; !taken {
 				break
 			}
 		}
+		c.next[base] = n
 	}
 	c.used[got] = struct{}{}
 	return got

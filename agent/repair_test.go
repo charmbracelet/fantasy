@@ -130,7 +130,7 @@ func TestRepairEventOrderAndPolicy(t *testing.T) {
 			if c.ID == "1" {
 				policySaw.Store(string(c.Input))
 			}
-			return Decision{}
+			return Decision{Verdict: Allow}
 		},
 	}
 	evs, err := runAll(t, a, t.Context(), &State{})
@@ -200,7 +200,7 @@ func TestRepairedDeferredCallPersists(t *testing.T) {
 		Repair: fixJSON,
 		Policy: func(context.Context, fantasy.ToolCall) Decision {
 			if approved.Load() {
-				return Decision{}
+				return Decision{Verdict: Allow}
 			}
 			return Decision{Verdict: Defer}
 		},

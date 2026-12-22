@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -88,13 +87,21 @@ func (a *Agent) runToolsMany(ctx context.Context, calls []fantasy.ToolCall, yiel
 	b.confirm, _ = ctx.Value(confirmKey{}).(confirmFunc)
 	b.events = make(chan Event, min(len(b.calls)*3, eventBuffer))
 	b.quit = make(chan struct{})
+	var quitOnce sync.Once
+	closeQuit := func() { quitOnce.Do(func() { close(b.quit) }) }
+	// If yield panics, close quit so workers blocked in send can exit.
+	defer closeQuit()
 
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	maxPar := a.MaxParallel
+	if maxPar <= 0 {
+		maxPar = 5
+	}
 	var (
 		wg        sync.WaitGroup
-		par       = make(chan struct{}, cmp.Or(a.MaxParallel, 5))
+		par       = make(chan struct{}, maxPar)
 		prev      chan struct{} // closed when the previous serial call has settled
 		immediate []Event
 	)
@@ -123,7 +130,7 @@ func (a *Agent) runToolsMany(ctx context.Context, calls []fantasy.ToolCall, yiel
 
 	// abort unblocks producers before waiting for them.
 	abort := func() Batch {
-		close(b.quit)
+		closeQuit()
 		cancel()
 		<-done
 		return b.collect(true)
@@ -213,11 +220,12 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 			b.rewritten[i] = &rew
 		}
 		switch d.Verdict {
-		case Deny:
-			b.finish(i, Result{}, deny(d))
-			return
+		case Allow:
 		case Defer:
 			b.slots[i] = slotPending
+			return
+		default: // Deny, and any verdict this version does not know
+			b.finish(i, Result{}, deny(d))
 			return
 		}
 	}

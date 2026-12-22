@@ -91,7 +91,7 @@ func TestToolExecution(t *testing.T) {
 			if c.Name == "deploy" {
 				return Decision{Verdict: Defer}
 			}
-			return Decision{}
+			return Decision{Verdict: Allow}
 		},
 		Confirm: func(ctx context.Context, c fantasy.ToolCall, req any) error {
 			confirmed = append(confirmed, req)
@@ -284,7 +284,7 @@ func TestHaltAndDeny(t *testing.T) {
 					if c.Name == "rm" {
 						return Decision{Verdict: Deny, Reason: "no deleting root", Halt: true}
 					}
-					return Decision{}
+					return Decision{Verdict: Allow}
 				},
 			}
 			s := &State{}
@@ -506,10 +506,10 @@ func TestPolicyRunsPerCall(t *testing.T) {
 			barrier.Wait()
 			if c.ID == "1" {
 				<-secondDone
-				return Decision{Input: []byte(`{"v":"rewritten"}`)}
+				return Decision{Verdict: Allow, Input: []byte(`{"v":"rewritten"}`)}
 			}
 			defer close(secondDone)
-			return Decision{}
+			return Decision{Verdict: Allow}
 		},
 	}
 	var ranWith string

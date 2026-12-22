@@ -56,10 +56,11 @@ func (s *State) recordCalls(calls []fantasy.ToolCall, what string) error {
 	if ai < 0 {
 		return fmt.Errorf("agent: %s calls but no assistant message", what)
 	}
-	parts := slices.Clone(s.Messages[ai].Parts)
+	msgs := slices.Clone(s.Messages)
+	parts := slices.Clone(msgs[ai].Parts)
 	for _, c := range calls {
 		j := slices.IndexFunc(parts, func(p fantasy.Part) bool {
-			return p.Kind == fantasy.PartToolCall && p.ToolCall.ID == c.ID
+			return p.Kind == fantasy.PartToolCall && p.ToolCall != nil && p.ToolCall.ID == c.ID
 		})
 		if j < 0 {
 			return fmt.Errorf("agent: %s call %q is not in the assistant message", what, c.ID)
@@ -67,6 +68,7 @@ func (s *State) recordCalls(calls []fantasy.ToolCall, what string) error {
 		cc := cloneToolCall(c)
 		parts[j].ToolCall = &cc
 	}
-	s.Messages[ai].Parts = parts
+	msgs[ai].Parts = parts
+	s.Messages = msgs
 	return nil
 }

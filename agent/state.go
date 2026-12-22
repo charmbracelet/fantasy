@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"charm.land/fantasy/v2"
@@ -42,13 +44,20 @@ type State struct {
 	running *atomic.Uint32
 }
 
+// stateRunningMu protects the lazy allocation of State.running so two
+// concurrent first Runs on one fresh State share the same guard.
+var stateRunningMu sync.Mutex
+
 // acquire marks s busy for one Run or Step, reporting false when another
 // already holds it.
 func (s *State) acquire() bool {
+	stateRunningMu.Lock()
 	if s.running == nil {
 		s.running = new(atomic.Uint32)
 	}
-	return s.running.CompareAndSwap(0, 1)
+	r := s.running
+	stateRunningMu.Unlock()
+	return r.CompareAndSwap(0, 1)
 }
 
 func (s *State) release() {
@@ -154,6 +163,9 @@ func (s *State) settle(results []fantasy.ToolResult, remaining []fantasy.ToolCal
 	case len(results) > 0:
 		if s.Resolved == nil {
 			s.Resolved = make(map[string]fantasy.ToolResult, len(results))
+		} else {
+			// Copies of State share Resolved; write to our own map.
+			s.Resolved = maps.Clone(s.Resolved)
 		}
 		for _, r := range results {
 			s.Resolved[r.CallID] = r
@@ -174,7 +186,7 @@ func (s *State) flush() error {
 	}
 	results := make([]fantasy.ToolResult, 0, len(s.Resolved))
 	for _, p := range s.Messages[ai].Parts {
-		if p.Kind != fantasy.PartToolCall {
+		if p.Kind != fantasy.PartToolCall || p.ToolCall == nil {
 			continue
 		}
 		r, ok := s.Resolved[p.ToolCall.ID]
@@ -196,7 +208,7 @@ func (s *State) insertToolMessage(results []fantasy.ToolResult) error {
 	for i := range results {
 		parts[i] = fantasy.Part{Kind: fantasy.PartToolResult, ToolResult: &results[i]}
 	}
-	s.Messages = slices.Insert(s.Messages, ai+1, fantasy.Message{Role: fantasy.RoleTool, Parts: parts})
+	s.Messages = slices.Insert(slices.Clip(s.Messages), ai+1, fantasy.Message{Role: fantasy.RoleTool, Parts: parts})
 	return nil
 }
 

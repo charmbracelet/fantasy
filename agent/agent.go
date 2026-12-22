@@ -53,7 +53,8 @@ type Agent struct {
 	// agent running this one inside a tool) is used; with neither,
 	// agent.Confirm denies.
 	Confirm func(ctx context.Context, call fantasy.ToolCall, request any) error
-	// MaxParallel caps concurrent parallel tool calls; zero means 5.
+	// MaxParallel caps concurrent parallel tool calls; zero or negative
+	// means 5.
 	MaxParallel int
 	// KeepToolChoice forces a required or named ToolChoice on every step.
 	// Pair it with a tool that halts (ErrHalt), or Run never ends.

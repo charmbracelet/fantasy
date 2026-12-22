@@ -102,16 +102,15 @@ func (c chain) Observe(req *http.Request, body []byte, resp *http.Response) bool
 	return retry
 }
 
-// next returns the rest of the chain after its first member, or nil
-// when there is no fallback and the body should be sent plain.
-func (c chain) next() Compressor {
-	if len(c) > 2 {
-		return c[1:]
-	}
+// split returns the first member and the fallback after it. Client.Post
+// walks the chain with it, so it knows which member encoded the body and
+// a rejection moves past that one, not one that declined. A chain has at
+// least two members.
+func (c chain) split() (first, rest Compressor) {
 	if len(c) == 2 {
-		return c[1]
+		return c[0], c[1]
 	}
-	return nil
+	return c[0], c[1:]
 }
 
 // Gzip compresses bodies of at least MinCompressSize with gzip level 6.

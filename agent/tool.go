@@ -217,12 +217,14 @@ func decodeToolInput(raw jsontext.Value, shape *jsonshape.Shape, out any) error 
 type Verdict uint8
 
 const (
-	Allow Verdict = iota
-	Deny          // the model sees Reason as an error result
-	Defer         // the call stays pending until State.Resolve or a later Run
+	Deny Verdict = iota // the model sees Reason as an error result; zero denies
+	Allow
+	Defer // the call stays pending until State.Resolve or a later Run
 )
 
-// Decision is the outcome of a Policy for one call.
+// Decision is the outcome of a Policy for one call. The zero Decision
+// denies it: a Policy that allows a call must say Verdict: Allow, also
+// when it only sets Input or Halt.
 type Decision struct {
 	Verdict Verdict
 	Reason  string

@@ -2,6 +2,7 @@ package jsonshape
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -150,5 +151,40 @@ func TestDuplicateRequired(t *testing.T) {
 	}
 	if err := sh.Check(jsontext.Value(`{}`), "input"); err == nil || err.Error() != `input: missing required member(s) a, b` {
 		t.Errorf("missing: %v", err)
+	}
+}
+
+func TestAnyOfForbidsNull(t *testing.T) {
+	sh := mustParse(t, `{"type":"object","properties":{"x":{"type":["string","null"],"anyOf":[{"type":"string"}]}},"required":["x"]}`)
+	for _, v := range []string{`{"x":null}`, `{}`} {
+		if err := sh.Check(jsontext.Value(v), "input"); err == nil {
+			t.Errorf("%s was accepted when anyOf forbids null", v)
+		}
+	}
+	if err := sh.Check(jsontext.Value(`{"x":"ok"}`), "input"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAdditionalPropertiesWithSingleAnyOf(t *testing.T) {
+	sh := mustParse(t, `{"type":"object","additionalProperties":false,"anyOf":[{"type":"object","required":["a"]}]}`)
+	if err := sh.Check(jsontext.Value(`{"a":1,"zzz":2}`), "input"); err == nil {
+		t.Error("unknown member zzz was accepted despite additionalProperties:false")
+	}
+}
+
+func TestManyDefsLinear(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"$defs":{`)
+	const n = 2000
+	for i := range n {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `"d%d":{"type":"object","properties":{"next":{"$ref":"#/$defs/d%d"}}}`, i, (i+1)%n)
+	}
+	b.WriteString(`},"$ref":"#/$defs/d0"}`)
+	if _, err := Parse(jsontext.Value(b.String())); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -119,6 +119,7 @@ type Shape struct {
 type builder struct {
 	root  jsontext.Value
 	memo  map[string]*Shape
+	defs  map[string]map[string]jsontext.Value
 	nodes int
 	depth int
 	// combined are the schemas with combinators, in the order built.
@@ -359,11 +360,18 @@ func (b *builder) settle() {
 				c = b.combined[len(b.combined)-1-i]
 			}
 			null, nullType := c.nullable, c.nullType
-			if !c.typed {
+			if len(c.s.anyOf) > 0 {
+				hit, hitType := false, false
 				for _, a := range c.s.anyOf {
-					null = null || a.Nullable
-					nullType = nullType || a.nullType
+					hit = hit || a.Nullable
+					hitType = hitType || a.nullType
 				}
+				if !c.typed {
+					null = null || hit
+					nullType = nullType || hitType
+				}
+				null = null && hit
+				nullType = nullType && hit
 			}
 			for _, a := range c.s.allOf {
 				null = null && a.Nullable
@@ -538,9 +546,16 @@ func (b *builder) lookup(ref string) (jsontext.Value, error) {
 	if !ok {
 		return nil, fmt.Errorf("unsupported $ref %q", ref)
 	}
+	if sec, key, ok := strings.Cut(path, "/"); ok && !strings.Contains(key, "/") && (sec == "$defs" || sec == "definitions") {
+		key = unescapePointer(key)
+		if v, ok := b.def(sec, key); ok {
+			return v, nil
+		}
+		return nil, fmt.Errorf("$ref %q not found", ref)
+	}
 	cur := b.root
 	for part := range strings.SplitSeq(path, "/") {
-		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+		part = unescapePointer(part)
 		next, ok := member(cur, part)
 		if !ok {
 			return nil, fmt.Errorf("$ref %q not found", ref)
@@ -548,6 +563,40 @@ func (b *builder) lookup(ref string) (jsontext.Value, error) {
 		cur = next
 	}
 	return cur, nil
+}
+
+func unescapePointer(part string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+}
+
+func (b *builder) def(sec, key string) (jsontext.Value, bool) {
+	if b.defs == nil {
+		b.defs = map[string]map[string]jsontext.Value{}
+	}
+	m, ok := b.defs[sec]
+	if !ok {
+		m = map[string]jsontext.Value{}
+		if raw, ok := member(b.root, sec); ok {
+			d := jsontext.NewDecoder(bytes.NewReader(raw))
+			if tok, err := d.ReadToken(); err == nil && tok.Kind() == '{' {
+				for d.PeekKind() != '}' {
+					t, err := d.ReadToken()
+					if err != nil {
+						break
+					}
+					k := t.String()
+					val, err := d.ReadValue()
+					if err != nil {
+						break
+					}
+					m[k] = slices.Clone(val)
+				}
+			}
+		}
+		b.defs[sec] = m
+	}
+	v, ok := m[key]
+	return v, ok
 }
 
 // member returns the value of the named member of the JSON object v.
@@ -632,7 +681,7 @@ func (s *Shape) Elem() *Shape {
 // own. The chain is bounded, in case a schema is its own alternative.
 func (s *Shape) eff() *Shape {
 	for range 8 {
-		if s == nil || s.single == nil || s.props != nil || s.items != nil {
+		if s == nil || s.single == nil || s.props != nil || s.items != nil || s.closed || s.extra != nil || s.open {
 			break
 		}
 		s = s.single

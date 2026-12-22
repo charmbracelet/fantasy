@@ -1,10 +1,11 @@
 // Package responses speaks the OpenAI Responses API (POST /responses),
-// client side, streaming.
+// as a client and as a server.
 //
 // The wire types mirror the API closely enough to encode a request and to
 // decode a streamed or whole reply. Client implements fantasy.Model on top
 // of them; an Adapter retargets it at hosts that reuse the payloads
-// (Bedrock, the ChatGPT Codex backend).
+// (Bedrock, the ChatGPT Codex backend). A server speaks the API with
+// DecodeRequest, WriteStream, WriteResponse and WriteError.
 //
 // History is replayed statelessly: Store defaults to false, reasoning
 // comes back as encrypted_content (requested with include

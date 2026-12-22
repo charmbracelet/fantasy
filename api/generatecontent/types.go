@@ -1,11 +1,13 @@
 // Package generatecontent speaks Google's Gemini generateContent API
 // (POST /models/{model}:streamGenerateContent?alt=sse).
 //
-// The wire types are exported. The client's direction is hand-written and
-// tested: Request encodes, Response decodes. The other direction falls
-// back to the struct tags and is not a supported server codec. Client
-// implements fantasy.Model on top of them; an Adapter retargets it at
-// hosts that reuse the payloads (Vertex AI).
+// The wire types are exported: Request encodes and Response decodes, both
+// hand-written. Client implements fantasy.Model on top of them; an Adapter
+// retargets it at hosts that reuse the payloads (Vertex AI).
+//
+// A server speaks the API with DecodeRequest, WriteStream, WriteResponse and
+// WriteError, not by marshaling the wire types the other way round, which
+// only falls back to their struct tags.
 //
 // Thought signatures are opaque bytes the model attaches to any part. A
 // signature on a thought part stays on its reasoning part; one on any other

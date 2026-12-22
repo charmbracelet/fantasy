@@ -1,9 +1,9 @@
 // Package servercodec holds the helpers the api packages' server-direction
 // stream and response encoders share: rune-tail carrying between deltas,
 // terminal state, flushing, id generation, error headers and small JSON
-// predicates. It is
-// server-only; client code must not import it, so a client binary never
-// links an encoder's machinery.
+// predicates, and the HTTP side of a gateway: answering a request with a
+// stream, a whole reply or an error. It is server-only; client code must not
+// call it, so a client binary never links an encoder's machinery.
 package servercodec
 
 import (

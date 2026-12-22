@@ -184,43 +184,40 @@ val, err := object.GenerateValue(ctx, model, object.Call{Request: *req, Schema: 
 
 ## Server-direction codecs
 
-Every wire API package (`chatcompletions`, `messages`, `responses`, `generatecontent`, `converse`) also runs in reverse for gateways, with the same four functions: `DecodeRequest`, `EncodeResponse`, `EncodeError` and `NewStreamEncoder`. Decode in one API, stream from a model that speaks another:
+Every wire API package (`chatcompletions`, `messages`, `responses`, `generatecontent`, `converse`) also runs in reverse for gateways, with the same functions: `DecodeRequest` reads a request, and `WriteStream`, `WriteResponse` and `WriteError` answer it. Decode in one API, stream from a model that speaks another:
 
 ```go
 d, err := chatcompletions.DecodeRequest(body)
 if err != nil {
-	status, header, body := chatcompletions.EncodeError(err) // header has Retry-After
-	maps.Copy(w.Header(), header)
-	w.WriteHeader(status)
-	w.Write(body)
+	chatcompletions.WriteError(w, err)
 	return
 }
+d.Request.Model = "upstream-model"
+d.DropUnmodeled("metadata") // forward no other member the codec does not model, e.g. "models"
 
 opts := chatcompletions.EncodeOptions{Model: "my-model"} // what the client sees
 if !d.Stream {
 	resp, err := fantasy.Generate(ctx, upstream, d.Request)
-	// ...
-	body, err := chatcompletions.EncodeResponse(resp, opts)
-	// ...
+	if err != nil {
+		chatcompletions.WriteError(w, err)
+		return
+	}
+	chatcompletions.WriteResponse(w, resp, opts)
 	return
 }
 
 if d.IncludeUsage {
 	opts.Usage = chatcompletions.UsageTrailing
 }
-enc := chatcompletions.NewStreamEncoder(w, opts)
-for ev, err := range upstream.Stream(ctx, d.Request) {
-	if err == nil {
-		err = enc.Event(ev)
-	}
-	if err != nil {
-		enc.Fail(err)
-		break
-	}
+resp, err := chatcompletions.WriteStream(w, upstream.Stream(ctx, d.Request), opts)
+if resp != nil {
+	bill(resp.Usage) // also when err cut the reply short
 }
 ```
 
-`generatecontent` and `converse` carry the model in the URL path, so theirs is `DecodeRequest(model, body)`, and the path says whether to stream. `converse.NewStreamEncoder` writes AWS's binary event stream itself.
+`WriteStream` commits the 200 only once the model produces output, so an upstream that answers 429 reaches the client as a 429 with its `Retry-After`. An error after that becomes the API's error frame, and is returned with the response so far. `d.Unmodeled()` lists what `DropUnmodeled` would drop; built-in tools that `responses` and `generatecontent` model are typed, in `Options.Tools`, and stay.
+
+`generatecontent` and `converse` carry the model in the URL path, so theirs is `DecodeRequest(model, body)`, and the path says whether to stream. `converse.WriteStream` writes AWS's binary event stream itself. Outside `net/http`, use what these are built on: `NewStreamEncoder`, `EncodeResponse` and `EncodeError`.
 
 ## Optional integrations and separate modules
 

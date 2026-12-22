@@ -8,12 +8,46 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/reqdec"
+	"charm.land/fantasy/v2/internal/servercodec"
 )
 
 // Decoded is a decoded request. Whether its client wants a stream is not in
 // the body: the path's method says so (converse or converse-stream).
 type Decoded struct {
 	Request *fantasy.Request
+}
+
+// Unmodeled returns the sorted names of the top-level members kept raw in
+// the Extra of the request's *Options, nil when there are none: those this
+// package does not model, and those it does whose value it could not. They
+// are forwarded as the client sent them, and one replaces the modeled member
+// of its name.
+func (d *Decoded) Unmodeled() []string {
+	if o := d.options(); o != nil {
+		return servercodec.ExtraKeys(o.Extra)
+	}
+	return nil
+}
+
+// DropUnmodeled deletes the members Unmodeled names, except those in allow,
+// so that a client cannot reach past what the gateway checked or rewrote.
+// Typed Options and Request fields stay, and the model-specific members of
+// additionalModelRequestFields are among them: a gateway that forbids those
+// clears Options.AdditionalModelRequestFields too. What is nested in the
+// request (ToolSpec.Extra) is not touched.
+func (d *Decoded) DropUnmodeled(allow ...string) {
+	if o := d.options(); o != nil {
+		servercodec.DropExtra(&o.Extra, allow)
+	}
+}
+
+// options is the request's own *Options, nil when it has none.
+func (d *Decoded) options() *Options {
+	if d == nil || d.Request == nil {
+		return nil
+	}
+	o, _ := fantasy.OptionFor[*Options](d.Request)
+	return o
 }
 
 // DecodeRequest decodes a Converse request for model, the model of its URL

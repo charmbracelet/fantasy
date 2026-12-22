@@ -374,7 +374,8 @@ func (d *driver) verify(ctx context.Context, raw jsontext.Value, mode Mode) (v j
 		return v, false, kind, err
 	}
 	if repair := d.repairFor(mode); repair != nil {
-		if fixed, ok := repair(ctx, slices.Clone(raw), err); ok {
+		// A Repair that hands the reply back has repaired nothing.
+		if fixed, ok := repair(ctx, slices.Clone(raw), err); ok && !bytes.Equal(fixed, raw) {
 			v2, kind2, err2 := d.accept(fixed)
 			if err2 == nil {
 				return v2, true, failContent, nil

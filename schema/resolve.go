@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"bytes"
 	"encoding"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -136,6 +137,10 @@ func (r *resolver) build(n *node) error {
 		if v.Kind() != '{' || !v.IsValid() {
 			return r.errorf("%v.JSONSchema returned %q, want a JSON object", t, v)
 		}
+		// The first node is the root, whose $defs are the document's.
+		if len(r.order) > 1 && bytes.Contains(v, []byte(`"$defs"`)) && bytes.Contains(v, []byte(`"#/$defs/`)) {
+			return r.errorf("%v.JSONSchema has $defs it refers to as \"#/$defs/...\", which only resolves at the root of a schema; inline them", t)
+		}
 		n.kind, n.hook = kHook, v.Clone()
 		return nil
 	}
@@ -180,7 +185,8 @@ func (r *resolver) build(n *node) error {
 	case reflect.Map:
 		k := t.Key()
 		jsonish, textish := methods(k)
-		if !jsonish && !textish && k.Kind() != reflect.String && !isNumber(k.Kind()) {
+		// v2 cannot decode a time.Duration, as a key either.
+		if !jsonish && !textish && k.Kind() != reflect.String && !isNumber(k.Kind()) || k == reflect.TypeFor[time.Duration]() {
 			return r.errorf("map key type %v cannot be a JSON object name", k)
 		}
 		n.kind = kMap

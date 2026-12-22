@@ -53,10 +53,10 @@ type batch struct {
 }
 
 // RunTools runs one batch of calls, answering each exactly once or leaving
-// it pending. Calls the API ran itself (Provider) are skipped: they get no
-// result and no events. Events go to yield (which may be nil) on the
-// calling goroutine; a slow consumer holds back tools when they report
-// progress. If yield returns false or ctx ends, nothing is left pending:
+// it pending. Every call given is run: what the API ran itself is not a
+// ToolCall (it is a PartProvider part), so do not pass it here. Events go
+// to yield (which may be nil) on the calling goroutine; a slow consumer
+// holds back tools when they report progress. If yield returns false or ctx ends, nothing is left pending:
 // unanswered calls are answered as canceled.
 //
 // The error reports an Agent whose tool names are empty or ambiguous (see

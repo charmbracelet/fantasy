@@ -91,14 +91,15 @@ func (s *State) Resolve(id string, r Result, err error) error {
 // its results answer their calls, and its Pending becomes s.Pending,
 // carrying any input Policy rewrote, and repaired calls replace theirs in
 // the assistant message. Answering the last call writes the tool message.
-// A batch that leaves out some of s.Pending, as the empty one RunTools
-// returns with an error does, is refused: its calls would be lost.
+// The batch must answer or defer each of s.Pending exactly once. One that
+// leaves a call out, as the empty one RunTools returns with an error does,
+// or names one twice is refused and s is unchanged.
 func (s *State) Apply(b Batch) error {
 	if err := s.checkPending(b.Results, b.Pending); err != nil {
 		return err
 	}
-	if n := len(s.Pending) - len(b.Results) - len(b.Pending); n > 0 {
-		return fmt.Errorf("agent: the batch leaves out %d pending tool calls", n)
+	if err := s.checkBatch(b); err != nil {
+		return err
 	}
 	if err := s.recordCalls(b.Repaired, "repaired"); err != nil {
 		return err
@@ -107,6 +108,29 @@ func (s *State) Apply(b Batch) error {
 		return err
 	}
 	return s.settle(b.Results, slices.Clone(b.Pending))
+}
+
+// checkBatch checks that b holds each pending call once, counting by ID.
+func (s *State) checkBatch(b Batch) error {
+	left := make(map[string]int, len(s.Pending))
+	for _, c := range s.Pending {
+		left[c.ID]++
+	}
+	for _, r := range b.Results {
+		left[r.CallID]--
+	}
+	for _, c := range b.Pending {
+		left[c.ID]--
+	}
+	for _, c := range s.Pending {
+		switch n := left[c.ID]; {
+		case n > 0:
+			return fmt.Errorf("agent: the batch leaves out pending tool call %q", c.ID)
+		case n < 0:
+			return fmt.Errorf("agent: the batch has tool call %q more than once", c.ID)
+		}
+	}
+	return nil
 }
 
 // cancelPending answers every outstanding call as canceled.

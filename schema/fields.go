@@ -47,7 +47,10 @@ func structFields(root reflect.Type) ([]field, reflect.Type, error) {
 			if tag == "-" || !sf.IsExported() && !sf.Anonymous {
 				continue
 			}
-			f, embed := parseField(sf, tag)
+			f, embed, err := parseField(sf, tag)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%v field %s: %w", qe.typ, sf.Name, err)
+			}
 			f.index = sf.Index
 			if qe.index != nil {
 				f.index = append(slices.Clip(qe.index), i)
@@ -123,8 +126,11 @@ func boolCmp(x, y bool) int {
 }
 
 // parseField reads a json tag v2 has already accepted. Go 1.27 rejects
-// quoted names and options, so the grammar is just name(,option)*.
-func parseField(sf reflect.StructField, tag string) (f field, embed bool) {
+// quoted names and options, so the grammar is just name(,option)*. v2
+// ignores options it does not know; the two that other packages use for
+// what v2 calls embed are refused, or the schema would not be what was
+// meant.
+func parseField(sf reflect.StructField, tag string) (f field, embed bool, err error) {
 	f = field{name: sf.Name, goName: sf.Name, typ: sf.Type, required: true}
 	name, opts, _ := strings.Cut(tag, ",")
 	if name != "" {
@@ -138,9 +144,11 @@ func parseField(sf reflect.StructField, tag string) (f field, embed bool) {
 			f.required = false
 		case "string":
 			f.str = true
+		case "inline", "unknown":
+			return f, false, fmt.Errorf("encoding/json/v2 ignores the json tag option %q; use `embed`", opt)
 		}
 	}
 	f.desc = sf.Tag.Get("description")
 	f.enum = sf.Tag.Get("enum")
-	return f, embed
+	return f, embed, nil
 }

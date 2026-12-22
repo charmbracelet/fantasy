@@ -128,6 +128,8 @@ const maxShapeNodes = 100000
 
 // maxShapeDepth bounds how deeply schemas nest: every level reads the
 // whole of what is below it, so depth times size is the cost of parsing.
+// A $ref starts over: its target is elsewhere in the document, and
+// maxShapeNodes bounds how many can be chained.
 const maxShapeDepth = 128
 
 var errTooDeep = errors.New("schema is nested too deeply")
@@ -267,7 +269,10 @@ func (b *builder) ref(ref string) (*Shape, error) {
 	// pure $refs resolves to this empty, unconstrained node.
 	s := &Shape{Nullable: true}
 	b.memo[ref] = s // before building, so a cycle finds it
+	depth := b.depth
+	b.depth = 0
 	t, err := b.build(target)
+	b.depth = depth
 	if err != nil {
 		return nil, err
 	}

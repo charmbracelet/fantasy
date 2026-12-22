@@ -138,7 +138,12 @@ func (e *emitter) edge(to edge, m *member) {
 	e.tok(jsontext.BeginObject)
 	e.key("anyOf")
 	e.tok(jsontext.BeginArray)
-	e.ref(to.n, &member{str: m != nil && m.str, enum: enumOf(m)})
+	var inner member // the field's annotations, all but the description
+	if m != nil {
+		inner = *m
+		inner.desc = ""
+	}
+	e.ref(to.n, &inner)
 	e.tok(jsontext.BeginObject)
 	e.kv("type", "null")
 	e.tok(jsontext.EndObject)
@@ -147,13 +152,6 @@ func (e *emitter) edge(to edge, m *member) {
 		e.kv("description", m.desc)
 	}
 	e.tok(jsontext.EndObject)
-}
-
-func enumOf(m *member) []jsontext.Token {
-	if m == nil {
-		return nil
-	}
-	return m.enum
 }
 
 func (e *emitter) ref(n *node, m *member) {

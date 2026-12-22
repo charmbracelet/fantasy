@@ -27,6 +27,7 @@
 package object
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -84,10 +85,20 @@ func (m Mode) String() string {
 type RepairFunc func(ctx context.Context, raw jsontext.Value, err error) (jsontext.Value, bool)
 
 // JSONRepair is the default RepairFunc of ModeTool and ModeText. It
-// fixes what jsonrepair fixes: prose and code fences around the object,
-// trailing commas, single quotes, comments and the like. It refuses
-// truncated and ambiguous text.
+// removes one code fence around a valid JSON value of any kind, and fixes
+// what jsonrepair fixes in an object: prose around it, trailing commas,
+// single quotes, comments and the like. It refuses truncated and ambiguous
+// text.
 func JSONRepair(_ context.Context, raw jsontext.Value, _ error) (jsontext.Value, bool) {
+	// A fence around the whole reply: the rest of its opening line names
+	// the language.
+	s := bytes.TrimSpace(raw)
+	line, end := bytes.IndexByte(s, '\n'), len(s)-3
+	if line >= 0 && line < end && string(s[:3]) == "```" && string(s[end:]) == "```" && !bytes.ContainsAny(s[3:line], `[]{}",`) {
+		if v := jsontext.Value(bytes.TrimSpace(s[line+1 : end])); v.IsValid() {
+			return v, true
+		}
+	}
 	out, ok := jsonrepair.Repair(raw)
 	if !ok {
 		return nil, false

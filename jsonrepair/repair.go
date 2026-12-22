@@ -10,9 +10,10 @@
 //
 // Refused: truncated input (it is never closed), more than one top-level
 // value, anything that is not an object, NaN and Infinity, \' inside a
-// double-quoted string, unquoted string values, and missing commas or
-// colons. Numbers and valid string escapes are copied byte for byte, and
-// a valid object comes back unchanged.
+// double-quoted string, a string mixing an invalid escape with \b, \f,
+// \n, \r or \t (in "C:\temp\dir" the \t is not a tab), unquoted string
+// values, and missing commas or colons. Numbers and valid string escapes
+// are copied byte for byte, and a valid object comes back unchanged.
 package jsonrepair
 
 import (
@@ -299,6 +300,9 @@ func (p *parser) str() bool {
 	q := p.in[p.i]
 	p.i++
 	p.out = append(p.out, '"')
+	// A backslash that is content (\d) says the string is a regex or a
+	// path, where \b or \t is likely content too: with both, refuse.
+	content, control := false, false
 	for p.i < len(p.in) {
 		// Copy the run of ordinary bytes in one append.
 		j := p.i
@@ -314,7 +318,7 @@ func (p *parser) str() bool {
 		case c == q:
 			p.out = append(p.out, '"')
 			p.i++
-			return true
+			return !content || !control
 		case c == '"': // inside a single-quoted string
 			p.out = append(p.out, '\\', '"')
 		case c == '\\':
@@ -322,11 +326,15 @@ func (p *parser) str() bool {
 				return false
 			}
 			switch e := p.in[p.i+1]; e {
-			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'b', 'f', 'n', 'r', 't':
+				control = true
+				fallthrough
+			case '"', '\\', '/':
 				p.out = append(p.out, c, e)
 				p.i++
 			case 'u':
 				if p.i+6 > len(p.in) || !isHex4(p.in[p.i+2:p.i+6]) {
+					content = true
 					p.out = append(p.out, '\\', '\\')
 					break
 				}
@@ -340,6 +348,7 @@ func (p *parser) str() bool {
 				p.i++
 			default:
 				// \d in a regex, C:\path: the backslash is content.
+				content = true
 				p.out = append(p.out, '\\', '\\')
 			}
 		case c < 0x20:

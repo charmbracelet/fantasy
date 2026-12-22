@@ -114,7 +114,12 @@ func (s *StreamResult[T]) pulled() (item, bool) {
 // outcome is then an error that matches context.Canceled. It is not needed
 // after Result.
 func (s *StreamResult[T]) Close() {
-	if st := s.st; st != nil && !st.done {
+	if s.st == nil {
+		// Never started: end it here, so nothing is ever sent.
+		s.st = &streamState[T]{done: true, err: &Error{Cause: stopped{}}}
+		return
+	}
+	if st := s.st; !st.done {
 		st.done = true
 		st.stop() // the coroutine unwinds, recording its error
 		if st.err == nil && st.res == nil {
@@ -242,7 +247,8 @@ type fold struct {
 	d       *driver
 	cl      *closer
 	mode    Mode
-	open    byte // the byte that starts the root value, to skip prose before it; 0 for none
+	open    byte // the byte that starts the root value, to skip prose before it; '`' skips only a code fence; 0 for none
+	fenced  bool // inside the opening line of that fence
 	toolIdx int  // stream index of the object tool's call, or -1
 	opened  bool // the reply's first bracket has arrived
 	failed  bool // the closer failed; the fold stops
@@ -260,12 +266,17 @@ func (f *fold) begin(mode Mode) {
 	// it; where it could not, the reply must be exactly the document.
 	tolerant := f.d.repairFor(mode) != nil
 	f.cl.strict, f.open = !tolerant, 0
+	f.fenced = false
 	switch {
 	case !tolerant:
 	case f.d.shape.Kinds == jsonshape.KindObject:
 		f.open = '{'
 	case f.d.shape.Kinds == jsonshape.KindArray:
 		f.open = '['
+	default:
+		// No one byte starts every such root, so prose stays; only a
+		// fence is skipped, as JSONRepair does.
+		f.open = '`'
 	}
 }
 
@@ -301,6 +312,22 @@ func (f *fold) add(ev fantasy.Event) item {
 	}
 	if f.failed {
 		return it
+	}
+	if !f.opened && f.open == '`' {
+		// No JSON value starts with a backtick, so one opens a fence.
+		if !f.fenced {
+			if delta = strings.TrimLeft(delta, " \t\r\n"); delta == "" {
+				return it
+			}
+			f.fenced, f.opened = delta[0] == '`', delta[0] != '`'
+		}
+		if f.fenced {
+			i := strings.IndexByte(delta, '\n')
+			if i < 0 {
+				return it
+			}
+			delta, f.opened = delta[i+1:], true
+		}
 	}
 	if !f.opened && f.open != 0 {
 		// Prose or a code fence may precede the object.

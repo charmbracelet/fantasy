@@ -28,6 +28,7 @@ type block struct {
 	// of content_block_start, then one per citations_delta.
 	cites []jsontext.Value
 	raw   []byte // provider blocks: the block as content_block_start sent it
+	input []byte // the whole input of a tool call that content_block_start sent
 	typ   string
 }
 
@@ -198,11 +199,11 @@ func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) boo
 	switch cb.Type {
 	case BlockText:
 		p.Kind = fantasy.PartText
-		b.text = jsonr.AppendGrow(b.text, cb.Text)
+		e.Delta = Delta{Type: DeltaText, Text: cb.Text}
 		b.cites = citations(cb.Extra["citations"])
 	case BlockThinking:
 		p.Kind = fantasy.PartReasoning
-		b.text = jsonr.AppendGrow(b.text, cb.Thinking)
+		e.Delta = Delta{Type: DeltaThinking, Thinking: cb.Thinking}
 		b.sig = append(b.sig, cb.Signature...)
 	case BlockRedactedThinking:
 		p.Kind = fantasy.PartReasoning
@@ -211,6 +212,9 @@ func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) boo
 		p.Kind = fantasy.PartToolCall
 		b.id, b.name = cb.ID, cb.Name
 		p.ToolCall = &fantasy.ToolCall{ID: cb.ID, Name: cb.Name}
+		if in := cb.Input; in.Kind() == '{' && !wire.Blank(in[1:len(in)-1]) {
+			b.input = in
+		}
 	default:
 		if len(cb.Raw) == 0 {
 			return true // request-only types (image, tool_result) never arrive here
@@ -224,7 +228,9 @@ func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) boo
 	b.kind = p.Kind
 	b.part = s.nparts
 	s.nparts++
-	return yield(fantasy.Event{Kind: fantasy.EventPartStart, Index: b.part, Part: p}, nil)
+	// Content the start already carries is a delta like the rest, or the
+	// part would end with text no delta reported.
+	return yield(fantasy.Event{Kind: fantasy.EventPartStart, Index: b.part, Part: p}, nil) && s.blockDelta(e, yield)
 }
 
 func (s *stream) blockDelta(e *StreamEvent, yield func(fantasy.Event, error) bool) bool {
@@ -293,6 +299,14 @@ func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool, complet
 		}
 		p.Reasoning = r
 	case fantasy.PartToolCall:
+		if len(b.text) == 0 && len(b.input) > 0 {
+			// Some compatible servers send the input whole at the start. It
+			// counts only when no input_json_delta came, which would repeat it.
+			b.text = b.input
+			if !yield(fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: b.part, Delta: string(b.input)}, nil) {
+				return false
+			}
+		}
 		p.ToolCall = &fantasy.ToolCall{ID: b.id, Name: b.name}
 		wire.FinishToolCall(p.ToolCall, b.text, !complete)
 	case fantasy.PartProvider:
@@ -322,6 +336,9 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 				return
 			}
 			continue
+		}
+		if wire.Blank(src.Data()) {
+			continue // an empty data line, sent as a keepalive
 		}
 		if err := dec.decode(src.Data(), &ev); err != nil {
 			s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed stream event", Body: clone(src.Data()), Cause: err}

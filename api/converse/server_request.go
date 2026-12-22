@@ -2,6 +2,7 @@ package converse
 
 import (
 	"encoding/json/jsontext"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,27 +18,42 @@ type Decoded struct {
 	Request *fantasy.Request
 }
 
-// Unmodeled returns the sorted names of the top-level members kept raw in
-// the Extra of the request's *Options, nil when there are none: those this
-// package does not model, and those it does whose value it could not. They
-// are forwarded as the client sent them, and one replaces the modeled member
-// of its name.
+// Unmodeled returns the sorted names of the members kept raw in the request's
+// *Options, nil when there are none: the top-level ones in its Extra, those
+// this package does not model and those it does whose value it could not, and
+// the model-specific ones inside additionalModelRequestFields. They are
+// forwarded as the client sent them, and one replaces the modeled member of
+// its name.
 func (d *Decoded) Unmodeled() []string {
-	if o := d.options(); o != nil {
-		return servercodec.ExtraKeys(o.Extra)
+	o := d.options()
+	if o == nil {
+		return nil
 	}
-	return nil
+	names := append(servercodec.ExtraKeys(o.Extra), servercodec.ExtraKeys(o.AdditionalModelRequestFields)...)
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // DropUnmodeled deletes the members Unmodeled names, except those in allow,
-// so that a client cannot reach past what the gateway checked or rewrote.
-// Typed Options and Request fields stay, and the model-specific members of
-// additionalModelRequestFields are among them: a gateway that forbids those
-// clears Options.AdditionalModelRequestFields too. What is nested in the
-// request (ToolSpec.Extra) is not touched.
+// so that a client cannot reach past what the gateway checked or rewrote. A
+// name in allow keeps a top-level member and one inside
+// additionalModelRequestFields alike. Request fields stay, those decoded from
+// additionalModelRequestFields (thinking, top_k) among them. What is nested
+// in the request (ToolSpec.Extra) is not touched.
 func (d *Decoded) DropUnmodeled(allow ...string) {
 	if o := d.options(); o != nil {
 		servercodec.DropExtra(&o.Extra, allow)
+		servercodec.DropExtra(&o.AdditionalModelRequestFields, allow)
+	}
+}
+
+// SetModel renames the request to model, the upstream's name for what the
+// client asked for. Use it rather than setting Request.Model: reasoning and
+// provider blocks in the history replay only to the model that made them, so
+// it marks those of the client's model as made by the new one too.
+func (d *Decoded) SetModel(model string) {
+	if d != nil {
+		servercodec.SetModel(d.Request, API, model)
 	}
 }
 

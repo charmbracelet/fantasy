@@ -2,6 +2,7 @@ package generatecontent
 
 import (
 	"encoding/json/jsontext"
+	"strconv"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/reqdec"
@@ -61,9 +62,74 @@ func (d *requestDecoder) readContents(v jsontext.Value) {
 	if d.Err == nil && n == 0 {
 		d.Fail("contents", "contents must not be empty")
 	}
+	if d.Err == nil {
+		pairCalls(d.req.Messages)
+	}
 }
 
-// readPart maps one part of a message, appending what it becomes to
+// pairCalls gives every function call without an id one, call_1, call_2, ...
+// in order, passing over those the client used, and every function response
+// without one the id of the call it answers: the first call of its name not
+// answered yet, which is how the API pairs them. Gemini needs no ids, but
+// every other API pairs a result with its call by nothing else.
+func pairCalls(msgs []fantasy.Message) {
+	used := map[string]bool{}
+	missing := false
+	each := func(f func(call *fantasy.ToolCall, res *fantasy.ToolResult)) {
+		for i := range msgs {
+			for j := range msgs[i].Parts {
+				if p := &msgs[i].Parts[j]; p.ToolCall != nil || p.ToolResult != nil {
+					f(p.ToolCall, p.ToolResult)
+				}
+			}
+		}
+	}
+	each(func(call *fantasy.ToolCall, res *fantasy.ToolResult) {
+		id := ""
+		if call != nil {
+			id = call.ID
+		} else {
+			id = res.CallID
+		}
+		used[id] = true
+		missing = missing || id == ""
+	})
+	if !missing {
+		return
+	}
+	n := 0
+	next := func() string {
+		for {
+			n++
+			if id := "call_" + strconv.Itoa(n); !used[id] {
+				return id
+			}
+		}
+	}
+	open := map[string][]string{} // the ids of the calls so far, by name
+	answered := map[string]bool{}
+	each(func(call *fantasy.ToolCall, res *fantasy.ToolResult) {
+		if call != nil {
+			if call.ID == "" {
+				call.ID = next()
+			}
+			open[call.Name] = append(open[call.Name], call.ID)
+			return
+		}
+		for ids := open[res.Name]; res.CallID == "" && len(ids) > 0; ids = open[res.Name] {
+			if !answered[ids[0]] {
+				res.CallID = ids[0]
+			}
+			open[res.Name] = ids[1:]
+		}
+		if res.CallID == "" {
+			res.CallID = next() // it answers no call, which is for the upstream to refuse
+		}
+		answered[res.CallID] = true
+	})
+}
+
+// part maps one part of a message, appending what it becomes to
 // m.Parts; a part that carries nothing appends nothing.
 func (d *requestDecoder) part(where string, v jsontext.Value, m *fantasy.Message) {
 	var (

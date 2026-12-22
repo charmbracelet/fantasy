@@ -43,6 +43,16 @@ func (d *Decoded) DropUnmodeled(allow ...string) {
 	}
 }
 
+// SetModel renames the request to model, the upstream's name for what the
+// client asked for. Use it rather than setting Request.Model: reasoning and
+// provider blocks in the history replay only to the model that made them, so
+// it marks those of the client's model as made by the new one too.
+func (d *Decoded) SetModel(model string) {
+	if d != nil {
+		servercodec.SetModel(d.Request, API, model)
+	}
+}
+
 // options is the request's own *Options, nil when it has none.
 func (d *Decoded) options() *Options {
 	if d == nil || d.Request == nil {

@@ -301,7 +301,7 @@ func (b *ContentBlock) decodeReply(d *jsontext.Decoder, s *[]byte) error {
 	})
 }
 
-// awsError is the {"message"} body of a failed request.
+// parseMessage returns the message of an AWS error body, {"message": ...}.
 func parseMessage(b []byte) string {
 	var msg string
 	var s []byte

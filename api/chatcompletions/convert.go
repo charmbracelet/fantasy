@@ -487,7 +487,7 @@ func (c *converter) addResult(p *fantasy.Part, m Message) {
 }
 
 // filePart maps a file: images to image_url, wav/mp3 to input_audio, PDF
-// to file, and text/* inline as text.
+// and any other named inline file to file, and text/* inline as text.
 func filePart(f *fantasy.File) (ContentPart, error) {
 	if f == nil {
 		return ContentPart{}, invalid("messages", "file part without a file")
@@ -523,6 +523,9 @@ func filePart(f *fantasy.File) (ContentPart, error) {
 		return ContentPart{Type: PartFile, File: &FileData{FileData: wire.DataURI(mt, f.Data), Filename: name}}, nil
 	case strings.HasPrefix(mt, "text/") && f.Data != nil:
 		return ContentPart{Type: PartText, Text: string(f.Data)}, nil
+	case f.Name != "" && f.Data != nil:
+		// Not a type every server takes, but the part that carries it.
+		return ContentPart{Type: PartFile, File: &FileData{FileData: wire.DataURI(mt, f.Data), Filename: f.Name}}, nil
 	}
 	return ContentPart{}, invalid("messages", "unsupported file media type "+mt)
 }

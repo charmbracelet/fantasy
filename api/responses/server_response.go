@@ -47,30 +47,33 @@ type EncodeOptions struct {
 // and output.
 //
 // A tool call marked Invalid was cut off: its item has status incomplete
-// with the partial arguments, and the response stops on max_output_tokens.
+// with the partial arguments, and the response stops on max_output_tokens. A
+// finish of no known reason is incomplete with the reason unknown.
 func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
-	r := serverReply{id: servercodec.NewID("resp_", cmp.Or(opts.ID, resp.Info.ID), false), model: cmp.Or(opts.Model, resp.Info.Model), created: time.Now().Unix(), status: "completed"}
+	r := serverReply{id: servercodec.NewID("resp_", cmp.Or(opts.ID, resp.Info.ID), false), model: cmp.Or(opts.Model, resp.Info.Model), created: time.Now().Unix()}
 	if !resp.Usage.IsZero() {
 		u := serverUsage(resp.Usage)
 		r.usage = &u
 	}
 	cut := false
+	var item enc
 	for i := range resp.Message.Parts {
 		it, ok := replyItem(&resp.Message.Parts[i])
 		if !ok {
 			continue
 		}
 		cut = cut || it.invalid
-		r.output = appendItem(r.output, itemJSON(it))
+		item.B = item.B[:0]
+		item.outputItem(it)
+		if item.Err != nil {
+			return nil, item.Err
+		}
+		r.output = appendItem(r.output, item.B)
 	}
-	if cut || resp.Finish == fantasy.FinishLength {
-		r.status, r.reason = "incomplete", "max_output_tokens"
-	} else if resp.Finish == fantasy.FinishContentFilter && resp.Info.FinishRaw != "completed" {
-		r.status, r.reason = "incomplete", "content_filter"
-	}
+	r.status, r.reason = replyStatus(resp.Finish, resp.Info.FinishRaw, cut)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 256+len(r.output))}}
 	e.reply(&r)
 	return e.B, e.Err
@@ -112,15 +115,21 @@ func replyItem(p *fantasy.Part) (it *serverItem, ok bool) {
 	return it, true
 }
 
-// itemJSON is a finished item's JSON.
-func itemJSON(it *serverItem) []byte {
-	status := "completed"
-	if it.invalid {
-		status = "incomplete"
+// replyStatus is the status of a reply and, when it is incomplete, why. A
+// finish without a known reason is not reported as a finished turn: unknown is
+// not one of the API's reasons, so a client reads it as such. A tool call cut
+// off forces max_output_tokens, whatever the finish says, and a content filter
+// that the API itself called completed (a refusal) stays so.
+func replyStatus(finish fantasy.FinishReason, raw string, cut bool) (status, reason string) {
+	switch {
+	case cut || finish == fantasy.FinishLength:
+		return "incomplete", "max_output_tokens"
+	case finish == fantasy.FinishContentFilter && raw != "completed":
+		return "incomplete", "content_filter"
+	case finish <= fantasy.FinishUnknown:
+		return "incomplete", "unknown"
 	}
-	var e enc
-	e.outputItem(it, status)
-	return e.B
+	return "completed", ""
 }
 
 // appendItem adds an item's JSON to the comma-separated list of a reply's

@@ -153,12 +153,16 @@ func (d *requestDecoder) message(index int) {
 			d.fail(where+".tool_call_id", "tool message requires tool_call_id")
 			return
 		}
-		if d.emptyContent(hasContent, content, where, role) {
+		if !hasContent || content.Null {
+			d.fail(where+".content", "tool message requires content, empty when the tool returned nothing")
 			return
 		}
 		parts := d.textContent(content, where, "tool results can only contain text")
 		if d.err != nil {
 			return
+		}
+		if serverContentEmpty(content) {
+			parts = nil
 		}
 		d.req.Messages = append(d.req.Messages, fantasy.Message{Role: fantasy.RoleTool, Parts: []fantasy.Part{fantasy.ToolResultPart(fantasy.ToolResult{CallID: callID, Parts: parts})}})
 	default:
@@ -168,8 +172,8 @@ func (d *requestDecoder) message(index int) {
 }
 
 // emptyContent reports a message whose content carries nothing: fantasy has
-// no empty part to hold it, a tool result included, so a gateway answers 400
-// rather than forwarding a turn the model would read as blank.
+// no empty part to hold it, so a gateway answers 400 rather than forwarding a
+// turn the model would read as blank.
 func (d *requestDecoder) emptyContent(hasContent bool, c serverContent, where, role string) bool {
 	if hasContent && !serverContentEmpty(c) {
 		return false
@@ -337,6 +341,7 @@ func (d *requestDecoder) stop() {
 type serverContent struct {
 	Text  string
 	Parts []fantasy.Part
+	Null  bool
 }
 
 // serverContentEmpty reports whether content carries no text at all (null,
@@ -376,7 +381,7 @@ func (d *requestDecoder) content(dst *serverContent, where string) {
 	switch s.peek() {
 	case 'n':
 		s.skip()
-		dst.Parts = nil
+		dst.Null = true
 	case '"':
 		dst.Text = s.str("")
 	case '[':
@@ -402,6 +407,7 @@ func (d *requestDecoder) contentPart(c *serverContent, where string) {
 	sub.reset(raw)
 	var typ, text string
 	var image *ImageURL
+	var file *fantasy.File
 	for k := sub.first(); k != nil; k = sub.next() {
 		switch string(k) {
 		case "type":
@@ -420,12 +426,18 @@ func (d *requestDecoder) contentPart(c *serverContent, where string) {
 					sub.skip()
 				}
 			}
+		case "file":
+			file = decodeFile(sub.skip())
 		default:
 			sub.skip()
 		}
 	}
 	if sub.err != nil {
 		d.fail(where, "invalid content part")
+		return
+	}
+	if typ == PartFile && file != nil {
+		c.Parts = append(c.Parts, fantasy.Part{Kind: fantasy.PartFile, File: file})
 		return
 	}
 	switch typ {
@@ -448,9 +460,60 @@ func (d *requestDecoder) contentPart(c *serverContent, where string) {
 	}
 }
 
+// decodeFile reads the file member of a file part, or returns nil for one
+// that is not inline data this package could send back: a file_id, a URL, a
+// member it does not know. A null member is an absent one.
+func decodeFile(raw []byte) *fantasy.File {
+	var s scanner
+	s.reset(raw)
+	if s.peek() != '{' {
+		return nil
+	}
+	var name, uri string
+	for k := s.first(); k != nil; k = s.next() {
+		member := string(k)
+		switch s.peek() {
+		case 'n':
+			s.skip()
+			continue
+		case '"':
+		default:
+			return nil
+		}
+		switch member {
+		case "filename":
+			name = s.str("")
+		case "file_data":
+			uri = s.str("")
+		default:
+			return nil
+		}
+	}
+	uri, inline := strings.CutPrefix(uri, "data:")
+	meta, data, ok := strings.Cut(uri, ",")
+	meta, encoded := strings.CutSuffix(meta, ";base64")
+	if s.err != nil || !inline || !ok || !encoded {
+		return nil
+	}
+	b, err := base64.StdEncoding.DecodeString(data)
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	// Parameters go: the media type is what every API picks a shape by.
+	mt, _, _ := strings.Cut(meta, ";")
+	f := &fantasy.File{Name: name, MediaType: strings.ToLower(strings.TrimSpace(mt)), Data: b}
+	if typ, sub, _ := strings.Cut(f.MediaType, "/"); typ == "" || sub == "" {
+		return nil
+	}
+	if _, err := filePart(f); err != nil {
+		return nil
+	}
+	return f
+}
+
 func decodeImage(raw string) (*fantasy.File, error) {
 	if !strings.HasPrefix(raw, "data:") {
-		return &fantasy.File{URL: raw}, nil
+		return &fantasy.File{MediaType: "image/*", URL: raw}, nil
 	}
 	meta, data, ok := strings.Cut(raw[5:], ",")
 	mt := strings.TrimSuffix(meta, ";base64")

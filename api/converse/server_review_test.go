@@ -2,10 +2,12 @@ package converse
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/eventstream"
 )
 
 // The review's regressions for the server-direction codec: the stream
@@ -183,38 +185,61 @@ func TestStreamInvalidEmptyObjectCall(t *testing.T) {
 	}
 }
 
-// TestStreamCutAndCompleteToolCallsRefused: the wire cannot carry a cut call
-// beside a complete one (the max_tokens stop marks every held call cut), so
-// the encoder refuses the combination in either order.
-func TestStreamCutAndCompleteToolCallsRefused(t *testing.T) {
-	cut := []fantasy.Event{
-		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t0", Name: "f"}}},
-		{Kind: fantasy.EventToolInputDelta, Index: 0, Delta: `{"a":`},
-		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t0", Name: "f", Input: []byte(`"{\"a\":"`), Invalid: true}}},
+// TestStreamCutAndCompleteToolCalls: a complete call may come before a cut
+// one, since what follows its contentBlockStop tells the client it was whole.
+// In any other order the max_tokens stop would mark the complete call cut, so
+// the encoder refuses it.
+func TestStreamCutAndCompleteToolCalls(t *testing.T) {
+	start := func(i int) fantasy.Event {
+		return fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: fmt.Sprint("t", i), Name: "f"}}}
 	}
-	complete := []fantasy.Event{
-		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t1", Name: "g"}}},
-		{Kind: fantasy.EventToolInputDelta, Index: 1, Delta: `{"b":2}`},
-		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t1", Name: "g", Input: []byte(`{"b":2}`)}}},
+	end := func(i int, cut bool) fantasy.Event {
+		tc := &fantasy.ToolCall{ID: fmt.Sprint("t", i), Name: "f", Input: []byte(`{"b":2}`)}
+		if cut {
+			tc.Input, tc.Invalid = []byte(`"{\"a\":"`), true
+		}
+		return fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: tc}}
 	}
+	const whole, cut = false, true
 	for _, tc := range []struct {
-		name          string
-		first, second []fantasy.Event
+		name   string
+		events []fantasy.Event
+		calls  []bool // Invalid of each call read back; nil when the last event is refused
 	}{
-		{"cut then complete", cut, complete},
-		{"complete then cut", complete, cut},
+		{"complete then cut", []fantasy.Event{start(0), end(0, whole), start(1), end(1, cut)}, []bool{whole, cut}},
+		{"two complete then cut", []fantasy.Event{start(0), end(0, whole), start(1), end(1, whole), start(2), end(2, cut)}, []bool{whole, whole, cut}},
+		{"interleaved complete then cut", []fantasy.Event{start(0), end(0, whole), start(1), end(1, whole), start(2), start(3), end(2, whole), end(3, cut)}, nil},
+		{"cut then complete", []fantasy.Event{start(0), end(0, cut), start(1), end(1, whole)}, nil},
+		{"cut then interleaved complete", []fantasy.Event{start(0), start(1), end(0, cut), end(1, whole)}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newTestEncoder()
-			encodeEvents(t, e, append([]fantasy.Event{reviewStart()}, tc.first...))
-			var err error
-			for _, ev := range tc.second {
-				if _, err = e.Event(ev); err != nil {
-					break
+			e, last := newTestEncoder(), len(tc.events)-1
+			out := encodeEvents(t, e, append([]fantasy.Event{reviewStart()}, tc.events[:last]...))
+			ps, err := e.Event(tc.events[last])
+			if tc.calls == nil {
+				reviewInvalid(t, tc.name, err)
+				reviewSticky(t, e, err)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, ps...)
+			out = append(out, encodeEvents(t, e, []fantasy.Event{{Kind: fantasy.EventFinish, Finish: fantasy.FinishLength}})...)
+			resp := gather(t, readBack(t, out, "m"))
+			calls := resp.Message.ToolCalls()
+			if len(calls) != len(tc.calls) || resp.Finish != fantasy.FinishLength {
+				t.Fatalf("read back %+v, finish %v", calls, resp.Finish)
+			}
+			for i, c := range calls {
+				want := `{"b":2}`
+				if tc.calls[i] {
+					want = `"{\"a\":"`
+				}
+				if c.Invalid != tc.calls[i] || string(c.Input) != want {
+					t.Errorf("call %d: %s invalid=%v, want %s", i, c.Input, c.Invalid, want)
 				}
 			}
-			reviewInvalid(t, tc.name, err)
-			reviewSticky(t, e, err)
 		})
 	}
 }
@@ -327,4 +352,40 @@ func TestEncodeErrorCanceledException(t *testing.T) {
 	if err != nil || se.Type != "operationCanceledException" || !se.Exception || !strings.Contains(string(se.Payload), `"__type":"OperationCanceledException"`) {
 		t.Fatalf("Fail(ErrCanceled) = %s %s %v", se.Type, se.Payload, err)
 	}
+}
+
+// TestStreamRuneCutAtPartEnd: half a rune that ends a part's whole text goes
+// out with it, before the block stops: nothing can follow that.
+func TestStreamRuneCutAtPartEnd(t *testing.T) {
+	text := fantasy.TextPart("ab\xe2\x82")
+	e := newTestEncoder()
+	out := encodeEvents(t, e, []fantasy.Event{
+		reviewStart(),
+		{Kind: fantasy.EventPartStart, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Delta: "a"},
+		{Kind: fantasy.EventPartEnd, Part: &text},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+	})
+	var types []string
+	for _, se := range out {
+		types = append(types, se.Type)
+	}
+	if got := strings.Join(types, " "); got != "messageStart contentBlockDelta contentBlockDelta contentBlockStop messageStop metadata" {
+		t.Errorf("events %s", got)
+	}
+	if got := gather(t, readBack(t, out, "m")).Text(); got != "ab\ufffd\ufffd" {
+		t.Errorf("text %q", got)
+	}
+}
+
+// TestStreamOversizedMessageSticky: a delta over the eventstream's message
+// limit is not written, so no reply may finish without it.
+func TestStreamOversizedMessageSticky(t *testing.T) {
+	e := newTestEncoder()
+	encodeEvents(t, e, []fantasy.Event{reviewStart(), {Kind: fantasy.EventPartStart, Part: &fantasy.Part{Kind: fantasy.PartText}}})
+	ps, err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Delta: strings.Repeat("x", eventstream.MaxMessage)})
+	if err == nil || len(ps) != 0 {
+		t.Fatalf("wrote %d messages, error %v", len(ps), err)
+	}
+	reviewSticky(t, e, err)
 }

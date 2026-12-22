@@ -577,3 +577,42 @@ func TestDecodeRequestReasoningTextReencodesAsSummary(t *testing.T) {
 		t.Errorf("reasoning_text not re-encoded as summary_text: %s", wire)
 	}
 }
+
+// TestFinishUnknownIsIncomplete: a finish of no known reason is not reported
+// as a finished turn, and a client reads it back as unknown.
+func TestFinishUnknownIsIncomplete(t *testing.T) {
+	text := fantasy.TextPart("hi")
+	whole, err := EncodeResponse(&fantasy.Response{Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{text}}, Finish: fantasy.FinishUnknown}, EncodeOptions{Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, _ := encodeEvents(t, []fantasy.Event{
+		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+		{Kind: fantasy.EventPartStart, Part: &fantasy.Part{Kind: fantasy.PartText}},
+		{Kind: fantasy.EventTextDelta, Delta: "hi"},
+		{Kind: fantasy.EventPartEnd, Part: &text},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishUnknown},
+	}, EncodeOptions{})
+	if !strings.Contains(string(stream), `"type":"response.incomplete"`) {
+		t.Errorf("no response.incomplete in\n%s", stream)
+	}
+	for name, body := range map[string][]byte{"stream": []byte(stream), "whole": whole} {
+		if !strings.Contains(string(body), `"incomplete_details":{"reason":"unknown"}`) {
+			t.Errorf("%s: %s", name, body)
+		}
+		if got := gather(t, serverEvents(t, body, name == "stream", "m")); got.Finish != fantasy.FinishUnknown || got.Text() != "hi" {
+			t.Errorf("%s: finish %v, text %q", name, got.Finish, got.Text())
+		}
+	}
+}
+
+// TestEncodeResponseBadAnnotation: an annotation that is not JSON fails the
+// reply, as it does a stream, instead of leaving a broken item in it.
+func TestEncodeResponseBadAnnotation(t *testing.T) {
+	text := fantasy.TextPart("hi")
+	text.Annotations = []fantasy.Annotation{{Producer: fantasy.ProducerOf(API, "m"), Type: "url_citation", Raw: jsontext.Value(`{"type":`)}}
+	body, err := EncodeResponse(&fantasy.Response{Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{text}}, Finish: fantasy.FinishStop}, EncodeOptions{})
+	if err == nil {
+		t.Errorf("encoded %s", body)
+	}
+}

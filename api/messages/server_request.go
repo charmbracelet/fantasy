@@ -45,6 +45,16 @@ func (d *Decoded) DropUnmodeled(allow ...string) {
 	}
 }
 
+// SetModel renames the request to model, the upstream's name for what the
+// client asked for. Use it rather than setting Request.Model: reasoning and
+// provider blocks in the history replay only to the model that made them, so
+// it marks those of the client's model as made by the new one too.
+func (d *Decoded) SetModel(model string) {
+	if d != nil {
+		servercodec.SetModel(d.Request, API, model)
+	}
+}
+
 // options is the request's own *Options, nil when it has none.
 func (d *Decoded) options() *Options {
 	if d == nil || d.Request == nil {
@@ -95,8 +105,8 @@ func (d *Decoded) options() *Options {
 // fetches, and each maps back to its block. A base64 source's media type
 // decides the block too, not the block's own type: an image block carrying
 // a PDF is sent back as a document, and a document carrying plain text as a
-// text source. Tools are client tools (type absent or custom) and need
-// input_schema. A list that holds a server tool (web_search_...) is kept
+// text source. Tools are client tools (type absent or custom, which mean the
+// same, so custom is not sent back) and need input_schema. A list that holds a server tool (web_search_...) is kept
 // whole in Extra["tools"], since fantasy cannot model it faithfully;
 // Extra["tools"] wins over Request.Tools on encode, so edit it there.
 //
@@ -352,11 +362,9 @@ func (d *requestDecoder) tools(raw jsontext.Value) {
 		d.With(where, v, func(name string) {
 			switch name {
 			case "type":
-				raw := d.Raw()
-				if typ = d.Text(d.At, raw); typ == "custom" {
-					// The one tool type a ToolSpec can send back.
-					spec.Extra = map[string]jsontext.Value{"type": raw}
-				}
+				// custom is the default, and this API's own name for a client
+				// tool: in ToolSpec.Extra it would replace another API's.
+				typ = d.Text(d.At, d.Raw())
 			case "name":
 				spec.Name = d.StrRequired()
 			case "description":

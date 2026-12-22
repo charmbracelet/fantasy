@@ -323,12 +323,19 @@ func (s *stream) toolDelta(tc *ToolCall) bool {
 	return true
 }
 
+// slot is the call at a wire index: its part, and the id the server gave it.
+type slot struct {
+	part int
+	id   string
+}
+
 // tracker routes tool-call fragments to parts. Indexed fragments key on
-// the index. Unindexed ones (Gemini's OpenAI endpoint sends each parallel
+// the index, but one that opens with another id and a name is another call:
+// some servers send every call at index 0. Unindexed ones (Gemini's OpenAI endpoint sends each parallel
 // call whole without an index) continue the call with the same server id,
 // or the latest call when nameless, or else start a new call.
 type tracker struct {
-	byIndex map[int]int    // wire index → part
+	byIndex map[int]slot   // wire index → the latest call at it
 	byID    map[string]int // server id → first part with it
 	pending map[int]string // ids from empty indexed openers
 	order   []int          // tool parts in creation order
@@ -339,8 +346,14 @@ type tracker struct {
 // for an empty opener, which starts nothing yet.
 func (t *tracker) route(tc *ToolCall) (at int, ok bool) {
 	if tc.Index != nil {
-		if at, ok := t.byIndex[*tc.Index]; ok {
-			return at, true
+		if c, ok := t.byIndex[*tc.Index]; ok {
+			if c.id == "" || tc.ID == "" || tc.ID == c.id || tc.Function.Name == "" {
+				return c.part, true
+			}
+			if at, ok := t.byID[tc.ID]; ok {
+				return at, true
+			}
+			return -1, true
 		}
 	} else {
 		if at, ok := t.byID[tc.ID]; ok && tc.ID != "" {
@@ -368,12 +381,12 @@ func (t *tracker) add(at int, tc *ToolCall) string {
 	id := tc.ID
 	if tc.Index != nil {
 		if t.byIndex == nil {
-			t.byIndex = map[int]int{}
+			t.byIndex = map[int]slot{}
 		}
-		t.byIndex[*tc.Index] = at
 		if id == "" {
 			id = t.pending[*tc.Index]
 		}
+		t.byIndex[*tc.Index] = slot{at, id}
 	}
 	if id != "" {
 		if t.byID == nil {

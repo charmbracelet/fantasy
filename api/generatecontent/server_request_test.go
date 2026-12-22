@@ -55,7 +55,7 @@ func TestServerRequestDecode(t *testing.T) {
 			},
 		},
 		"thoughts and signatures": {
-			`{"contents":[{"role":"model","parts":[{"text":"think","thought":true},{"text":"more","thought":true,"thoughtSignature":"` + sig + `"},{"text":"","thoughtSignature":"` + sig + `"},{"functionCall":{"name":"f","args":{}},"thoughtSignature":"` + sig + `"},{"text":"done","thoughtSignature":"` + sig + `"}]}]}`,
+			`{"contents":[{"role":"model","parts":[{"text":"think","thought":true},{"text":"more","thought":true,"thoughtSignature":"` + sig + `"},{"text":"","thoughtSignature":"` + sig + `"},{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"` + sig + `"},{"text":"done","thoughtSignature":"` + sig + `"}]}]}`,
 			func(t *testing.T, r *fantasy.Request) {
 				p := r.Messages[0].Parts
 				if len(p) != 7 {
@@ -202,11 +202,11 @@ func TestServerRequestFixedPoint(t *testing.T) {
 		},
 		"call without args gets empty args": {
 			`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f"}}]}]}`,
-			`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]}]}`,
+			`{"contents":[{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"f","args":{}}}]}]}`,
 		},
 		"empty function response": {
 			`{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"f","response":{}}}]}]}`,
-			`{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"output":""}}}]}]}`,
+			`{"contents":[{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"f","response":{"output":""}}}]}]}`,
 		},
 		"declaration without parameters": {
 			`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f"}]}]}`,

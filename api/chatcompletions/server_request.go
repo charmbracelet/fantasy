@@ -48,6 +48,16 @@ func (d *Decoded) DropUnmodeled(allow ...string) {
 	}
 }
 
+// SetModel renames the request to model, the upstream's name for what the
+// client asked for. Use it rather than setting Request.Model: reasoning and
+// provider blocks in the history replay only to the model that made them, so
+// it marks those of the client's model as made by the new one too.
+func (d *Decoded) SetModel(model string) {
+	if d != nil {
+		servercodec.SetModel(d.Request, API, model)
+	}
+}
+
 // options is the request's own *Options, nil when it has none.
 func (d *Decoded) options() *Options {
 	if d == nil || d.Request == nil {
@@ -73,8 +83,13 @@ func (d *Decoded) options() *Options {
 // dropped, so a gateway never forwards a falsified history. reasoning_content
 // (or its reasoning alias) and reasoning_details decode to Reasoning parts
 // and replay as reasoning_content: their wire shape is the one admitted loss. Unknown message and content-part members
-// are dropped. File, audio, unknown content parts and unknown assistant
-// calls become producer-scoped Provider parts.
+// are dropped. A file part with inline data becomes a File part, which any
+// API can take; re-encoding writes a PDF or another binary file back as it
+// came, and a text file, whose name chat completions has no text part for, as
+// its text. A file part this package cannot read (a file_id, a URL), audio,
+// unknown content parts and unknown assistant calls become producer-scoped
+// Provider parts. An image given by URL has no media type on the wire and is
+// an image/*. A tool message may have empty content, but not none.
 //
 // Function tools fill Request.Tools; unknown outer tool members travel in
 // ToolSpec.Extra, while unknown members inside function have no carrier and

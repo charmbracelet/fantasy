@@ -40,3 +40,19 @@ func TestWriteStreamDeltaAllocs(t *testing.T) {
 		t.Errorf("%.0f allocs for 1 delta, %.0f for 1001", short, long)
 	}
 }
+
+// TestContractDeltaAllocs: checking a delta allocates nothing.
+func TestContractDeltaAllocs(t *testing.T) {
+	var c servercodec.Contract
+	if err := c.Check("x", servercodec.Open, &fantasy.Event{Kind: fantasy.EventPartStart, Index: 3, Part: &fantasy.Part{Kind: fantasy.PartText}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := testing.AllocsPerRun(100, func() {
+		ev := fantasy.Event{Kind: fantasy.EventTextDelta, Index: 3, Delta: "x"}
+		if err := c.Latch(servercodec.Open, c.Check("x", servercodec.Open, &ev)); err != nil {
+			t.Fatal(err)
+		}
+	}); got != 0 {
+		t.Errorf("%.1f allocs a delta, want 0", got)
+	}
+}

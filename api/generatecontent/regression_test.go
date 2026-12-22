@@ -240,10 +240,13 @@ func TestServerStreamNothingAfterCutCall(t *testing.T) {
 	if out.Len() != size {
 		t.Errorf("written after a cut call: %s", out.String()[size:])
 	}
-	// Half a rune still held at the finish is dropped, so the finish
+	// Half a rune still held at the text's end is dropped, so the finish
 	// follows the call and the client reads it as cut.
 	out.Reset()
 	e = open(t, &out, "a\xe2\x82")
+	if err := e.Event(pendEvent(0, fantasy.TextPart("a\xe2\x82"))); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.Event(finEvent()); err != nil {
 		t.Fatal(err)
 	}

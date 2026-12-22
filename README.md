@@ -192,8 +192,8 @@ if err != nil {
 	chatcompletions.WriteError(w, err)
 	return
 }
-d.Request.Model = "upstream-model"
-d.DropUnmodeled("metadata") // forward no other member the codec does not model, e.g. "models"
+d.SetModel("upstream-model") // and keep the reasoning in the history replayable
+d.DropUnmodeled("metadata")  // forward no other member the codec does not model, e.g. "models"
 
 opts := chatcompletions.EncodeOptions{Model: "my-model"} // what the client sees
 if !d.Stream {

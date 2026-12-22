@@ -31,8 +31,10 @@ type Encoder interface {
 // and the error. A second EventStart before output replaces the first and
 // drops its usage, as in fantasy.Accumulator. EventKeepalive is dropped
 // until output, since writing one would commit the 200. A second EventStart
-// after output restarts the response's parts, but the usage already reported
-// stays in the response returned, since the upstream bills it.
+// after output restarts the parts of the response returned, not its usage,
+// since the upstream bills what it already reported. The client cannot take
+// back what it was sent, so an encoder refuses a part that starts again
+// (Contract).
 //
 // The first output commits status 200 with contentType. An error after that,
 // of the stream or of the encoder, ends the reply through Encoder.Fail. A

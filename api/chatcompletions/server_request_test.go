@@ -55,14 +55,14 @@ func TestDecodeRequest(t *testing.T) {
 		t.Fatalf("system/messages: %d %d", len(r.System), len(r.Messages))
 	}
 	user := r.Messages[0]
-	if len(user.Parts) != 5 || user.Parts[1].File.URL != "https://example.com/a.png" || user.Parts[2].File.MediaType != "image/png" || string(user.Parts[2].File.Data) != "a" {
+	if len(user.Parts) != 5 || user.Parts[1].File.URL != "https://example.com/a.png" || user.Parts[1].File.MediaType != "image/*" || user.Parts[2].File.MediaType != "image/png" || string(user.Parts[2].File.Data) != "a" {
 		t.Fatalf("user parts: %+v", user.Parts)
 	}
-	for _, i := range []int{3, 4} {
-		p := user.Parts[i]
-		if p.Kind != fantasy.PartProvider || p.Provider == nil || !p.Provider.From(API, r.Model) || len(p.Provider.Data) == 0 {
-			t.Errorf("provider part %d: %+v", i, p)
-		}
+	if p := user.Parts[3]; p.Kind != fantasy.PartProvider || p.Provider == nil || !p.Provider.From(API, r.Model) || len(p.Provider.Data) == 0 {
+		t.Errorf("audio part: %+v", p)
+	}
+	if p := user.Parts[4]; p.Kind != fantasy.PartFile || p.File.Name != "a.pdf" || p.File.MediaType != "application/pdf" || string(p.File.Data) != "a" {
+		t.Errorf("file part: %+v", p)
 	}
 	assistant := r.Messages[1]
 	if len(assistant.Parts) != 3 || assistant.Parts[0].Text != "answer" || assistant.Parts[1].Reasoning.Text != "think" || !assistant.Parts[1].Reasoning.From(API, r.Model) {
@@ -615,7 +615,7 @@ func TestDecodeRequestRejectsEmptyContent(t *testing.T) {
 		`{"model":"m","messages":[{"role":"system","content":""}]}`,
 		`{"model":"m","messages":[{"role":"system","content":null}]}`,
 		`{"model":"m","messages":[{"role":"developer","content":[]}]}`,
-		`{"model":"m","messages":[{"role":"tool","tool_call_id":"c","content":""}]}`,
+		`{"model":"m","messages":[{"role":"tool","tool_call_id":"c"}]}`,
 		`{"model":"m","messages":[{"role":"assistant","content":null}]}`,
 		`{"model":"m","messages":[{"role":"assistant","content":""}]}`,
 	} {

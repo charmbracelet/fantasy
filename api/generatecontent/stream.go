@@ -393,6 +393,9 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 			}
 			continue
 		}
+		if wire.Blank(src.Data()) {
+			continue // an empty data line, sent as a keepalive
+		}
 		if err := dec.decode(src.Data(), &r); err != nil {
 			s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed stream chunk", Body: clone(src.Data()), Cause: err}
 			break

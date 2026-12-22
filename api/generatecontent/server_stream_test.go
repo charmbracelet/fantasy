@@ -255,3 +255,35 @@ func TestServerStreamExplicitFlushSticky(t *testing.T) {
 		t.Errorf("wrote after a failed Flush: %q", w.String()[n:])
 	}
 }
+
+// TestServerStreamUnencodablePartSticky: a part that cannot be written is
+// missing from the reply, so the reply cannot finish.
+func TestServerStreamUnencodablePartSticky(t *testing.T) {
+	nameless := fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Input: jsonValue(`{}`)}}
+	var out strings.Builder
+	e := NewStreamEncoder(&out, EncodeOptions{})
+	for _, ev := range []fantasy.Event{startEvent("m"), psEvent(0, nameless)} {
+		if err := e.Event(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken := e.Event(pendEvent(0, nameless))
+	if fantasy.KindOf(broken) != fantasy.ErrInvalidRequest {
+		t.Fatalf("a call without a name: %v", broken)
+	}
+	if err := e.Event(finEvent()); err != broken || out.Len() != 0 {
+		t.Errorf("finish: %v, wrote %s", err, out.String())
+	}
+	if err := e.Fail(broken); err != nil || !strings.Contains(out.String(), `"error"`) {
+		t.Errorf("Fail: %v, wrote %s", err, out.String())
+	}
+}
+
+// TestStreamEmptyData: a data line with nothing in it is no chunk.
+func TestStreamEmptyData(t *testing.T) {
+	const chunk = `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}]}`
+	r, err := generate(t, client(t, &server{ctype: "text/event-stream", body: sseBody("", chunk, " ")}), &fantasy.Request{Model: "m"})
+	if err != nil || r.Text() != "hi" {
+		t.Errorf("%+v, %v", r, err)
+	}
+}

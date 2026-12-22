@@ -205,7 +205,7 @@ type ToolConfig struct {
 type Tool struct {
 	ToolSpec   *ToolSpec   `json:"toolSpec,omitzero"`
 	CachePoint *CachePoint `json:"cachePoint,omitzero"`
-	// Extra holds members this struct does not model (systemTool,).
+	// Extra holds members this struct does not model (systemTool, ...).
 	// A key naming a modeled member replaces it; a nil or empty value
 	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
@@ -216,7 +216,7 @@ type ToolSpec struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitzero"`
 	InputSchema ToolInputSchema `json:"inputSchema"`
-	// Extra holds members this struct does not model (strict,).
+	// Extra holds members this struct does not model (strict, ...).
 	// A key naming a modeled member replaces it; a nil or empty value
 	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`

@@ -1,14 +1,12 @@
 package responses
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
 	"io"
 	"time"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/sse"
@@ -33,10 +31,12 @@ import (
 // reasoning another API made. The final response holds the whole output and
 // the usage. A finish of max tokens is response.incomplete with
 // incomplete_details.reason max_output_tokens, a content filter the same
-// with content_filter; a tool call marked Invalid was cut off, so it is
-// emitted with status incomplete and its partial arguments, and the
-// response stops on max_output_tokens, which is how the API reports a call
-// it cut and how the client reads one back as Invalid.
+// with content_filter, and a finish of no known reason the same with
+// unknown, which a client reads back as fantasy.FinishUnknown; a tool call
+// marked Invalid was cut off, so it is emitted with status incomplete and
+// its partial arguments, and the response stops on max_output_tokens, which
+// is how the API reports a call it cut and how the client reads one back as
+// Invalid.
 //
 // A reasoning part's summary deltas stream as they arrive, since its
 // producer may be known only at its end (a client starts a reasoning part
@@ -51,13 +51,13 @@ import (
 // tail, so interleaved parts complete their own runes. EventKeepalive is
 // written as an SSE comment once the stream has started; before EventStart
 // (response.created) it is dropped, so a pre-output keepalive cannot commit
-// the response ahead of a failover. A delta whose kind contradicts its
-// part's kind, or an annotation whose raw JSON is not JSON, is refused with
-// ErrInvalidRequest naming the event; an invalid annotation is sticky, so
-// that no response completes without the item: Event then returns that
-// error without writing, and only Fail still writes. EventFinish
-// writes the terminal event and ends the stream: after it, as after Fail,
-// Event and Fail return an error without writing. Flush still flushes.
+// the response ahead of a failover. An event that breaks the stream contract
+// (servercodec.Contract), or that cannot be encoded, such as an annotation
+// whose raw JSON is not JSON, is refused, and the refusal is sticky, so that
+// no response completes without the item: Event then returns that error
+// without writing, and only Fail still writes. EventFinish writes the
+// terminal event and ends the stream: after it, as after Fail, Event and Fail
+// return an error without writing. Flush still flushes.
 type StreamEncoder struct {
 	opts      EncodeOptions
 	sse       *sse.Writer
@@ -66,17 +66,13 @@ type StreamEncoder struct {
 	createdAt int64
 	usage     fantasy.Usage
 	started   bool
-	// state is the stream's terminal state, once EventFinish or Fail ended
-	// it; broken holds the error of an event that left the reply unable to
-	// finish, which Event returns until Fail writes response.failed.
-	state  servercodec.State
-	broken error
-	seq    int
+	// state is the stream's terminal state, once EventFinish or Fail ended it.
+	state    servercodec.State
+	contract servercodec.Contract
+	seq      int
 	// items maps a fantasy part index to its output item; output indexes
-	// are dense in the order parts start. order lists the part indexes in
-	// part-start order, for flushing held runes at the finish.
+	// are dense in the order parts start.
 	items map[int]*serverItem
-	order []int
 	next  int
 	// output holds the JSON of the finished items, for the final response.
 	output []byte
@@ -149,17 +145,15 @@ func (e *StreamEncoder) start() error {
 
 // Event writes one fantasy event, or records usage for the finish.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
-	if e.broken != nil {
-		return e.broken
-	}
-	if err := e.ended(); err != nil {
+	if err := e.contract.Check(API, e.state, &ev); err != nil {
 		return err
 	}
+	return e.contract.Latch(e.state, e.event(ev))
+}
+
+func (e *StreamEncoder) event(ev fantasy.Event) error {
 	switch ev.Kind {
 	case fantasy.EventStart:
-		if ev.Info == nil {
-			return invalid("events", "start event has no response info")
-		}
 		// Only the first start counts: response.created has already
 		// announced the id and model.
 		if !e.started {
@@ -175,12 +169,10 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		return e.partStart(ev)
 	case fantasy.EventPartEnd:
 		return e.partEnd(ev)
-	case fantasy.EventTextDelta:
-		return e.delta(ev.Index, fantasy.PartText, ev.Delta)
-	case fantasy.EventReasoningDelta:
-		return e.delta(ev.Index, fantasy.PartReasoning, ev.Delta)
-	case fantasy.EventToolInputDelta:
-		return e.delta(ev.Index, fantasy.PartToolCall, ev.Delta)
+	case fantasy.EventTextDelta, fantasy.EventReasoningDelta, fantasy.EventToolInputDelta:
+		// A rune cut at the end of the delta is held on the part's own carry
+		// for its next delta to complete.
+		return e.emitDelta(ev.Index, e.items[ev.Index].carry.Push(ev.Delta))
 	case fantasy.EventUsage:
 		if ev.Usage != nil {
 			e.usage = e.usage.Merge(*ev.Usage)
@@ -200,17 +192,10 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 // tool call; nothing is written until the part says something.
 func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 	p := ev.Part
-	if p == nil {
-		return invalid("events", "part start event has no part")
-	}
-	if _, ok := e.items[ev.Index]; ok {
-		return invalid("events", "part started twice")
-	}
 	if p.Kind == fantasy.PartProvider && e.opts.SkipForeignProvider && p.Provider != nil && !p.Provider.From(API, "") {
 		// Another API's provider item has no shape here: skip the part
 		// without consuming an output index, and write nothing for it.
 		e.items[ev.Index] = &serverItem{kind: p.Kind, skip: true}
-		e.order = append(e.order, ev.Index)
 		return nil
 	}
 	it := &serverItem{kind: p.Kind, index: e.next}
@@ -227,9 +212,6 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 			}
 		}
 	case fantasy.PartToolCall:
-		if p.ToolCall == nil {
-			return invalid("events", "tool call part has no tool call")
-		}
 		it.id, it.callID, it.name = p.ToolCall.ItemID, p.ToolCall.ID, p.ToolCall.Name
 	case fantasy.PartText:
 		it.annots = wireAnnotations(p.Annotations)
@@ -242,18 +224,13 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 		return invalid("events", "part kind "+p.Kind.String()+" has no output item")
 	}
 	e.items[ev.Index] = it
-	e.order = append(e.order, ev.Index)
 	return nil
 }
 
 // partEnd writes what the part's end adds: the text, summary or arguments
 // not yet streamed, the part's and item's done events.
 func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
-	p := ev.Part
-	it := e.items[ev.Index]
-	if p == nil || it == nil {
-		return invalid("events", "part end event has no part, or came before its part start")
-	}
+	p, it := ev.Part, e.items[ev.Index]
 	if it.skip {
 		return nil
 	}
@@ -270,9 +247,6 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 		}
 	case fantasy.PartReasoning:
 		r := p.Reasoning
-		if r == nil {
-			return invalid("events", "reasoning part has no reasoning")
-		}
 		// The producer is known only here (a part starts before its
 		// Reasoning). Another API's reasoning is text-only: its encrypted
 		// content and id are not this API's to replay.
@@ -287,9 +261,6 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 		}
 	case fantasy.PartToolCall:
 		c := p.ToolCall
-		if c == nil {
-			return invalid("events", "tool call part has no tool call")
-		}
 		it.id, it.callID, it.name = cmp.Or(c.ItemID, it.id), c.ID, c.Name
 		it.text, it.invalid = servercodec.ValidUTF8(arguments(c)), c.Invalid
 		if c.Invalid {
@@ -319,27 +290,6 @@ func wireAnnotations(as []fantasy.Annotation) []fantasy.Annotation {
 	return out
 }
 
-// delta streams s as a delta of part. A rune cut at the end of s is held on
-// the part's own carry for its next delta to complete, so interleaved parts
-// never mix their runes. A delta kind that does not match the part's kind is
-// refused.
-func (e *StreamEncoder) delta(part int, kind fantasy.PartKind, s string) error {
-	it := e.items[part]
-	if it == nil {
-		return invalid("events", "delta before its part start")
-	}
-	if it.skip {
-		return nil
-	}
-	if kind != it.kind {
-		return invalid("events", "delta kind does not match the "+it.kind.String()+" part")
-	}
-	if s == "" {
-		return nil
-	}
-	return e.emitDelta(part, it.carry.Push(s))
-}
-
 // flushFrom streams what of full has not been streamed yet. The complete
 // text supplies the rest of a carried rune, so the partial bytes are
 // dropped instead of being sent as a replacement and then again; when it
@@ -353,20 +303,6 @@ func (e *StreamEncoder) flushFrom(part int, full string) error {
 		}
 	}
 	return e.emitDelta(part, full[min(it.sent, len(full)):])
-}
-
-// flushHeld writes part's held rune tail as it is: the boundary cannot
-// complete it, and the delta it came from would have written it.
-func (e *StreamEncoder) flushHeld(part int) error {
-	it := e.items[part]
-	if it == nil || it.skip {
-		return nil
-	}
-	held := it.carry.Held()
-	if held == "" {
-		return nil
-	}
-	return e.emitDelta(part, held)
 }
 
 // emitDelta writes one delta, with the item and part it belongs to. The
@@ -470,10 +406,7 @@ func (e *StreamEncoder) itemDone(part int) error {
 	if it.kind == fantasy.PartText {
 		for i, a := range it.annots {
 			if !jsontext.Value(a.Raw).IsValid() {
-				// The item cannot be written; break the stream rather than
-				// leave the item open for a finish to complete without it.
-				e.broken = invalid("events", "annotation for "+EventAnnotationAdded+" is not JSON")
-				return e.broken
+				return invalid("events", "annotation for "+EventAnnotationAdded+" is not JSON")
 			}
 			if err := e.indexed(it, EventAnnotationAdded, "content_index", func(en *enc, o *jsonw.Obj) {
 				o.Int("annotation_index", int64(i))
@@ -500,12 +433,8 @@ func (e *StreamEncoder) itemDone(part int) error {
 			return err
 		}
 	}
-	status := "completed"
-	if it.invalid {
-		status = "incomplete"
-	}
 	en := enc{Enc: jsonw.Enc{B: e.ibuf[:0]}}
-	en.outputItem(it, status)
+	en.outputItem(it)
 	if en.Err != nil {
 		e.ibuf = en.B[:0]
 		return en.Err
@@ -536,23 +465,20 @@ func (e *StreamEncoder) partDone(it *serverItem, textDone, partDone, index strin
 // finish says. The stream is finished from here: later calls fail without
 // writing.
 func (e *StreamEncoder) finish(ev fantasy.Event) error {
-	for _, part := range e.order {
-		if err := e.flushHeld(part); err != nil {
-			return err
-		}
-	}
 	if err := e.start(); err != nil {
 		return err
 	}
 	if ev.Usage != nil {
 		e.usage = e.usage.Merge(*ev.Usage)
 	}
-	typ, status, reason := EventCompleted, "completed", ""
-	switch {
-	case e.truncated || ev.Finish == fantasy.FinishLength:
-		typ, status, reason = EventIncomplete, "incomplete", "max_output_tokens"
-	case ev.Finish == fantasy.FinishContentFilter && finishRaw(ev) != "completed":
-		typ, status, reason = EventIncomplete, "incomplete", "content_filter"
+	raw := ""
+	if ev.Info != nil {
+		raw = ev.Info.FinishRaw
+	}
+	typ := EventCompleted
+	status, reason := replyStatus(ev.Finish, raw, e.truncated)
+	if reason != "" {
+		typ = EventIncomplete
 	}
 	var u *Usage
 	if !e.usage.IsZero() {
@@ -566,15 +492,6 @@ func (e *StreamEncoder) finish(ev fantasy.Event) error {
 			en.reply(&r)
 		}
 	})
-}
-
-// finishRaw is the status the model reported for a finish, when it is
-// one of the API's.
-func finishRaw(ev fantasy.Event) string {
-	if ev.Info == nil {
-		return ""
-	}
-	return ev.Info.FinishRaw
 }
 
 // Fail writes response.failed with the error and the output so far. It
@@ -635,131 +552,4 @@ func (e *StreamEncoder) wrote(err error) error {
 		e.state = servercodec.Failed
 	}
 	return err
-}
-
-// locate writes the item and output index members of a per-item event.
-func (e *enc) locate(o *jsonw.Obj, it *serverItem) {
-	if it.id != "" && it.kind != fantasy.PartProvider {
-		o.StrAlways("item_id", it.id)
-	}
-	o.Int("output_index", int64(it.index))
-}
-
-// contentPart writes an output_text content part.
-func (e *enc) contentPart(it *serverItem) {
-	p := e.Object(nil)
-	p.StrAlways("type", PartOutputText)
-	p.StrAlways("text", it.text)
-	if p.Name("annotations") {
-		e.List(len(it.annots), func(i int) { e.Raw(it.annots[i].Raw) })
-	}
-	p.End()
-}
-
-// summaryPart writes a summary_text part.
-func (e *enc) summaryPart(text string) {
-	p := e.Object(nil)
-	p.StrAlways("type", PartSummaryText)
-	p.StrAlways("text", text)
-	p.End()
-}
-
-var itemTypes = [...]string{
-	fantasy.PartText:      ItemMessage,
-	fantasy.PartReasoning: ItemReasoning,
-	fantasy.PartToolCall:  ItemFunctionCall,
-}
-
-// itemAdded writes the output_item.added item of a part.
-func (e *enc) itemAdded(it *serverItem) {
-	if it.kind == fantasy.PartProvider {
-		o := e.Object(nil)
-		o.StrAlways("type", it.typ)
-		o.Str("id", rawID(it.raw))
-		o.StrAlways("status", "in_progress")
-		o.End()
-		return
-	}
-	o := e.Object(nil)
-	o.StrAlways("type", itemTypes[it.kind])
-	e.itemID(&o, it)
-	o.StrAlways("status", "in_progress")
-	switch it.kind {
-	case fantasy.PartText:
-		o.StrAlways("role", "assistant")
-		if o.Name("content") {
-			e.B = append(e.B, '[', ']')
-		}
-	case fantasy.PartReasoning:
-		if o.Name("summary") {
-			e.B = append(e.B, '[', ']')
-		}
-		o.Str("encrypted_content", it.enc)
-	case fantasy.PartToolCall:
-		o.StrAlways("call_id", it.callID)
-		o.StrAlways("name", it.name)
-		o.StrAlways("arguments", "")
-	}
-	o.End()
-}
-
-// outputItem writes a finished output item, or a provider part's item as
-// it came; status is completed, or incomplete for a tool call the model
-// was cut off in.
-func (e *enc) outputItem(it *serverItem, status string) {
-	if it.kind == fantasy.PartProvider {
-		e.Raw(it.raw)
-		return
-	}
-	o := e.Object(nil)
-	o.StrAlways("type", itemTypes[it.kind])
-	e.itemID(&o, it)
-	o.StrAlways("status", status)
-	switch it.kind {
-	case fantasy.PartText:
-		o.StrAlways("role", "assistant")
-		if o.Name("content") {
-			e.List(1, func(int) { e.contentPart(it) })
-		}
-	case fantasy.PartReasoning:
-		if o.Name("summary") {
-			e.List(boolInt(it.text != ""), func(int) { e.summaryPart(it.text) })
-		}
-		o.Str("encrypted_content", it.enc)
-	case fantasy.PartToolCall:
-		o.StrAlways("call_id", it.callID)
-		o.StrAlways("name", it.name)
-		o.StrAlways("arguments", it.text)
-	}
-	o.End()
-}
-
-// itemID writes an item's id, the one the part carried or the one generated
-// when it opened. Every output item gets one, as the API's do.
-func (e *enc) itemID(o *jsonw.Obj, it *serverItem) {
-	if it.id != "" {
-		o.StrAlways("id", it.id)
-	}
-}
-
-// rawID is the id member of a provider item, "" when it has none.
-func rawID(raw jsontext.Value) string {
-	var s []byte
-	id := ""
-	d := jsontext.NewDecoder(bytes.NewReader(raw), jsontext.AllowDuplicateNames(true))
-	_ = jsonr.Object(d, &s, API, func(name []byte) error {
-		if string(name) == "id" {
-			id, _ = jsonr.String(d, &s, API)
-			return nil
-		}
-		return d.SkipValue()
-	})
-	return id
-}
-
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }

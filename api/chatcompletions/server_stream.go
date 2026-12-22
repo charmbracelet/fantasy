@@ -26,10 +26,13 @@ import (
 //
 // A rune split across two deltas of one part is held until that part's next
 // delta completes it; each part holds its own, so interleaved parts never
-// mix their runes. When a tool call's end brings its whole input, the input
-// completes the rune and the held bytes are dropped. At any other boundary
-// (the end of a text or reasoning part, or the finish) the held bytes go out as
-// they are.
+// mix their runes. A part's end writes what of its content was not streamed:
+// that completes a held rune, and otherwise the held bytes go out as they
+// are.
+//
+// An event that breaks the stream contract (servercodec.Contract), or that
+// cannot be encoded, is refused, and the refusal is sticky: Event then
+// returns that error without writing, and only Fail still writes.
 type StreamEncoder struct {
 	opts    EncodeOptions
 	sse     *sse.Writer
@@ -43,11 +46,10 @@ type StreamEncoder struct {
 	truncated bool
 	buf       []byte // reused for each chunk's JSON
 	// state is the stream's terminal state, once EventFinish or Fail ended it.
-	state servercodec.State
-	// parts holds the state of each part the stream has written for, by
-	// fantasy part index, in first-use order.
+	state    servercodec.State
+	contract servercodec.Contract
+	// parts holds the state of each part started, by fantasy part index.
 	parts map[int]*partState
-	order []*partState
 	// flush flushes the writer after every event, when it can report an
 	// error; sse.Writer flushes a Flush()-style one itself.
 	flush servercodec.Flusher
@@ -57,13 +59,9 @@ type StreamEncoder struct {
 // dense and independent of fantasy part indexes, so duplicate server IDs
 // cannot merge two parallel calls.
 type partState struct {
-	kind fantasy.PartKind // the kind of its deltas; 0 until it has one
-	// index is a tool call's wire index; started marks its opening delta
-	// written; sent counts the argument bytes written, as the client
-	// decodes them.
-	index   int
-	started bool
-	sent    int
+	kind  fantasy.PartKind
+	index int // a tool call's wire index
+	sent  int // text or argument bytes written, as the client decodes them
 	// carry holds the leading bytes of a rune cut at the end of the part's
 	// last delta, for its next delta to complete.
 	carry servercodec.Carry
@@ -74,17 +72,6 @@ func NewStreamEncoder(w io.Writer, opts EncodeOptions) *StreamEncoder {
 	e := &StreamEncoder{opts: opts, id: opts.ID, model: opts.Model, created: serverCreated(opts.Created), sse: sse.NewWriter(w), parts: make(map[int]*partState), buf: make([]byte, 0, 256), flush: servercodec.NewFlusher(w)}
 	e.id = servercodec.NewID("chatcmpl-", e.id, false)
 	return e
-}
-
-// part returns the state of part index, recorded on first use.
-func (e *StreamEncoder) part(index int) *partState {
-	p := e.parts[index]
-	if p == nil {
-		p = &partState{}
-		e.parts[index] = p
-		e.order = append(e.order, p)
-	}
-	return p
 }
 
 // start writes the required initial assistant-role delta, the first time
@@ -103,57 +90,42 @@ func (e *StreamEncoder) start(info *fantasy.ResponseInfo) error {
 	return e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{Role: RoleAssistant}})
 }
 
-// Event writes one fantasy event: a delta, a tool call's opening, the
-// stream's start or its finish. Usage is recorded for the finish. Part
-// boundaries and events with no OpenAI representation do not otherwise
-// produce empty chunks.
+// Event writes one fantasy event: a delta, a tool call's opening, what a
+// part's end adds, the stream's start or its finish. Usage is recorded for
+// the finish. Parts and events with no OpenAI representation do not produce
+// empty chunks.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
-	if err := e.state.Err(API); err != nil {
+	if err := e.contract.Check(API, e.state, &ev); err != nil {
 		return err
 	}
+	return e.contract.Latch(e.state, e.event(&ev))
+}
+
+func (e *StreamEncoder) event(ev *fantasy.Event) error {
 	switch ev.Kind {
-	case fantasy.EventTextDelta:
-		return e.textDelta(fantasy.PartText, ev.Index, ev.Delta)
-	case fantasy.EventReasoningDelta:
-		return e.textDelta(fantasy.PartReasoning, ev.Index, ev.Delta)
-	case fantasy.EventToolInputDelta:
+	case fantasy.EventTextDelta, fantasy.EventReasoningDelta, fantasy.EventToolInputDelta:
 		p := e.parts[ev.Index]
-		if p == nil || !p.started {
-			return invalid("events", "tool input delta before its tool call start")
-		}
-		return e.textDelta(fantasy.PartToolCall, ev.Index, ev.Delta)
-	}
-	switch ev.Kind {
+		return e.emit(p, p.carry.Push(ev.Delta))
 	case fantasy.EventStart:
-		if ev.Info == nil {
-			return invalid("events", "start event has no response info")
-		}
 		return e.start(ev.Info)
 	case fantasy.EventPartStart:
-		if ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall {
-			return e.openTool(ev.Index, ev.Part.ToolCall, false)
+		p := &partState{kind: ev.Part.Kind}
+		e.parts[ev.Index] = p
+		if p.kind == fantasy.PartToolCall {
+			return e.openTool(p, ev.Part.ToolCall)
 		}
 	case fantasy.EventPartEnd:
-		if ev.Part == nil {
-			return nil
-		}
-		switch ev.Part.Kind {
+		p := e.parts[ev.Index]
+		switch p.kind {
+		case fantasy.PartText:
+			return e.complete(p, ev.Part.Text)
+		case fantasy.PartReasoning:
+			return e.complete(p, ev.Part.Reasoning.Text)
 		case fantasy.PartToolCall:
-			tc := ev.Part.ToolCall
-			if tc == nil {
-				return invalid("events", "tool call part has no tool call")
-			}
-			p := e.part(ev.Index)
-			if tc.Invalid {
+			if ev.Part.ToolCall.Invalid {
 				e.truncated = true
 			}
-			if !p.started {
-				return e.openTool(ev.Index, tc, true)
-			}
-			return e.flushToolArguments(p, tc)
-		case fantasy.PartText, fantasy.PartReasoning:
-			// The part is over: a rune it still holds cannot be completed.
-			return e.flushHeld(e.parts[ev.Index])
+			return e.complete(p, wireArguments(ev.Part.ToolCall))
 		}
 	case fantasy.EventUsage:
 		if ev.Usage != nil {
@@ -170,102 +142,55 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	return nil
 }
 
-// textDelta streams delta of kind from part. A rune cut at the end of the
-// delta is held on the part for its next delta to complete, so it is not
-// replaced on the wire by U+FFFD.
-func (e *StreamEncoder) textDelta(kind fantasy.PartKind, part int, delta string) error {
-	p := e.part(part)
-	head := p.carry.Push(delta)
-	if head == "" {
-		return nil
-	}
-	p.kind = kind
-	if kind == fantasy.PartToolCall {
-		return e.emitToolArgument(p, head)
-	}
-	return e.emitText(kind == fantasy.PartReasoning, head)
+// openTool writes a tool call's opening delta: its index, id and name.
+func (e *StreamEncoder) openTool(p *partState, call *fantasy.ToolCall) error {
+	p.index = e.nextTool
+	e.nextTool++
+	return e.toolChunk(ToolCall{Index: &p.index, ID: call.ID, Type: "function", Function: FunctionCall{Name: call.Name}})
 }
 
-// flushHeld writes a part's held rune tail as it is: the part ended before
-// the rest of the rune arrived, and the delta it came from would have
-// written it.
-func (e *StreamEncoder) flushHeld(p *partState) error {
-	if p == nil {
-		return nil
-	}
-	held := p.carry.Held()
-	if held == "" {
-		return nil
-	}
-	if p.kind == fantasy.PartToolCall {
-		return e.emitToolArgument(p, held)
-	}
-	return e.emitText(p.kind == fantasy.PartReasoning, held)
+func (e *StreamEncoder) toolChunk(call ToolCall) error {
+	return e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{ToolCalls: []ToolCall{call}}})
 }
 
-func (e *StreamEncoder) emitText(reasoning bool, s string) error {
-	d := &Delta{Content: s}
-	if reasoning {
-		d = &Delta{ReasoningContent: s}
+// emit writes s, whole runes or held bytes going out as they are, as a delta
+// of p. sent counts what the client decodes, so invalid bytes are replaced
+// before they are counted.
+func (e *StreamEncoder) emit(p *partState, s string) error {
+	if s == "" {
+		return nil
+	}
+	s = servercodec.ValidUTF8(s)
+	p.sent += len(s)
+	d := &Delta{}
+	switch p.kind {
+	case fantasy.PartToolCall:
+		return e.toolChunk(ToolCall{Index: &p.index, Function: FunctionCall{Arguments: s}})
+	case fantasy.PartReasoning:
+		d.ReasoningContent = s
+	default:
+		d.Content = s
 	}
 	return e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: d})
 }
 
-func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments bool) error {
-	if call == nil {
-		return invalid("events", "tool call part has no tool call")
-	}
-	p := e.part(part)
-	if p.kind != fantasy.PartToolCall {
-		p.kind, p.index = fantasy.PartToolCall, e.nextTool
-		e.nextTool++
-	}
-	wire := ToolCall{Index: &p.index, ID: call.ID, Type: "function", Function: FunctionCall{Name: call.Name}}
-	if arguments {
-		// The part's end opens the call whole: its arguments are all there is.
-		wire.Function.Arguments = servercodec.ValidUTF8(wireArguments(call))
-		p.sent = len(wire.Function.Arguments)
-		if call.Invalid {
-			e.truncated = true
-		}
-	}
-	p.started = true
-	return e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}})
-}
-
-func (e *StreamEncoder) emitToolArgument(p *partState, argument string) error {
-	argument = servercodec.ValidUTF8(argument)
-	wire := ToolCall{Index: &p.index, Function: FunctionCall{Arguments: argument}}
-	if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{ToolCalls: []ToolCall{wire}}}); err != nil {
+// complete writes the rest of full, the part's whole content at its end, past
+// what its deltas carried. full supplies the rest of a held rune, so the held
+// bytes are dropped rather than written as a replacement and then again ahead
+// of it; when it does not, they go out as they are.
+func (e *StreamEncoder) complete(p *partState, full string) error {
+	full = servercodec.ValidUTF8(full)
+	if err := e.emit(p, p.carry.Complete(full, p.sent)); err != nil {
 		return err
 	}
-	p.sent += len(argument)
-	return nil
-}
-
-// flushToolArguments emits the part of call's arguments not already streamed
-// as deltas, e.g. when PartEnd carries the whole input. The complete input
-// supplies the rest of a carried rune, so the held bytes are dropped rather
-// than written as a replacement and then again ahead of it; when it does not,
-// they go out as they are.
-func (e *StreamEncoder) flushToolArguments(p *partState, call *fantasy.ToolCall) error {
-	full := servercodec.ValidUTF8(wireArguments(call))
-	if held := p.carry.Complete(full, p.sent); held != "" {
-		if err := e.emitToolArgument(p, held); err != nil {
-			return err
-		}
-	}
-	if p.sent < len(full) {
-		return e.emitToolArgument(p, full[p.sent:])
-	}
-	return nil
+	return e.emit(p, full[min(p.sent, len(full)):])
 }
 
 // finish writes the finish chunk, the usage where EncodeOptions.Usage puts
 // it, and [DONE]. A truncated Invalid tool call always forces
 // finish_reason:length so the receiver retains its partial arguments
 // instead of trying to run them.
-func (e *StreamEncoder) finish(ev fantasy.Event) error {
+func (e *StreamEncoder) finish(ev *fantasy.Event) error {
 	total := e.usage
 	if ev.Usage != nil {
 		total = total.Merge(*ev.Usage)
@@ -283,16 +208,11 @@ func (e *StreamEncoder) finish(ev fantasy.Event) error {
 		usage = &u
 	}
 	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
-	for _, p := range e.order {
-		if err := e.flushHeld(p); err != nil {
-			return err
-		}
-	}
 	finish := serverFinish(ev.Finish)
 	if e.truncated {
 		finish = "length"
 	}
-	last := &serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{}, finish: finish, hasFinish: true}
+	last := &serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{}, finish: finish}
 	if e.opts.Usage == UsageOnFinish {
 		last.usage = usage
 	}
@@ -364,8 +284,7 @@ type serverChunk struct {
 	id, model string
 	created   int64
 	delta     *Delta
-	finish    string
-	hasFinish bool
+	finish    string // finish_reason, on the finish chunk only
 	noChoices bool
 	usage     *Usage
 	failure   *ErrorBody
@@ -391,13 +310,7 @@ func (e *enc) serverChunk(c *serverChunk) {
 						e.serverDelta(c.delta)
 					}
 				}
-				if c.hasFinish && co.Name("finish_reason") {
-					if c.finish == "" {
-						e.B = append(e.B, "null"...)
-					} else {
-						e.B = jsonw.AppendQuote(e.B, c.finish)
-					}
-				}
+				co.Str("finish_reason", c.finish)
 				co.End()
 			})
 		}
@@ -422,6 +335,10 @@ func (e *enc) serverDelta(d *Delta) {
 	o.End()
 }
 
+// serverFinish is the finish_reason for a finish. It is never empty: a client
+// reads a null one as a stream that was cut short. OpenAI has no name for a
+// finish it does not know, so "other" stands in, which reads back as
+// FinishUnknown.
 func serverFinish(reason fantasy.FinishReason) string {
 	switch reason {
 	case fantasy.FinishStop:
@@ -433,7 +350,7 @@ func serverFinish(reason fantasy.FinishReason) string {
 	case fantasy.FinishContentFilter:
 		return "content_filter"
 	default:
-		return ""
+		return "other"
 	}
 }
 

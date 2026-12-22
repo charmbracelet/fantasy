@@ -235,7 +235,9 @@ func TestServerStreamInvalidUsageExtra(t *testing.T) {
 		e := NewStreamEncoder(&out, EncodeOptions{ID: "x", Usage: mode, UsageExtra: invalidExtra})
 		for _, ev := range []fantasy.Event{
 			{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+			openPart(0, fantasy.PartText),
 			{Kind: fantasy.EventTextDelta, Delta: "hi"},
+			textEnd(0, "hi"),
 		} {
 			if err := e.Event(ev); err != nil {
 				t.Fatal(err)

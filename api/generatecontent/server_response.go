@@ -113,7 +113,7 @@ func (e *enc) replyParts(parts []fantasy.Part) {
 	for i := range parts {
 		var pe enc
 		isCut := cutOff(parts[i : i+1])
-		if !pe.replyPart(&parts[i]) {
+		if !pe.replyPart(&parts[i]) || pe.Err != nil {
 			if pe.Err != nil {
 				e.Fail(pe.Err)
 				return

@@ -140,9 +140,9 @@ func opaque(typ string) bool {
 
 // split reads the block in v the way every path does: opaque types keep
 // a copy of v in Raw; the others get their scalar members, and with full
-// (whole replies, requests) everything else too. The stream skips input
-// because content_block_start always sends it empty. This runs once per
-// block, so its own decoder is off the per-delta path.
+// (whole replies, requests) everything else too, as does a tool_use, whose
+// input some servers send with content_block_start. This runs once per block,
+// so its own decoder is off the per-delta path.
 func (b *ContentBlock) split(v jsontext.Value, full bool, depth int) error {
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
@@ -155,7 +155,7 @@ func (b *ContentBlock) split(v jsontext.Value, full bool, depth int) error {
 		}
 		return nil
 	}
-	if !full {
+	if !full && b.Type != BlockToolUse {
 		return nil
 	}
 	*b = ContentBlock{} // a second pass, now that the type is known modeled

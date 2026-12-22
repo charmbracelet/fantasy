@@ -167,14 +167,14 @@ func TestDropUnmodeled(t *testing.T) {
 	}
 	const both = `,"models":["expensive"],"metadata":{"k":"v"}`
 	d, metadata, clean := decode(both), decode(`,"metadata":{"k":"v"}`), decode(``)
-	if got := d.Unmodeled(); !slices.Equal(got, []string{"metadata", "models"}) {
+	if got := d.Unmodeled(); !slices.Equal(got, []string{"metadata", "models", "x"}) {
 		t.Fatalf("Unmodeled() = %q", got)
 	}
-	if got := clean.Unmodeled(); got != nil {
-		t.Errorf("Unmodeled() of a modeled request = %#v", got)
+	if got := clean.Unmodeled(); !slices.Equal(got, []string{"x"}) {
+		t.Errorf("Unmodeled() without top-level members = %q", got)
 	}
-	d.DropUnmodeled("metadata", "absent")
-	if got := d.Unmodeled(); !slices.Equal(got, []string{"metadata"}) || !reflect.DeepEqual(d, metadata) {
+	d.DropUnmodeled("metadata", "x", "absent")
+	if got := d.Unmodeled(); !slices.Equal(got, []string{"metadata", "x"}) || !reflect.DeepEqual(d, metadata) {
 		t.Errorf("kept %q in %+v, want %+v", got, d.Request, metadata.Request)
 	}
 	w, err := NewRequest(d.Request, nil)
@@ -184,12 +184,16 @@ func TestDropUnmodeled(t *testing.T) {
 	if body, err := json.Marshal(w); err != nil || strings.Contains(string(body), "expensive") || !strings.Contains(string(body), `"metadata":{"k":"v"}`) {
 		t.Errorf("forwards %s, %v", body, err)
 	}
-	d.DropUnmodeled()
+	d.DropUnmodeled("x")
 	if o, _ := fantasy.OptionFor[*Options](d.Request); o == nil || o.Extra != nil {
 		t.Errorf("emptied options %+v, want a nil Extra", o)
 	}
 	if !reflect.DeepEqual(d, clean) || reflect.DeepEqual(clean.Request.Options, []fantasy.Option{&Options{}}) {
 		t.Errorf("left %+v, want %+v with typed options", d.Request, clean.Request)
+	}
+	d.DropUnmodeled()
+	if o, _ := fantasy.OptionFor[*Options](d.Request); o == nil || o.Extra != nil || o.AdditionalModelRequestFields != nil || d.Unmodeled() != nil {
+		t.Errorf("emptied options %+v, want nil maps", o)
 	}
 
 	for _, d := range []*Decoded{nil, {}, {Request: &fantasy.Request{}}, {Request: &fantasy.Request{Options: []fantasy.Option{(*Options)(nil)}}}} {
@@ -197,5 +201,38 @@ func TestDropUnmodeled(t *testing.T) {
 		if got := d.Unmodeled(); got != nil {
 			t.Errorf("Unmodeled() = %q", got)
 		}
+	}
+}
+
+// TestDropUnmodeledModelFields: a member of additionalModelRequestFields
+// reaches the model as the client sent it, so it is listed and dropped like a
+// top-level one. Those the package decodes into the Request stay.
+func TestDropUnmodeledModelFields(t *testing.T) {
+	forwards := func(d *Decoded) string {
+		t.Helper()
+		w, err := NewRequest(d.Request, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	d, err := DecodeRequest(claude, []byte(`{"messages":[{"role":"user","content":[{"text":"hi"}]}],"additionalModelRequestFields":{"evil":1,"top_k":5,"anthropic_beta":["b"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Unmodeled(); !slices.Equal(got, []string{"anthropic_beta", "evil"}) {
+		t.Fatalf("Unmodeled() = %q", got)
+	}
+	d.DropUnmodeled("anthropic_beta")
+	if got := forwards(d); strings.Contains(got, "evil") || !strings.Contains(got, `"anthropic_beta":["b"]`) || !strings.Contains(got, `"top_k":5`) {
+		t.Errorf("forwards %s", got)
+	}
+	d.DropUnmodeled()
+	if got := forwards(d); strings.Contains(got, "anthropic_beta") || !strings.Contains(got, `"top_k":5`) {
+		t.Errorf("forwards %s", got)
 	}
 }

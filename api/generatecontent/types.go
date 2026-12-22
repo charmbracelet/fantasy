@@ -254,7 +254,7 @@ type Candidate struct {
 	FinishReason  string  `json:"finishReason,omitzero"`
 	FinishMessage string  `json:"finishMessage,omitzero"`
 	Index         int     `json:"index,omitzero"`
-	// Extra holds members this struct does not model (safetyRatings, groundingMetadata,).
+	// Extra holds members this struct does not model (safetyRatings, groundingMetadata, ...).
 	// A key naming a modeled member replaces it; a nil or empty value
 	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`

@@ -78,7 +78,7 @@ func (d *requestDecoder) toolConfig() {
 	}
 }
 
-// tools decodes the tools array: a toolSpec, or a cachePoint marking the
+// toolList decodes the tools array: a toolSpec, or a cachePoint marking the
 // toolSpec before it. Other tool types (systemTool) cannot be carried.
 func (d *requestDecoder) toolList(v jsontext.Value) {
 	var marked *fantasy.ToolSpec

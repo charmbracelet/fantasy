@@ -42,6 +42,16 @@ func (d *Decoded) DropUnmodeled(allow ...string) {
 	}
 }
 
+// SetModel renames the request to model, the upstream's name for what the
+// client asked for. Use it rather than setting Request.Model: reasoning and
+// provider blocks in the history replay only to the model that made them, so
+// it marks those of the client's model as made by the new one too.
+func (d *Decoded) SetModel(model string) {
+	if d != nil {
+		servercodec.SetModel(d.Request, API, model)
+	}
+}
+
 // options is the request's own *Options, nil when it has none.
 func (d *Decoded) options() *Options {
 	if d == nil || d.Request == nil {
@@ -57,7 +67,8 @@ func (d *Decoded) options() *Options {
 // with ErrInvalidRequest naming model. Every member of the body is decoded
 // without regard to the model: what depends on the model family is kept raw
 // (see generationConfig), so what is accepted here re-encodes to the same
-// body under any model, with one exception. A Gemini 3 model signs its
+// body under any model, with two exceptions. Function calls and responses
+// without an id come back with the one they are given below. A Gemini 3 model signs its
 // function calls, and NewRequest applies the client's policy for one: when
 // the current (last) turn carries no Gemini signature, its first function
 // call is sent with the placeholder thoughtSignature (SkipSignature). For
@@ -75,6 +86,9 @@ func (d *Decoded) options() *Options {
 // that follows. A function call is a tool call, its id kept, with args
 // as the input; a function response is a tool result, its id the call id
 // and its output or error text the result (an error key marks it failed).
+// The API lets both leave the id out: such a call gets call_1, call_2, ...,
+// and such a response the id of the first unanswered call of its name. The
+// client sends those ids too, which the API takes, pairing the same way.
 // A part of a kind this package does not model (executableCode,
 // codeExecutionResult, ...) is a provider part holding the part as it
 // came, replayed verbatim.

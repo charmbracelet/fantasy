@@ -56,6 +56,10 @@ import (
 // while a reasoning part is held is written when that part's block opens,
 // right after its content_block_start, as a ping held for any other part is;
 // if the part writes no block it stays held for the next block or the finish.
+// An event that breaks the stream contract (servercodec.Contract), or that
+// cannot be encoded, is refused, and the refusal is sticky: Event then
+// returns that error without writing, and only Fail still writes.
+//
 // EventFinish writes message_delta and message_stop and ends the stream:
 // after it, as after Fail, Event and Fail return an error without writing.
 // Flush still flushes.
@@ -67,11 +71,10 @@ type StreamEncoder struct {
 	usage   fantasy.Usage
 	started bool
 	// state is the stream's terminal state, once EventFinish or Fail ended it.
-	state servercodec.State
-	// blocks maps a fantasy part index to its wire block; order lists the
-	// part indexes in part-start order, for flushing held runes at the finish.
+	state    servercodec.State
+	contract servercodec.Contract
+	// blocks maps a fantasy part index to its wire block.
 	blocks    map[int]*serverBlock
-	order     []int
 	nextBlock int
 	// unopened counts parts whose block is not written yet, and ping holds
 	// a keepalive that arrived meanwhile: written right after that block
@@ -125,14 +128,15 @@ func NewStreamEncoder(w io.Writer, opts EncodeOptions) *StreamEncoder {
 
 // Event writes one fantasy event, or records usage for the finish.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
-	if err := e.ended(); err != nil {
+	if err := e.contract.Check(API, e.state, &ev); err != nil {
 		return err
 	}
+	return e.contract.Latch(e.state, e.event(ev))
+}
+
+func (e *StreamEncoder) event(ev fantasy.Event) error {
 	switch ev.Kind {
 	case fantasy.EventStart:
-		if ev.Info == nil {
-			return invalid("events", "start event has no response info")
-		}
 		// Nothing is written until the first output, so that the input
 		// usage which follows is in message_start.
 		if e.opts.ID == "" && ev.Info.ID != "" {
@@ -154,11 +158,15 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	case fantasy.EventTextDelta:
 		return e.delta(ev.Index, fantasy.PartText, ev.Delta)
 	case fantasy.EventReasoningDelta:
-		return e.holdReasoning(ev.Index, ev.Delta)
+		// Held until the part's end decides whether the reasoning is this
+		// API's to send.
+		if b := e.blocks[ev.Index]; ev.Delta != "" {
+			b.held = append(b.held, ev.Delta)
+		}
 	case fantasy.EventToolInputDelta:
 		return e.delta(ev.Index, fantasy.PartToolCall, ev.Delta)
 	case fantasy.EventPartStart:
-		return e.partStart(ev)
+		e.partStart(ev)
 	case fantasy.EventPartEnd:
 		return e.partEnd(ev)
 	case fantasy.EventFinish:
@@ -211,17 +219,11 @@ func (e *enc) streamMessage(id, model string, u *Usage) {
 }
 
 // partStart records the part and the identity of a tool call.
-func (e *StreamEncoder) partStart(ev fantasy.Event) error {
+func (e *StreamEncoder) partStart(ev fantasy.Event) {
 	p := ev.Part
-	if p == nil {
-		return invalid("events", "part start event has no part")
-	}
 	b := &serverBlock{kind: p.Kind}
 	switch p.Kind {
 	case fantasy.PartToolCall:
-		if p.ToolCall == nil {
-			return invalid("events", "tool call part has no tool call")
-		}
 		b.id, b.name = p.ToolCall.ID, p.ToolCall.Name
 	case fantasy.PartProvider:
 		if p.Provider != nil && !p.Provider.From(API, "") {
@@ -229,9 +231,7 @@ func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 		}
 	}
 	e.blocks[ev.Index] = b
-	e.order = append(e.order, ev.Index)
 	e.unopened++
-	return nil
 }
 
 // partEnd writes what the part's end adds: the text, signature or input not
@@ -245,15 +245,7 @@ func (e *StreamEncoder) partEnd(ev fantasy.Event) error {
 }
 
 func (e *StreamEncoder) endPart(ev fantasy.Event) error {
-	p := ev.Part
-	if p == nil {
-		return invalid("events", "part end event has no part")
-	}
-	b := e.blocks[ev.Index]
-	if b == nil {
-		return invalid("events", "part end before its part start")
-	}
-	i := ev.Index
+	p, b, i := ev.Part, e.blocks[ev.Index], ev.Index
 	if b.skip {
 		return nil
 	}
@@ -274,9 +266,6 @@ func (e *StreamEncoder) endPart(ev fantasy.Event) error {
 		}
 	case fantasy.PartReasoning:
 		r := p.Reasoning
-		if r == nil {
-			return invalid("events", "reasoning part has no reasoning")
-		}
 		// The producer and the signature or encrypted data are known only
 		// now: another API's reasoning, or unsigned thinking, writes no
 		// block, the held deltas included (see StreamEncoder).
@@ -319,9 +308,6 @@ func (e *StreamEncoder) endPart(ev fantasy.Event) error {
 		}
 	case fantasy.PartToolCall:
 		c := p.ToolCall
-		if c == nil {
-			return invalid("events", "tool call part has no tool call")
-		}
 		b.id, b.name = c.ID, c.Name
 		full := string(c.Input)
 		if c.Invalid {
@@ -361,7 +347,8 @@ func (e *StreamEncoder) endPart(ev fantasy.Event) error {
 // past the sent bytes. A delta that ended inside a rune left its first bytes
 // held: full has the whole rune, so the held bytes are dropped rather than
 // written again ahead of it (the client would read a U+FFFD and a double).
-// When full does not complete the rune, the held bytes go out as they are.
+// When full does not complete the rune, the held bytes go out as they are, and
+// so does a rune full itself ends inside: no later delta can complete it.
 func (e *StreamEncoder) complete(part int, kind fantasy.PartKind, full string, sent int) error {
 	if held := e.blocks[part].carry.Complete(full, sent); held != "" {
 		if err := e.emitDelta(part, kind, held); err != nil {
@@ -369,25 +356,8 @@ func (e *StreamEncoder) complete(part int, kind fantasy.PartKind, full string, s
 		}
 	}
 	if len(full) > sent {
-		return e.delta(part, kind, full[sent:])
+		return e.emitDelta(part, kind, full[sent:])
 	}
-	return nil
-}
-
-// holdReasoning buffers a reasoning part's text delta. Nothing is written
-// until the part's end decides whether the reasoning is this API's to send.
-func (e *StreamEncoder) holdReasoning(part int, s string) error {
-	if s == "" {
-		return nil
-	}
-	b := e.blocks[part]
-	if b == nil {
-		return invalid("events", "delta before its part start")
-	}
-	if b.skip {
-		return nil
-	}
-	b.held = append(b.held, s)
 	return nil
 }
 
@@ -395,17 +365,7 @@ func (e *StreamEncoder) holdReasoning(part int, s string) error {
 // the part's own carry for its next delta to complete, so interleaved parts
 // never mix their runes.
 func (e *StreamEncoder) delta(part int, kind fantasy.PartKind, s string) error {
-	if s == "" {
-		return nil
-	}
-	b := e.blocks[part]
-	if b == nil {
-		return invalid("events", "delta before its part start")
-	}
-	if b.skip {
-		return nil
-	}
-	head := b.carry.Push(s)
+	head := e.blocks[part].carry.Push(s)
 	if head == "" {
 		return nil
 	}
@@ -431,20 +391,6 @@ func (e *StreamEncoder) emitDelta(part int, kind fantasy.PartKind, head string) 
 	}
 	e.blocks[part].sent += len(head)
 	return nil
-}
-
-// flushHeld writes part's held rune tail as it is: the boundary cannot
-// complete it, and the delta it came from would have written it.
-func (e *StreamEncoder) flushHeld(part int) error {
-	b := e.blocks[part]
-	if b == nil || b.skip {
-		return nil
-	}
-	held := b.carry.Held()
-	if held == "" {
-		return nil
-	}
-	return e.emitDelta(part, b.kind, held)
 }
 
 // open writes content_block_start for part, once.
@@ -491,7 +437,7 @@ func (e *StreamEncoder) open(part int) error {
 	return nil
 }
 
-// ping writes a keepalive, after message_start when that is still due.
+// writePing writes a keepalive, after message_start when that is still due.
 func (e *StreamEncoder) writePing() error {
 	if err := e.start(); err != nil {
 		return err
@@ -555,11 +501,6 @@ func (e *StreamEncoder) citation(part int, raw jsontext.Value) error {
 // then message_stop. A tool call cut off forces max_tokens, whatever the
 // finish says.
 func (e *StreamEncoder) finish(ev fantasy.Event) error {
-	for _, part := range e.order {
-		if err := e.flushHeld(part); err != nil {
-			return err
-		}
-	}
 	if err := e.start(); err != nil {
 		return err
 	}

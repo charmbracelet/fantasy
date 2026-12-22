@@ -589,26 +589,23 @@ func TestServerStreamForeignParts(t *testing.T) {
 			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block", Data: jsontext.Value(`[]`)}}},
 		}},
 	}
-	withIndexes := func(events []fantasy.Event, from int) []fantasy.Event {
+	withText := func(events []fantasy.Event) []fantasy.Event {
 		out := make([]fantasy.Event, 0, len(events)+len(keep)+2)
 		out = append(out, fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_1", Model: "claude-x"}})
-		for _, ev := range events {
-			ev.Index += from
-			out = append(out, ev)
-		}
+		out = append(out, events...)
 		for _, ev := range keep {
-			ev.Index += from + 1 - 1 // text part follows the skipped ones at index 1
+			if len(events) > 0 {
+				ev.Index++ // the text part follows the skipped one
+			}
 			out = append(out, ev)
 		}
 		return append(out, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
 	}
-	// The text part sits at index 1 in both streams, so the client's events
-	// are comparable event by event.
-	plain := withIndexes(nil, 0)
+	plain := withText(nil)
 	plainWire, plainEvents := serverStream(t, plain, EncodeOptions{})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			wire, again := serverStream(t, withIndexes(c.before, 0), EncodeOptions{})
+			wire, again := serverStream(t, withText(c.before), EncodeOptions{})
 			if bytes.Contains(wire, []byte(`"type":""`)) || bytes.Contains(wire, []byte("gemini")) || bytes.Contains(wire, []byte("thought")) {
 				t.Errorf("another API's part reached the wire:\n%s", wire)
 			}

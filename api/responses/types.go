@@ -98,7 +98,7 @@ type Request struct {
 	PromptCacheKey     string      `json:"prompt_cache_key,omitzero"`
 	ServiceTier        string      `json:"service_tier,omitzero"`
 	Stream             bool        `json:"stream,omitzero"`
-	// Extra holds members this package does not model. A key that names a
+	// Extra holds members this package does not model.
 	// A key naming a modeled member replaces it; a nil or empty value
 	// deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`

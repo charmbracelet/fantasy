@@ -132,9 +132,7 @@ func TestServerStreamFlushesErrorWriter(t *testing.T) {
 	if w.flushes != 1 {
 		t.Fatalf("Start flushed %d times, want 1", w.flushes)
 	}
-	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Delta: "x"}); err != nil {
-		t.Fatal(err)
-	}
+	sendAll(t, e, openPart(0, fantasy.PartText), fantasy.Event{Kind: fantasy.EventTextDelta, Delta: "x"}, textEnd(0, "x"))
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 		t.Fatal(err)
 	}

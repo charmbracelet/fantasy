@@ -125,7 +125,8 @@ func (e *enc) request(r *Request) {
 func (e *enc) message(m *Message) {
 	o := e.Object(m.Extra)
 	o.Str("role", m.Role)
-	if !m.Content.IsZero() && o.Name("content") {
+	// A tool message needs its content even when the tool said nothing.
+	if (!m.Content.IsZero() || m.Role == RoleTool) && o.Name("content") {
 		e.content(m.Content)
 	}
 	o.Str("name", m.Name)

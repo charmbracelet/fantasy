@@ -76,6 +76,12 @@ func TestFinishToolCall(t *testing.T) {
 		{"blank", " \n\t", false, `{}`, false},
 		{"cut blank", ` `, true, `" "`, true},
 		{"malformed", `{"a":`, false, `"{\"a\":"`, true},
+		{"null", `null`, false, `"null"`, true},
+		{"spaced null", " null", false, `" null"`, true},
+		{"array", `[1]`, false, `"[1]"`, true},
+		{"string", `"{}"`, false, `"\"{}\""`, true},
+		{"spaced object", ` {"a":1}`, false, ` {"a":1}`, false},
+		{"two objects", `{}{}`, false, `"{}{}"`, true},
 		{"cut object", `{"a":1}`, true, `"{\"a\":1}"`, true},
 		{"cut empty", ``, true, `""`, true},
 	} {

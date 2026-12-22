@@ -9,7 +9,7 @@
 //
 // The others take any transport.Authorizer. Vertex wants an OAuth 2.0
 // access token; this package has no Google dependencies, so TokenAuth
-// adapts any token source, and the separate googleauth module wraps
+// adapts any token source, and the optional googleauth package wraps
 // Application Default Credentials:
 //
 //	auth, err := googleauth.Default(context.Background())
@@ -72,8 +72,14 @@ func TokenAuth(token TokenFunc) transport.Authorizer {
 }
 
 // BaseURL is the Vertex AI host for location: global and the us/eu
-// multi-regions have their own hosts, the rest are regional.
+// multi-regions have their own hosts, the rest are regional. It returns ""
+// for a location that is not a location name (lowercase letters, digits
+// and dashes, with no dash at either end), so a request fails as
+// ErrInvalidRequest instead of reaching a host the caller did not name.
 func BaseURL(location string) string {
+	if !validLocation(location) {
+		return ""
+	}
 	switch location {
 	case "", "global":
 		return "https://aiplatform.googleapis.com"
@@ -81,6 +87,41 @@ func BaseURL(location string) string {
 		return "https://aiplatform." + location + ".rep.googleapis.com"
 	}
 	return "https://" + location + "-aiplatform.googleapis.com"
+}
+
+// validLocation reports whether location is a Vertex location name:
+// lowercase letters, digits and dashes, with no dash at either end. Empty
+// is valid and means global, as BaseURL and prefix treat it.
+func validLocation(location string) bool {
+	if location == "" {
+		return true
+	}
+	if location[0] == '-' || location[len(location)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(location); i++ {
+		if c := location[i]; !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// validProject reports whether project can be a path segment of a Vertex
+// resource name: non-empty, with no path separator, query or fragment
+// delimiter, percent escape, "..", whitespace, control byte or non-ASCII
+// byte. Any of those could move the request to another resource or host
+// ("p/../q") or change how the URL parses.
+func validProject(project string) bool {
+	if project == "" || strings.Contains(project, "..") || strings.ContainsAny(project, `/\?#%`) {
+		return false
+	}
+	for i := 0; i < len(project); i++ {
+		if c := project[i]; c <= 0x20 || c >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // NewGenerateContent returns a generateContent client for project and
@@ -224,10 +265,22 @@ func resource(api, project, location, publisher, model string, express bool) (st
 		return "", invalid(api, "model", "a model is required")
 	case strings.ContainsAny(model, "?&#%") || strings.Contains(model, ".."):
 		return "", invalid(api, "model", "invalid model "+model)
-	case strings.HasPrefix(model, "projects/"):
+	}
+	if !express {
+		// A full "projects/..." resource name needs no project, but one given
+		// beside it is still checked.
+		if project == "" && !strings.HasPrefix(model, "projects/") {
+			return "", invalid(api, "project", "a Google Cloud project is required")
+		}
+		if project != "" && !validProject(project) {
+			return "", invalid(api, "project", "invalid project "+project)
+		}
+	}
+	if !validLocation(location) {
+		return "", invalid(api, "location", "invalid location "+location)
+	}
+	if strings.HasPrefix(model, "projects/") {
 		return model, nil
-	case project == "" && !express:
-		return "", invalid(api, "project", "a Google Cloud project is required")
 	}
 	switch {
 	case strings.HasPrefix(model, "publishers/"):

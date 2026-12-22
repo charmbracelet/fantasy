@@ -17,10 +17,12 @@ import (
 
 // Auth authorizes with access tokens from an oauth2.TokenSource.
 type Auth struct {
-	// ProjectID is the credentials' project, when they name one. For a Lazy
-	// Auth it is empty until the credentials resolve; call Project to
-	// resolve and read it safely, or read the field after a successful
-	// Token or Authorize call.
+	// ProjectID is the credentials' project, when they name one. Eager Auth
+	// values (Default, New) set it once at construction and never change it
+	// afterward. For a Lazy Auth it stays empty: the project id is stored
+	// with the resolved credentials instead, so call Project to read it. The
+	// field is never written after construction, so reading it concurrently
+	// with requests is race-free.
 	ProjectID string
 
 	ts oauth2.TokenSource
@@ -65,7 +67,8 @@ func newAuth(ctx context.Context, find func(context.Context, ...string) (*google
 // client: not a request context. A nil ctx becomes context.Background.
 //
 // Resolution happens once under a mutex; a failure is not cached, so a
-// later call retries. ProjectID is populated once resolution succeeds.
+// later call retries. Call Project to read the resolved credentials'
+// project id: ProjectID stays empty on a Lazy Auth.
 func Lazy(ctx context.Context) *Auth {
 	if ctx == nil {
 		ctx = context.Background()
@@ -77,7 +80,10 @@ func Lazy(ctx context.Context) *Auth {
 func New(ts oauth2.TokenSource) *Auth { return &Auth{ts: oauth2.ReuseTokenSource(nil, ts)} }
 
 // Project resolves the credentials if needed and returns their project id,
-// which may be empty when the credentials do not name one.
+// which may be empty when the credentials do not name one. The id comes
+// from the atomically published resolved credentials, never from a write
+// to a.ProjectID, so it is safe to call concurrently with Token and
+// Authorize.
 func (a *Auth) Project(context.Context) (string, error) {
 	r, err := a.resolve()
 	if err != nil {
@@ -127,7 +133,9 @@ func (a *Auth) resolve() (*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.ProjectID = r.ProjectID
+	// r carries the project id; a.ProjectID is only set by eager
+	// construction and must not be written here, or it would race with
+	// callers reading the field.
 	a.resolved.Store(r)
 	return r, nil
 }

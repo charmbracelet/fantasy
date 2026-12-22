@@ -566,6 +566,60 @@ func TestLazySigningRegionBeforeAuthorize(t *testing.T) {
 	}
 }
 
+// TestLazyPinsRegionOverProfile checks that a Lazy Auth pins its region at
+// construction from Config.Region, the environment or us-east-1 and passes
+// that region to the deferred loader too, so a shared config profile's
+// region never signs for another region than the host the bedrock
+// constructors built from SigningRegion. Before, Lazy stored the empty
+// Config.Region, Default read the profile's region (us-west-2 here), and
+// the request went to the us-east-1 host signed for us-west-2.
+func TestLazyPinsRegionOverProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		config     Config
+		envRegion  string
+		wantRegion string
+	}{
+		{"default", Config{}, "", "us-east-1"},
+		{"env", Config{}, "ap-northeast-1", "ap-northeast-1"},
+		{"config", Config{Region: "eu-west-1"}, "ap-northeast-1", "eu-west-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolate(t)
+			// The shared profile names us-west-2, which none of the cases want.
+			if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte("[default]\nregion = us-west-2\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(os.Getenv("AWS_SHARED_CREDENTIALS_FILE"),
+				[]byte("[default]\naws_access_key_id = PROFILEKEY\naws_secret_access_key = s\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AWS_REGION", tc.envRegion)
+			a := Lazy(tc.config)
+			if got := a.SigningRegion(); got != tc.wantRegion {
+				t.Fatalf("SigningRegion before Authorize = %q, want %q", got, tc.wantRegion)
+			}
+			base := bedrock.NewMessages("", a).Transport.BaseURL
+			if want := bedrock.BaseURL(tc.wantRegion); base != want {
+				t.Fatalf("base URL = %s, want %s", base, want)
+			}
+			req, err := http.NewRequest("POST", base+streamPath("us.anthropic.claude-haiku-4-5-20251001-v1:0", true), strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Authorize(context.Background(), req, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+			if auth := req.Header.Get("Authorization"); !strings.Contains(auth, "/"+tc.wantRegion+"/bedrock/aws4_request") {
+				t.Fatalf("Authorization %q does not sign for %s", auth, tc.wantRegion)
+			}
+			if got := a.SigningRegion(); got != tc.wantRegion {
+				t.Fatalf("SigningRegion after Authorize = %q, want %q", got, tc.wantRegion)
+			}
+		})
+	}
+}
+
 // TestLazyBearerShortCircuits checks a key already present skips the lazy
 // loader entirely, matching Default.
 func TestLazyBearerShortCircuits(t *testing.T) {

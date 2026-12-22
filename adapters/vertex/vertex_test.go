@@ -62,6 +62,17 @@ func TestBaseURL(t *testing.T) {
 			t.Errorf("BaseURL(%q) = %s, want %s", loc, got, want)
 		}
 	}
+	// A location that is not a location name must not become part of the
+	// host or URL: before, BaseURL("evil.com/") returned
+	// https://evil.com/-aiplatform.googleapis.com.
+	for _, loc := range []string{
+		"evil.com/", "us-east-1?x=", "us-east-1#x", "us-east-1%2F", "us-east-1\\x",
+		"-us-east5", "us-east5-", "US-EAST5", "us east5", "us_east5", "us-east5\n",
+	} {
+		if got := vertex.BaseURL(loc); got != "" {
+			t.Errorf("BaseURL(%q) = %q, want \"\"", loc, got)
+		}
+	}
 }
 
 // history has a tool call and its result, both with ids.
@@ -277,23 +288,43 @@ func TestCachedContent(t *testing.T) {
 func TestPrepareErrors(t *testing.T) {
 	boom := errors.New("no credentials")
 	for _, tc := range []struct {
-		name, project, model string
-		auth                 vertex.TokenFunc
-		kind                 fantasy.ErrorKind
-		param                string
+		name, project, location, model string
+		auth                           vertex.TokenFunc
+		kind                           fantasy.ErrorKind
+		param                          string
 	}{
-		{"no model", "p", "", nil, fantasy.ErrInvalidRequest, "model"},
-		{"query in model", "p", "gemini?alt=json", nil, fantasy.ErrInvalidRequest, "model"},
-		{"ampersand in model", "p", "gemini&x=1", nil, fantasy.ErrInvalidRequest, "model"},
-		{"dot dot", "p", "../../x", nil, fantasy.ErrInvalidRequest, "model"},
-		{"no project", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
-		{"token error", "p", "gemini-2.5-flash", func(context.Context) (string, error) { return "", boom }, fantasy.ErrAuth, ""},
+		{"no model", "p", "", "", nil, fantasy.ErrInvalidRequest, "model"},
+		{"query in model", "p", "", "gemini?alt=json", nil, fantasy.ErrInvalidRequest, "model"},
+		{"ampersand in model", "p", "", "gemini&x=1", nil, fantasy.ErrInvalidRequest, "model"},
+		{"dot dot", "p", "", "../../x", nil, fantasy.ErrInvalidRequest, "model"},
+		{"no project", "", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"token error", "p", "", "gemini-2.5-flash", func(context.Context) (string, error) { return "", boom }, fantasy.ErrAuth, ""},
+		// A project must be one path segment: before, "p/../q" built a
+		// path to another project's resource and "p?x=" changed the URL.
+		{"project dot dot", "p/../q", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"project slash", "p/q", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"project backslash", "p\\q", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"project query", "p?x=1", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"project fragment", "p#x", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"project percent", "p%2Fq", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"project control", "p\x00q", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"project space", "p q", "", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "project"},
+		{"project with resource model", "p/../q", "", "projects/q/locations/l/endpoints/1", nil, fantasy.ErrInvalidRequest, "project"},
+		// A location must be a location name.
+		{"location slash", "p", "evil.com/", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "location"},
+		{"location query", "p", "us-east-1?x=", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "location"},
+		{"location dot dot", "p", "../x", "gemini-2.5-flash", nil, fantasy.ErrInvalidRequest, "location"},
+		{"location with resource model", "p", "evil.com/", "projects/q/locations/l/endpoints/1", nil, fantasy.ErrInvalidRequest, "location"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			location := tc.location
+			if location == "" {
+				location = "us-east5"
+			}
 			f := &fake{status: 200, body: geminiOK}
-			g := vertex.NewGenerateContent(tc.project, "us-east5", vertex.TokenAuth(tc.auth))
+			g := vertex.NewGenerateContent(tc.project, location, vertex.TokenAuth(tc.auth))
 			g.Transport.HTTP = &http.Client{Transport: f}
-			a := vertex.NewMessages(tc.project, "us-east5", vertex.TokenAuth(tc.auth))
+			a := vertex.NewMessages(tc.project, location, vertex.TokenAuth(tc.auth))
 			a.Transport.HTTP = &http.Client{Transport: f}
 			for _, m := range []fantasy.Model{g, a} {
 				_, err := fantasy.Generate(t.Context(), m, &fantasy.Request{Model: tc.model, MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}})

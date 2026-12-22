@@ -34,9 +34,10 @@ type Config struct {
 // Auth authorizes with a Bedrock API key as a bearer token, or with SigV4.
 type Auth struct {
 	// Region is the signing region; pass it to the bedrock constructors.
-	// For a Lazy Auth it is the region known when the Auth was built; the
-	// region actually signed for is SigningRegion, which may refine it once
-	// credentials resolve (for example from a shared config profile).
+	// For a Lazy Auth it is pinned when the Auth is built, from Config.Region,
+	// then AWS_REGION/AWS_DEFAULT_REGION, then us-east-1: a region in a shared
+	// config profile never overrides it, so the host the bedrock constructors
+	// build from SigningRegion and the region SigV4 signs for always agree.
 	Region string
 
 	bearer  string
@@ -104,10 +105,14 @@ func Default(ctx context.Context, o Config, optFns ...func(*config.LoadOptions) 
 // not fail before a request is made; a request reports the credential error
 // only when it is sent.
 //
-// Region is set to o.Region, then AWS_REGION/AWS_DEFAULT_REGION, then
-// us-east-1, so SigningRegion works before the first request. A bearer key
-// (AWS_BEARER_TOKEN_BEDROCK or o.APIKey) still short-circuits at
-// construction because reading it costs nothing.
+// Region is pinned at construction to o.Region, then AWS_REGION and
+// AWS_DEFAULT_REGION, then us-east-1, and that value is what the deferred
+// load receives as Config.Region. SigningRegion therefore works before the
+// first request, and neither it nor the SigV4 signing region can be
+// overridden by a region in ~/.aws/config or a shared credentials profile:
+// the host the bedrock constructors build and the region signed for always
+// agree. A bearer key (AWS_BEARER_TOKEN_BEDROCK or o.APIKey) still
+// short-circuits at construction because reading it costs nothing.
 //
 // Resolution happens once under a mutex; a failure is not cached, so a
 // later request retries (for example after `aws sso login`).
@@ -116,6 +121,10 @@ func Lazy(o Config, optFns ...func(*config.LoadOptions) error) *Auth {
 	if a := bearerAuth(region, o); a != nil {
 		return a
 	}
+	// Pin the region the Auth reports: with o.Region left empty the deferred
+	// Default would read a shared config profile's region and sign for it
+	// against the host the bedrock constructors built for region.
+	o.Region = region
 	return &Auth{
 		Region: region,
 		lazy: &lazyAuth{

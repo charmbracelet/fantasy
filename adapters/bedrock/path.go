@@ -63,14 +63,37 @@ func unreserved(c byte) bool {
 		c == '-' || c == '.' || c == '_' || c == '~'
 }
 
-// BaseURL is the bedrock-runtime endpoint for region.
+// BaseURL is the bedrock-runtime endpoint for region, which may be empty
+// (DefaultRegion then). It returns "" for a region that is not an AWS
+// region name (lowercase letters, digits and dashes, with no dash at
+// either end), so a request fails as ErrInvalidRequest before it is sent
+// instead of reaching a host the caller did not name.
 func BaseURL(region string) string {
 	region = cmp.Or(region, DefaultRegion)
+	if !validRegion(region) {
+		return ""
+	}
 	domain := ".amazonaws.com"
 	if strings.HasPrefix(region, "cn-") {
 		domain = ".amazonaws.com.cn"
 	}
 	return "https://bedrock-runtime." + region + domain
+}
+
+// validRegion reports whether region is an AWS region name: non-empty,
+// lowercase letters, digits and dashes, with no dash at either end. Anything
+// else could move the host out of amazonaws.com ("evil.com/") or add a
+// query, path or fragment to the URL.
+func validRegion(region string) bool {
+	if region == "" || region[0] == '-' || region[len(region)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(region); i++ {
+		if c := region[i]; !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // Region reads AWS_REGION, then AWS_DEFAULT_REGION; empty if neither is set.

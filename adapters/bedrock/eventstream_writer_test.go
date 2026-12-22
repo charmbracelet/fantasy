@@ -6,9 +6,13 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
+
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/converse"
 )
 
 type eventStreamWriterEvent struct {
@@ -135,10 +139,91 @@ func TestEventStreamWriterBackToBack(t *testing.T) {
 	}
 }
 
+// TestEventStreamWriterWriteExceptionRoundTrip: WriteException frames an
+// exception message, which the Converse stream reader (the same decoder
+// converseEvents builds) reads back as an exception frame and classifies
+// by its :exception-type. Before, the writer could only frame events, so
+// a Converse server could not end a stream with an exception.
+func TestEventStreamWriterWriteExceptionRoundTrip(t *testing.T) {
+	const payload = `{"message":"Too many requests, please wait before trying again."}`
+	var wire bytes.Buffer
+	w := NewEventStreamWriter(&wire)
+	if err := w.WriteException("throttlingException", []byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	// On the wire it is an exception frame, not an event.
+	f := frames{r: bytes.NewReader(wire.Bytes())}
+	if !f.next() {
+		t.Fatalf("reader rejected the exception frame: %v", f.err)
+	}
+	for name, want := range map[string]string{
+		":message-type":   "exception",
+		":exception-type": "throttlingException",
+		":content-type":   "application/json",
+	} {
+		if got := string(f.header(name)); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if got := f.header(":event-type"); got != nil {
+		t.Errorf("exception frame carries :event-type %q", got)
+	}
+	if string(f.payload) != payload {
+		t.Errorf("payload %s", f.payload)
+	}
+	if f.next() || !errors.Is(f.err, io.EOF) {
+		t.Fatalf("extra frame or error: %v", f.err)
+	}
+
+	// The Converse reader ends the stream with the classified error.
+	d := converseEvents(&http.Response{Body: io.NopCloser(bytes.NewReader(wire.Bytes()))}).(*decoder)
+	if d.Next() {
+		t.Fatalf("exception frame decoded as event %q", d.Event())
+	}
+	fe, ok := errors.AsType[*fantasy.Error](d.Err())
+	if !ok || fe.Kind != fantasy.ErrRateLimit || fe.Code != "throttlingException" ||
+		fe.API != converse.API || fe.Message != "Too many requests, please wait before trying again." {
+		t.Fatalf("exception read back as %#v", d.Err())
+	}
+}
+
+// TestEventStreamWriterExceptionAfterEvent: an exception can follow events
+// in one stream, and the reader yields the events before it.
+func TestEventStreamWriterExceptionAfterEvent(t *testing.T) {
+	var wire bytes.Buffer
+	w := NewEventStreamWriter(&wire)
+	if err := w.Write("messageStart", []byte(`{"role":"assistant"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteException("validationException", []byte(`{"message":"bad"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	d := newDecoder(bytes.NewReader(wire.Bytes()), converse.API)
+	d.raw = true
+	var events []string
+	for d.Next() {
+		events = append(events, string(d.Event()))
+	}
+	if strings.Join(events, ",") != "messageStart" {
+		t.Fatalf("events %q", events)
+	}
+	fe, ok := errors.AsType[*fantasy.Error](d.Err())
+	if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.Code != "validationException" {
+		t.Fatalf("exception read back as %v", d.Err())
+	}
+}
+
 func TestEventStreamWriterBoundsAndValidation(t *testing.T) {
 	// The reader's 16 MiB ceiling is below uint32's limit. Checking sizes as
 	// uint64 before converting also rejects inputs beyond the 32-bit format.
-	if _, _, err := eventStreamFrameSize(1, uint64(math.MaxUint32)+1); err == nil {
+	if _, _, err := eventStreamFrameSize(":event-type", "event", 1, uint64(math.MaxUint32)+1); err == nil {
 		t.Fatal("frame size wrapped for a payload beyond uint32")
 	}
 
@@ -153,6 +238,14 @@ func TestEventStreamWriterBoundsAndValidation(t *testing.T) {
 	for _, eventType := range []string{"caf\u00e9", "event\u0080", string([]byte{0xff})} {
 		if err := w.Write(eventType, nil); err == nil {
 			t.Errorf("non-ASCII event type %q was accepted", eventType)
+		}
+	}
+	if err := w.WriteException(strings.Repeat("x", 1<<16), nil); err == nil {
+		t.Fatal("oversized exception type was accepted")
+	}
+	for _, exceptionType := range []string{"caf\u00e9", "exception\u0080", string([]byte{0xff})} {
+		if err := w.WriteException(exceptionType, nil); err == nil {
+			t.Errorf("non-ASCII exception type %q was accepted", exceptionType)
 		}
 	}
 	if wire.Len() != 0 {
@@ -187,6 +280,9 @@ func TestEventStreamWriterWriteErrorIsSticky(t *testing.T) {
 	}
 	if err := w.Write("next", nil); !errors.Is(err, want) {
 		t.Fatalf("Write after failure = %v, want sticky %v", err, want)
+	}
+	if err := w.WriteException("throttlingException", nil); !errors.Is(err, want) {
+		t.Fatalf("WriteException after failure = %v, want sticky %v", err, want)
 	}
 	if err := w.Flush(); !errors.Is(err, want) {
 		t.Fatalf("Flush after failure = %v, want sticky %v", err, want)

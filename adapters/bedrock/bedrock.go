@@ -13,7 +13,7 @@
 //
 // Every constructor takes a transport.Authorizer. A Bedrock API key (the
 // AWS_BEARER_TOKEN_BEDROCK variable) is transport.Bearer(key); SigV4 with
-// the AWS credential chain lives in the separate awsauth module, which
+// the AWS credential chain lives in the optional awsauth package, which
 // also picks up the key. Errors report the wire API ("messages",
 // "converse", ...) in fantasy.Error.API, never "bedrock".
 //

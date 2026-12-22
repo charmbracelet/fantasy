@@ -2,6 +2,7 @@ package bedrock
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -51,6 +52,40 @@ func TestBaseURL(t *testing.T) {
 	} {
 		if got := BaseURL(region); got != want {
 			t.Errorf("BaseURL(%q) = %q", region, got)
+		}
+	}
+}
+
+// TestBaseURLRejectsInvalidRegion: a region that is not an AWS region name
+// must not become part of a host or URL. Before, BaseURL("evil.com/")
+// returned https://bedrock-runtime.evil.com/.amazonaws.com, and
+// "us-east-1?x=" added a query to the URL.
+func TestBaseURLRejectsInvalidRegion(t *testing.T) {
+	for _, region := range []string{
+		"evil.com/", "us-east-1?x=", "us-east-1#x", "us-east-1%2F", "us-east-1\\x",
+		"-us-east-1", "us-east-1-", "US-EAST-1", "us east-1", "us_east-1", "us-east-1\n",
+	} {
+		if got := BaseURL(region); got != "" {
+			t.Errorf("BaseURL(%q) = %q, want \"\"", region, got)
+		}
+	}
+}
+
+// TestInvalidRegionFailsBeforeSend: a constructor given an invalid region
+// fails the request as ErrInvalidRequest before anything is sent, rather
+// than sending it (with its credentials) to a host built from the region.
+func TestInvalidRegionFailsBeforeSend(t *testing.T) {
+	for _, region := range []string{"evil.com/", "us-east-1?x="} {
+		sent := false
+		c := NewMessages(region, transport.Bearer("k"))
+		c.Transport.HTTP = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			sent = true
+			return nil, errors.New("sent")
+		})}
+		_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{Model: "m", MaxTokens: 1, Messages: []fantasy.Message{fantasy.User("hi")}})
+		fe, ok := errors.AsType[*fantasy.Error](err)
+		if !ok || fe.Kind != fantasy.ErrInvalidRequest || sent {
+			t.Errorf("BaseURL(%q): sent %v, err %v", region, sent, err)
 		}
 	}
 }

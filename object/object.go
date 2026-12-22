@@ -191,10 +191,10 @@ type Result[T any] struct {
 // not produce an acceptable object. [Error] says why.
 var ErrNoObject = errors.New("object: no object generated")
 
-// ErrTruncated is the Cause of a reply cut off by the token limit that is
-// not a complete object. Such a reply is never repaired or retried: the
-// same request would be cut off again.
-var ErrTruncated = errors.New("object: reply cut off by the token limit")
+// ErrTruncated is fantasy.ErrTruncated: the Cause of a reply cut off by the
+// token limit that is not a complete object. Such a reply is never repaired
+// or retried: the same request would be cut off again.
+var ErrTruncated = fantasy.ErrTruncated
 
 // Error is the failure of a call. errors.Is(err, ErrNoObject) holds for
 // every Error; Cause is the specific reason (the last attempt's), found

@@ -29,6 +29,53 @@ type Auth struct {
 
 	lazy     *lazyAuth
 	resolved atomic.Pointer[Auth]
+
+	// Neither oauth2 nor the credential search takes a context, so callers
+	// share one fetch and each waits under its own.
+	token  flight[string]
+	source flight[*Auth]
+}
+
+// flight runs one blocking fetch at a time for every caller that wants it.
+type flight[T any] struct {
+	mu  sync.Mutex
+	cur *fetch[T]
+}
+
+type fetch[T any] struct {
+	done chan struct{}
+	v    T
+	err  error
+}
+
+// do returns f's result, joining the fetch in progress if there is one, or
+// ctx's error if ctx ends first. An abandoned fetch runs on for the next
+// caller, so a stalled server holds one goroutine, not one per request.
+func (s *flight[T]) do(ctx context.Context, f func() (T, error)) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	s.mu.Lock()
+	c := s.cur
+	if c == nil {
+		c = &fetch[T]{done: make(chan struct{})}
+		s.cur = c
+		go func() {
+			c.v, c.err = f()
+			s.mu.Lock()
+			s.cur = nil
+			s.mu.Unlock()
+			close(c.done)
+		}()
+	}
+	s.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.v, c.err
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
 }
 
 // lazyAuth holds the refresh context Lazy keeps and the mutex that
@@ -83,17 +130,23 @@ func New(ts oauth2.TokenSource) *Auth { return &Auth{ts: oauth2.ReuseTokenSource
 // which may be empty when the credentials do not name one. The id comes
 // from the atomically published resolved credentials, never from a write
 // to a.ProjectID, so it is safe to call concurrently with Token and
-// Authorize.
-func (a *Auth) Project(context.Context) (string, error) {
-	r, err := a.resolve()
+// Authorize. It returns ctx's error as soon as ctx ends.
+func (a *Auth) Project(ctx context.Context) (string, error) {
+	r, err := a.source.do(ctx, a.resolve)
 	if err != nil {
 		return "", err
 	}
 	return r.ProjectID, nil
 }
 
-// Token returns a current access token; it is a vertex.TokenFunc.
-func (a *Auth) Token(context.Context) (string, error) {
+// Token returns a current access token; it is a vertex.TokenFunc. It
+// returns ctx's error as soon as ctx ends, even while the credential search
+// or the token server is stalled.
+func (a *Auth) Token(ctx context.Context) (string, error) {
+	return a.token.do(ctx, a.fetchToken)
+}
+
+func (a *Auth) fetchToken() (string, error) {
 	r, err := a.resolve()
 	if err != nil {
 		return "", err

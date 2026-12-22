@@ -45,14 +45,14 @@ func (b *batch) repair(ctx context.Context, i int) (*Tool, error) {
 	return t, nil
 }
 
-// recordCalls rewrites calls in the last assistant message, so history
+// recordCalls rewrites calls in the assistant message that made them, so history
 // shows what ran: what is "repaired" or "rewritten". Parts are copied:
 // earlier responses keep theirs.
 func (s *State) recordCalls(calls []fantasy.ToolCall, what string) error {
 	if len(calls) == 0 {
 		return nil
 	}
-	ai := s.lastAssistant()
+	ai := s.caller(func(id string) bool { return id == calls[0].ID })
 	if ai < 0 {
 		return fmt.Errorf("agent: %s calls but no assistant message", what)
 	}

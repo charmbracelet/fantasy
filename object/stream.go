@@ -167,8 +167,9 @@ const partialAlways = 4096
 // half-written string or number. A value is yielded only when its JSON
 // differs from the last one's. Of a large document (over 4 KiB) it yields
 // only each 25% of growth, and the final state, so a stream of many small
-// deltas costs a linear, not quadratic, amount of decoding. After a retry
-// the partials start over.
+// deltas costs a linear, not quadratic, amount of decoding. After a retry,
+// or a model restarting its response (a second EventStart), the partials
+// start over.
 //
 // Failures are yielded as (zero, err), not dropped: a reply that cannot
 // be folded into an object, a partial that does not decode into T, and an
@@ -281,6 +282,10 @@ func (f *fold) begin(mode Mode) {
 }
 
 func (f *fold) add(ev fantasy.Event) item {
+	if ev.Kind == fantasy.EventStart {
+		// The model may restart its response within an attempt.
+		f.begin(f.mode)
+	}
 	it := item{ev: ev, restart: f.restart}
 	f.restart = false
 	var delta string

@@ -165,6 +165,12 @@ func (d *decoder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // encoding returns the single encoding r's body carries, or false for
 // encodings (and chains) this middleware leaves alone.
 func encoding(r *http.Request) (string, bool) {
+	// Repeated lines mean the same as one comma-separated line (RFC 9110
+	// 5.3): join them, for next too, so a chain is never read as its first
+	// coding.
+	if v := r.Header.Values("Content-Encoding"); len(v) > 1 {
+		r.Header.Set("Content-Encoding", strings.Join(v, ", "))
+	}
 	v := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
 	switch v {
 	case "", "identity":

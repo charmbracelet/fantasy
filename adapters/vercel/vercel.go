@@ -42,12 +42,12 @@ func New(apiKey string) *chatcompletions.Client {
 // the part of a Producer between the gateway and the model. Other
 // formats pass through as the gateway names them.
 const (
-	FormatAnthropic = gateway.FormatAnthropic // Claude: text with signatures
-	FormatOpenAI    = gateway.FormatOpenAI    // OpenAI: summaries, encrypted items
-	FormatXAI       = gateway.FormatXAI       // xAI: summaries, encrypted items
-	FormatGemini    = gateway.FormatGemini    // Gemini: thought signatures
+	FormatAnthropic = "anthropic-claude-v1" // Claude: text with signatures
+	FormatOpenAI    = "openai-responses-v1" // OpenAI: summaries, encrypted items
+	FormatXAI       = "xai-responses-v1"    // xAI: summaries, encrypted items
+	FormatGemini    = "google-gemini-v1"    // Gemini: thought signatures
 	// FormatUnknown marks reasoning read from the plain reasoning fields.
-	FormatUnknown = gateway.FormatUnknown
+	FormatUnknown = "unknown"
 )
 
 // Producer is the fantasy.Reasoning.Producer of reasoning this gateway

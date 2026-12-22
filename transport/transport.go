@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -166,7 +167,11 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 		pending = req.Body
 		if c.Auth != nil {
 			if err := c.Auth.Authorize(ctx, req, sent); err != nil {
-				return nil, &fantasy.Error{Kind: fantasy.ErrAuth, API: api, Cause: err}
+				kind := fantasy.ErrAuth
+				if ctx.Err() != nil {
+					kind = fantasy.ErrCanceled // credentials were not rejected
+				}
+				return nil, &fantasy.Error{Kind: kind, API: api, Cause: err}
 			}
 		}
 		pending = nil
@@ -269,7 +274,9 @@ func setBody(req *http.Request, b []byte, ref *bodyRef) {
 			return io.NopCloser(bytes.NewReader(b)), nil
 		}
 		ref.n.Add(1)
-		return &refReader{Reader: bytes.NewReader(b), ref: ref}, nil
+		r := &refReader{ref: ref}
+		r.r.Reset(b)
+		return r, nil
 	}
 	req.Body, _ = open()
 	req.GetBody = open
@@ -288,14 +295,31 @@ func (r *bodyRef) drop() {
 	}
 }
 
+// refReader is a request body over the caller's buffer. HTTP/2 may close
+// it while still reading it, so the lock keeps Close from releasing the
+// buffer under a Read, and a Read after Close fails. It has no WriteTo,
+// which would read the buffer outside the lock.
 type refReader struct {
-	*bytes.Reader
+	mu     sync.Mutex
+	r      bytes.Reader
 	ref    *bodyRef
-	closed atomic.Bool
+	closed bool
+}
+
+func (r *refReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0, io.ErrClosedPipe
+	}
+	return r.r.Read(p)
 }
 
 func (r *refReader) Close() error {
-	if !r.closed.Swap(true) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed {
+		r.closed = true
 		r.ref.drop()
 	}
 	return nil

@@ -40,6 +40,7 @@ const (
 // its own slot; the dispatcher reads slots after every worker returned.
 type batch struct {
 	a         *Agent
+	ctx       context.Context    // the caller's
 	calls     []fantasy.ToolCall // as dispatched, after repair and Policy rewrites
 	repaired  []*fantasy.ToolCall
 	rewritten []*fantasy.ToolCall
@@ -78,7 +79,7 @@ func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield fu
 }
 
 func (a *Agent) runToolsMany(ctx context.Context, calls []fantasy.ToolCall, approved []string, yield func(Event) bool) Batch {
-	b := &batch{a: a, approved: approved, calls: make([]fantasy.ToolCall, 0, len(calls))}
+	b := &batch{a: a, ctx: ctx, approved: approved, calls: make([]fantasy.ToolCall, 0, len(calls))}
 	b.calls = append(b.calls, calls...)
 	b.results = make([]fantasy.ToolResult, len(b.calls))
 	b.repaired = make([]*fantasy.ToolCall, len(b.calls))
@@ -169,7 +170,7 @@ func (a *Agent) runToolsMany(ctx context.Context, calls []fantasy.ToolCall, appr
 	// never run on resume.
 	if err := parent.Err(); err != nil {
 		for i, s := range b.slots {
-			if s == slotPending && !yield(b.settle(i, Result{}, contextError(err))) {
+			if s == slotPending && !yield(b.settle(i, Result{}, contextError(parent, err))) {
 				return b.collect(true)
 			}
 		}
@@ -192,7 +193,7 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 	}()
 	c := &b.calls[i]
 	if err := ctx.Err(); err != nil {
-		b.finish(i, Result{}, contextError(err))
+		b.finish(i, Result{}, contextError(ctx, err))
 		return
 	}
 	if t == nil {
@@ -210,7 +211,7 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 		d := p(ctx, *c)
 		stage, name = "tool", c.Name
 		if err := ctx.Err(); err != nil {
-			b.finish(i, Result{}, contextError(err))
+			b.finish(i, Result{}, contextError(ctx, err))
 			return
 		}
 		if d.Halt {
@@ -249,7 +250,7 @@ func (b *batch) run(ctx context.Context, i int, t *Tool, wait, mine, par chan st
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		b.finish(i, Result{}, contextError(err))
+		b.finish(i, Result{}, contextError(ctx, err))
 		return
 	}
 	cctx := withCall(ctx, *c)
@@ -289,12 +290,13 @@ func gate(ctx context.Context, wait chan struct{}) {
 }
 
 // settle records call i's answer and returns its ToolDone. Errors wrapping
-// context.Canceled or context.DeadlineExceeded become typed ErrCanceled.
+// context.Canceled or context.DeadlineExceeded become typed ErrCanceled,
+// except a *fantasy.Error of another kind while the caller's ctx is live.
 func (b *batch) settle(i int, r Result, err error) ToolDone {
 	if r.Halt || err != nil && errors.Is(err, ErrHalt) {
 		b.halt.Store(true)
 	}
-	err = contextError(err)
+	err = contextError(b.ctx, err)
 	c := b.calls[i]
 	b.results[i] = toolResult(c, r, err)
 	b.slots[i] = slotDone
@@ -327,7 +329,7 @@ func (b *batch) collect(canceled bool) Batch {
 		case b.slots[i] == slotPending && !canceled:
 			out.Pending = append(out.Pending, c)
 		default:
-			out.Results = append(out.Results, toolResult(c, Result{}, contextError(context.Canceled)))
+			out.Results = append(out.Results, toolResult(c, Result{}, contextError(b.ctx, context.Canceled)))
 		}
 	}
 	return out

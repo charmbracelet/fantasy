@@ -90,11 +90,12 @@ type Agent struct {
 // pending is not a step.
 func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
-		if !s.acquire() {
+		guard := s.acquire()
+		if guard == nil {
 			yield(nil, ErrBusy)
 			return
 		}
-		defer s.release()
+		defer guard.Store(0)
 		if err := a.validateTools(); err != nil {
 			yield(nil, err)
 			return
@@ -124,7 +125,7 @@ func (a *Agent) Run(ctx context.Context, s *State) iter.Seq2[Event, error] {
 					return
 				}
 				if err := ctx.Err(); err != nil {
-					yield(nil, contextError(err))
+					yield(nil, contextError(ctx, err))
 					return
 				}
 				if b.Halt || len(s.Pending) > 0 {

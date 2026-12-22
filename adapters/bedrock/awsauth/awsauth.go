@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,9 +50,9 @@ type Auth struct {
 }
 
 // lazyAuth holds the inputs Lazy defers until the first request and the
-// mutex that serializes resolution.
+// lock that serializes resolution.
 type lazyAuth struct {
-	mu     sync.Mutex
+	lock   chan struct{} // capacity 1, so a waiter can give up with its ctx
 	o      Config
 	optFns []func(*config.LoadOptions) error
 	load   func(context.Context, Config, ...func(*config.LoadOptions) error) (*Auth, error)
@@ -114,7 +113,8 @@ func Default(ctx context.Context, o Config, optFns ...func(*config.LoadOptions) 
 // agree. A bearer key (AWS_BEARER_TOKEN_BEDROCK or o.APIKey) still
 // short-circuits at construction because reading it costs nothing.
 //
-// Resolution happens once under a mutex; a failure is not cached, so a
+// Resolution happens once, one request at a time; a request waiting for
+// another's load gives up when its ctx ends. A failure is not cached, so a
 // later request retries (for example after `aws sso login`).
 func Lazy(o Config, optFns ...func(*config.LoadOptions) error) *Auth {
 	region := cmp.Or(o.Region, bedrock.Region(), bedrock.DefaultRegion)
@@ -128,6 +128,7 @@ func Lazy(o Config, optFns ...func(*config.LoadOptions) error) *Auth {
 	return &Auth{
 		Region: region,
 		lazy: &lazyAuth{
+			lock:   make(chan struct{}, 1),
 			o:      o,
 			optFns: slices.Clone(optFns),
 			load:   Default,
@@ -194,8 +195,12 @@ func (a *Auth) Authorize(ctx context.Context, req *http.Request, body []byte) er
 // Auth unresolved so the next Authorize retries.
 func (a *Auth) resolve(ctx context.Context) (*Auth, error) {
 	l := a.lazy
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	select {
+	case l.lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-l.lock }()
 	if r := a.resolved.Load(); r != nil {
 		return r, nil
 	}

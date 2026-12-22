@@ -19,9 +19,9 @@ import (
 // copy taken between runs is free at once).
 //
 // While calls are outstanding (Pending is not empty) the app may append
-// messages, but must not edit or remove the assistant message that made
-// the calls: when the last call is answered, the tool message is inserted
-// right after it.
+// messages, assistant ones included, but must not edit or remove the
+// assistant message that made the calls: when the last call is answered,
+// the tool message is inserted right after it.
 type State struct {
 	Messages []fantasy.Message `json:"messages"`
 	// Pending holds the last assistant message's calls that still need an
@@ -54,22 +54,20 @@ type State struct {
 // concurrent first Runs on one fresh State share the same guard.
 var stateRunningMu sync.Mutex
 
-// acquire marks s busy for one Run or Step, reporting false when another
-// already holds it.
-func (s *State) acquire() bool {
+// acquire marks s busy for one Run or Step and returns the guard it took,
+// which the holder clears when done; nil means another already holds it.
+// The holder keeps the guard because the app may replace *s meanwhile.
+func (s *State) acquire() *atomic.Uint32 {
 	stateRunningMu.Lock()
 	if s.running == nil {
 		s.running = new(atomic.Uint32)
 	}
 	r := s.running
 	stateRunningMu.Unlock()
-	return r.CompareAndSwap(0, 1)
-}
-
-func (s *State) release() {
-	if s.running != nil {
-		s.running.Store(0)
+	if !r.CompareAndSwap(0, 1) {
+		return nil
 	}
+	return r
 }
 
 // encodeCache returns s's encode cache, made anew when the app switched to
@@ -88,7 +86,7 @@ func (s *State) Resolve(id string, r Result, err error) error {
 	if i < 0 {
 		return fmt.Errorf("agent: no pending tool call %q", id)
 	}
-	return s.answer([]fantasy.ToolResult{toolResult(s.Pending[i], r, contextError(err))})
+	return s.answer([]fantasy.ToolResult{toolResult(s.Pending[i], r, contextError(context.Background(), err))})
 }
 
 // Approve lets a pending call run: the next Run (or RunTools given
@@ -169,7 +167,7 @@ func (s *State) checkBatch(b Batch) error {
 func (s *State) cancelPending() error {
 	results := make([]fantasy.ToolResult, len(s.Pending))
 	for i, c := range s.Pending {
-		results[i] = toolResult(c, Result{}, contextError(context.Canceled))
+		results[i] = toolResult(c, Result{}, contextError(context.Background(), context.Canceled))
 	}
 	return s.answer(results)
 }
@@ -251,7 +249,7 @@ func (s *State) keepApproved(keep func(id string) bool) {
 
 // flush writes the tool message from Resolved, in call order.
 func (s *State) flush() error {
-	ai := s.lastAssistant()
+	ai := s.caller(func(id string) bool { _, ok := s.Resolved[id]; return ok })
 	if ai < 0 {
 		return fmt.Errorf("agent: tool results but no assistant message")
 	}
@@ -271,7 +269,7 @@ func (s *State) flush() error {
 }
 
 func (s *State) insertToolMessage(results []fantasy.ToolResult) error {
-	ai := s.lastAssistant()
+	ai := s.caller(func(id string) bool { return id == results[0].CallID })
 	if ai < 0 {
 		return fmt.Errorf("agent: tool results but no assistant message")
 	}
@@ -283,10 +281,18 @@ func (s *State) insertToolMessage(results []fantasy.ToolResult) error {
 	return nil
 }
 
-func (s *State) lastAssistant() int {
+// caller returns the index of the last assistant message holding a tool
+// call whose ID has accepts, or -1. That is not always the last assistant
+// message: the app may append others while calls are pending.
+func (s *State) caller(has func(id string) bool) int {
 	for i := len(s.Messages) - 1; i >= 0; i-- {
-		if s.Messages[i].Role == fantasy.RoleAssistant {
-			return i
+		if s.Messages[i].Role != fantasy.RoleAssistant {
+			continue
+		}
+		for _, p := range s.Messages[i].Parts {
+			if p.Kind == fantasy.PartToolCall && p.ToolCall != nil && has(p.ToolCall.ID) {
+				return i
+			}
 		}
 	}
 	return -1

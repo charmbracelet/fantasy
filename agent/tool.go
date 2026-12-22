@@ -64,13 +64,15 @@ func (e *PanicError) Unwrap() error { return ErrPanic }
 
 // contextError turns a context cancellation into a typed fantasy error so
 // errors.Is(err, fantasy.ErrCanceled) and fantasy.KindOf agree. Other
-// errors pass through unchanged.
-func contextError(err error) error {
+// errors pass through unchanged, as does a *fantasy.Error of another kind
+// while ctx is live: an http.Client.Timeout also matches
+// context.DeadlineExceeded, and nobody canceled anything.
+func contextError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		if e, ok := errors.AsType[*fantasy.Error](err); ok && e.Kind == fantasy.ErrCanceled {
+		if e, ok := errors.AsType[*fantasy.Error](err); ok && (e.Kind == fantasy.ErrCanceled || ctx.Err() == nil) {
 			return err
 		}
 		return &fantasy.Error{Kind: fantasy.ErrCanceled, Cause: err}

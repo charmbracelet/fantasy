@@ -109,10 +109,17 @@ func parseSFHash(v string) (h [sha256.Size]byte, ttl time.Duration, err error) {
 	if len(item) < 2 || item[0] != ':' || item[len(item)-1] != ':' {
 		return h, 0, errBadField
 	}
-	n, err := base64.StdEncoding.Decode(h[:], []byte(item[1:len(item)-1]))
-	if err != nil || n != sha256.Size || base64.StdEncoding.EncodedLen(n) != len(item)-2 {
+	// Decode does not bound its output, so the length is checked first; 44
+	// characters without padding still decode to 33 bytes, hence buf.
+	if len(item)-2 != base64.StdEncoding.EncodedLen(sha256.Size) {
 		return h, 0, errBadField
 	}
+	var buf [sha256.Size + 1]byte
+	n, err := base64.StdEncoding.Decode(buf[:], []byte(item[1:len(item)-1]))
+	if err != nil || n != sha256.Size {
+		return h, 0, errBadField
+	}
+	copy(h[:], buf[:])
 	for p := range strings.SplitSeq(params, ";") {
 		k, val, _ := strings.Cut(strings.TrimSpace(p), "=")
 		if k == "ttl" {

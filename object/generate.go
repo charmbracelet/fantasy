@@ -362,22 +362,36 @@ func (d *driver) feedback(reply fantasy.Message, cause error) {
 // The response holds what arrived, whatever the error.
 func (d *driver) call(ctx context.Context, req *fantasy.Request) (*fantasy.Response, error) {
 	var acc fantasy.Accumulator
+	// banked is the usage of responses a later EventStart replaced.
+	var banked fantasy.Usage
+	started := false
+	response := func() *fantasy.Response {
+		resp := acc.Response()
+		resp.Usage = banked.Add(resp.Usage)
+		return resp
+	}
 	for ev, err := range d.m.Stream(ctx, req) {
 		if err != nil {
 			if d.fault != nil {
 				d.fault(err)
 			}
-			return acc.Response(), err
+			return response(), err
+		}
+		if ev.Kind == fantasy.EventStart {
+			if started {
+				banked = response().Usage
+			}
+			started = true
 		}
 		acc.Add(ev)
 		if d.event != nil && !d.event(ev) {
-			return acc.Response(), stopped{}
+			return response(), stopped{}
 		}
 	}
 	if !acc.Finished() {
-		return acc.Response(), fantasy.ErrNoFinish
+		return response(), fantasy.ErrNoFinish
 	}
-	return acc.Response(), nil
+	return response(), nil
 }
 
 // request builds the request of one attempt: a clone of the template,

@@ -25,10 +25,11 @@ import (
 // its response itself (a second EventStart) makes Step start over too,
 // with a new ResponseStart, keeping only the last attempt's output.
 func (a *Agent) Step(ctx context.Context, s *State, yield func(Event) bool) (ResponseDone, error) {
-	if !s.acquire() {
+	guard := s.acquire()
+	if guard == nil {
 		return ResponseDone{}, ErrBusy
 	}
-	defer s.release()
+	defer guard.Store(0)
 	if err := a.validateTools(); err != nil {
 		return ResponseDone{}, err
 	}
@@ -59,7 +60,11 @@ func (a *Agent) step(ctx context.Context, s *State, yield func(Event) bool) (Res
 	}
 	for ev, err := range a.Model.Stream(ctx, req) {
 		if err != nil {
-			return ResponseDone{Response: s.addUsage(&acc)}, contextError(err)
+			// With ctx live, a timeout is the model's failure, not a cancel.
+			if ctx.Err() != nil {
+				err = contextError(ctx, err)
+			}
+			return ResponseDone{Response: s.addUsage(&acc)}, err
 		}
 		ok := true
 		switch ev.Kind {

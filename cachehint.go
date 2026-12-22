@@ -20,6 +20,11 @@ import (
 // has a hint keeps it. It adds at most two breakpoints; the Messages API
 // allows four per request. The caller's request and history are not
 // touched. APIs without explicit breakpoints ignore the marks.
+//
+// A hint already there keeps its own TTL, so a request can end up mixing
+// TTLs. The Messages API requires longer TTLs to come before shorter ones
+// (in the order tools, system, messages) and rejects a request otherwise: a
+// 1h ttl here after a 5m hint of the caller's is such a request.
 func CacheConversation(ttl time.Duration) Middleware {
 	return Rewrite(func(_ context.Context, r *Request) (*Request, error) {
 		r.System, _ = cacheLast(r.System, ttl)

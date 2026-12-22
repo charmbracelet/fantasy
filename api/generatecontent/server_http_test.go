@@ -249,3 +249,25 @@ func TestDropUnmodeledRawConfig(t *testing.T) {
 		t.Errorf("forwards %s, %v", body, err)
 	}
 }
+
+// TestWriteStreamInvalidEventAfterOutput: an event that breaks the stream
+// contract once output is out still ends the reply with an error frame, and
+// the array framing is closed.
+func TestWriteStreamInvalidEventAfterOutput(t *testing.T) {
+	evs := append(httpEvents()[:5:5], httpEvents()[3], httpEvents()[7]) // the part starts twice
+	for _, array := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		resp, err := WriteStream(w, httpStream(nil, evs...), EncodeOptions{JSONArray: array})
+		if fantasy.KindOf(err) != fantasy.ErrInvalidRequest || resp == nil || resp.Usage != (fantasy.Usage{InputTokens: 10}) {
+			t.Errorf("array=%v: returned %+v, %v", array, resp, err)
+		}
+		body := w.Body.String()
+		hello, failed := strings.Index(body, "hello"), strings.Index(body, `"error"`)
+		if w.Code != 200 || hello < 0 || failed < hello {
+			t.Errorf("array=%v: %d, no error frame after the output:\n%s", array, w.Code, body)
+		}
+		if v := jsontext.Value(body); array && (v.Kind() != '[' || !v.IsValid()) {
+			t.Errorf("the array is not closed:\n%s", body)
+		}
+	}
+}

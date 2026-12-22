@@ -37,10 +37,11 @@ import (
 // the stream's framing, and closes it. An event that breaks the stream
 // contract (EventStart twice, a part started or ended twice, a delta before
 // its part's start or after its end, a delta of another kind than its part)
-// is an invalid event: it fails the stream. EventFinish and Fail end the
-// stream too, and after any of them Event and Fail return an error without
-// writing. A write that fails (a client gone) is returned and fails the
-// stream.
+// is an invalid event, and it is sticky: Event then returns that error
+// without writing, and only Fail still writes, ending the stream on the
+// wire. EventFinish and Fail end the stream, and after either of them Event
+// and Fail return an error without writing. A write that fails (a client
+// gone) is returned and fails the stream.
 type StreamEncoder struct {
 	opts  EncodeOptions
 	w     io.Writer
@@ -56,10 +57,11 @@ type StreamEncoder struct {
 	truncated bool
 	// started marks EventStart seen: it comes first and once.
 	started bool
-	// state is the stream's terminal state, once EventFinish or Fail ended it.
-	// An invalid event also ends it (see invalid): the stream contract
-	// ends the stream on an error, so nothing more is written.
-	state servercodec.State
+	// state is the stream's terminal state, once EventFinish or Fail ended
+	// it; broken holds the error of an invalid event (see invalid), which
+	// Event returns until Fail writes the error chunk.
+	state  servercodec.State
+	broken error
 	// arrayOpen marks the array's bracket written, with JSONArray.
 	arrayOpen bool
 	// chunkEnc builds every chunk's JSON: the encoder is kept, not made
@@ -104,11 +106,12 @@ func (e *StreamEncoder) start(info *fantasy.ResponseInfo) error {
 	return nil
 }
 
-// invalid fails the stream on an event that breaks the stream contract
-// and returns the error: the failure is sticky, as after Fail.
+// invalid breaks the stream on an event that breaks the stream contract and
+// returns the error. It is sticky: Event refuses everything after it. Fail
+// still writes, being how the broken stream ends on the wire.
 func (e *StreamEncoder) invalid(msg string) error {
-	e.state = servercodec.Failed
-	return invalid("events", msg)
+	e.broken = invalid("events", msg)
+	return e.broken
 }
 
 // ended reports a stream that already ended, by a failure or its finish.
@@ -116,6 +119,9 @@ func (e *StreamEncoder) ended() error { return e.state.Err(API) }
 
 // Event writes one fantasy event, or records usage for the next chunk.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
+	if e.broken != nil {
+		return e.broken
+	}
 	if err := e.ended(); err != nil {
 		return err
 	}

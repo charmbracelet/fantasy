@@ -215,3 +215,21 @@ func TestDropUnmodeledKeepsBuiltinTools(t *testing.T) {
 		t.Errorf("options %+v", o)
 	}
 }
+
+// TestWriteStreamInvalidEventAfterOutput: an event that breaks the stream
+// once output is out still ends the reply with response.failed.
+func TestWriteStreamInvalidEventAfterOutput(t *testing.T) {
+	bad := fantasy.TextPart("hello")
+	bad.Annotations = []fantasy.Annotation{{Producer: fantasy.ProducerOf(API, "upstream"), Type: "url_citation", Raw: jsontext.Value(`{`)}}
+	evs := append(httpEvents()[:5:5], fantasy.Event{Kind: fantasy.EventPartEnd, Part: &bad}, httpEvents()[7])
+	w := httptest.NewRecorder()
+	resp, err := WriteStream(w, httpStream(nil, evs...), EncodeOptions{})
+	if fantasy.KindOf(err) != fantasy.ErrInvalidRequest || resp == nil || resp.Usage != (fantasy.Usage{InputTokens: 10}) {
+		t.Errorf("returned %+v, %v", resp, err)
+	}
+	body := w.Body.String()
+	hello, failed := strings.Index(body, "hello"), strings.Index(body, `"type":"response.failed"`)
+	if w.Code != 200 || hello < 0 || failed < hello || strings.Contains(body, "response.completed") {
+		t.Errorf("%d, want response.failed after the output:\n%s", w.Code, body)
+	}
+}

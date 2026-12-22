@@ -233,4 +233,76 @@ func TestCacheConversation(t *testing.T) {
 	if got := s.reqs[0].Messages[0].Parts[0].Cache.TTL; got != time.Minute {
 		t.Errorf("a hint the caller set became %v", got)
 	}
+
+	// An earlier hint keeps its TTL beside the longer one added here, which
+	// is the mix the CacheConversation doc warns about.
+	s = &script{attempts: [][]step{finishSteps()}}
+	if _, err := drain(CacheConversation(time.Hour)(s), t.Context(), &Request{System: []Part{hinted}, Messages: []Message{User("hi")}}); err != nil {
+		t.Fatal(err)
+	}
+	if sys, last := s.reqs[0].System[0].Cache.TTL, s.reqs[0].Messages[0].Parts[0].Cache.TTL; sys != time.Minute || last != time.Hour {
+		t.Errorf("ttls %v and %v", sys, last)
+	}
+}
+
+// A stream that ends with nothing to show, and neither an error nor a
+// finish, is a failed call.
+func TestEmptyStreamFails(t *testing.T) {
+	usage := step{ev: Event{Kind: EventUsage, Usage: &Usage{InputTokens: 7}}}
+	for name, steps := range map[string][]step{
+		"nothing":         {},
+		"keepalive":       {ev(EventKeepalive)},
+		"start and usage": {ev(EventStart), usage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			empty := &script{attempts: [][]step{steps}}
+			next := &script{attempts: [][]step{finishSteps()}}
+			kinds, err := drain(Fallback(empty, next), t.Context(), &Request{})
+			kinds = slices.DeleteFunc(kinds, func(k EventKind) bool { return k == EventKeepalive })
+			want := []EventKind{EventStart, EventPartStart, EventTextDelta, EventPartEnd, EventFinish}
+			if err != nil || !slices.Equal(kinds, want) || empty.calls() != 1 || next.calls() != 1 {
+				t.Errorf("Fallback: %v, %v, calls %d and %d", kinds, err, empty.calls(), next.calls())
+			}
+
+			_, err = Generate(t.Context(), Fallback(empty), &Request{})
+			if !errors.Is(err, ErrNoFinish) || KindOf(err) != ErrTransient {
+				t.Errorf("alone: %v", err)
+			}
+			if e, ok := errors.AsType[*Error](err); !ok || e.API != "fake" {
+				t.Errorf("alone: %+v", e)
+			}
+
+			retried := &script{attempts: [][]step{steps, finishSteps()}}
+			if _, err := Generate(t.Context(), WithRetry(fast)(retried), &Request{}); err != nil || retried.calls() != 2 {
+				t.Errorf("WithRetry: %v, %d calls", err, retried.calls())
+			}
+		})
+	}
+}
+
+func TestComposeNil(t *testing.T) {
+	keep := func(_ context.Context, r *Request) (*Request, error) { return r, nil }
+	if m := Rewrite(keep)(nil); m != nil {
+		t.Errorf("Rewrite of nil: %#v", m)
+	}
+	if m := At(nil, "x"); m != nil {
+		t.Errorf("At of nil: %#v", m)
+	}
+	s := &script{attempts: [][]step{finishSteps()}}
+	if _, err := drain(Fallback(At(nil, "x"), s), t.Context(), &Request{Model: "m"}); err != nil || s.calls() != 1 || s.reqs[0].Model != "m" {
+		t.Errorf("Fallback past a nil model: %v, %d calls", err, s.calls())
+	}
+
+	s = &script{attempts: [][]step{finishSteps()}}
+	called := false
+	rewrite := Rewrite(func(_ context.Context, r *Request) (*Request, error) { called = true; return r, nil })(s)
+	for _, m := range []Model{rewrite, At(s, "x")} {
+		kinds, err := drain(m, t.Context(), nil)
+		if KindOf(err) != ErrInvalidRequest || len(kinds) != 0 {
+			t.Errorf("nil request: %v after %v", err, kinds)
+		}
+	}
+	if called || s.calls() != 0 {
+		t.Errorf("a nil request reached fn (%v) or the model (%d calls)", called, s.calls())
+	}
 }

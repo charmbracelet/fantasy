@@ -181,12 +181,18 @@ func Reasoning(m catwalk.Model) (fantasy.ReasoningConfig, bool) {
 // their own rates and the rest of the input at the input rate. Reasoning
 // tokens are part of the output.
 //
+// A negative token count, which only a broken upstream reports, is counted as
+// zero, so it never lowers the cost.
+//
 // The catalog leaves a cache rate at zero when the provider does not price
 // that kind separately, so those tokens cost what ordinary input does. A
 // model with no prices at all costs 0. This is an estimate from list
 // prices; when the API reports what it charged, Usage.CostUSD is the truth.
 func Cost(m catwalk.Model, u fantasy.Usage) float64 {
 	p := m.Pricing
+	// Clamped first: a negative cache count would also inflate the fresh input.
+	u.InputTokens, u.OutputTokens = max(u.InputTokens, 0), max(u.OutputTokens, 0)
+	u.CacheReadTokens, u.CacheWriteTokens = max(u.CacheReadTokens, 0), max(u.CacheWriteTokens, 0)
 	return (float64(u.FreshInputTokens())*p.Input +
 		float64(u.CacheReadTokens)*cmp.Or(p.CacheHit, p.Input) +
 		float64(u.CacheWriteTokens)*cmp.Or(p.CacheCreate, p.Input) +

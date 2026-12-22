@@ -88,6 +88,9 @@ func (e *RetryError) Unwrap() error { return e.Err }
 // last error is returned wrapped in *RetryError (Unwrap exposes it, so
 // KindOf and RetryAfter still work); a single attempt returns it bare.
 //
+// A stream that ends before output with neither an error nor EventFinish is
+// a failed attempt too: an ErrTransient Error wrapping ErrNoFinish.
+//
 // It never retries after output, whatever the hook says: a refusal
 // (EventFinish with FinishContentFilter) or an error mid-response has
 // already reached the caller, so redoing the step is the app's call.
@@ -176,7 +179,9 @@ func attempt(ctx context.Context, m Model, req *Request, yield func(Event, error
 		}
 	}
 	if !started {
-		h.flush(yield)
+		// Nothing came but perhaps a start and usage, with no error and no
+		// finish: the call failed, and another can still answer it.
+		return h.usage, &Error{Kind: ErrTransient, API: Describe(m).API, Message: "stream ended without finish", Cause: ErrNoFinish}
 	}
 	return Usage{}, nil
 }
@@ -185,7 +190,8 @@ func attempt(ctx context.Context, m Model, req *Request, yield func(Event, error
 // and, when that call fails before output, to the next, until one answers.
 // Any failure moves on, since another model may well take what one refuses
 // (a context overflow, a missing model), except when ctx has ended: then
-// the error is returned at once. Once a part starts, a later error ends
+// the error is returned at once. A stream that ends before output without
+// EventFinish has failed too (ErrNoFinish). Once a part starts, a later error ends
 // the stream as is, by the same rule as WithRetry, so callers never see a
 // response restart; what a failed model reported before output, usage
 // included, is dropped.

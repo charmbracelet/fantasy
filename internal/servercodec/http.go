@@ -30,7 +30,9 @@ type Encoder interface {
 // writeErr, which answers with a real status, and WriteStream returns nil
 // and the error. A second EventStart before output replaces the first and
 // drops its usage, as in fantasy.Accumulator. EventKeepalive is dropped
-// until output, since writing one would commit the 200.
+// until output, since writing one would commit the 200. A second EventStart
+// after output restarts the response's parts, but the usage already reported
+// stays in the response returned, since the upstream bills it.
 //
 // The first output commits status 200 with contentType. An error after that,
 // of the stream or of the encoder, ends the reply through Encoder.Fail. A
@@ -42,11 +44,25 @@ func WriteStream(w http.ResponseWriter, contentType string, stream iter.Seq2[fan
 		enc Encoder // nil until the first output
 		h   held
 		acc fantasy.Accumulator
+		// banked is the usage of responses a later EventStart replaced.
+		banked  fantasy.Usage
+		started bool
 	)
 	send := func(ev fantasy.Event) error {
+		if ev.Kind == fantasy.EventStart {
+			if started {
+				banked = banked.Add(acc.Response().Usage)
+			}
+			started = true
+		}
 		// Counted even when the write fails: the upstream produced it.
 		acc.Add(ev)
 		return enc.Event(ev)
+	}
+	billed := func() *fantasy.Response {
+		resp := acc.Response()
+		resp.Usage = banked.Add(resp.Usage)
+		return resp
 	}
 	fail := func(err error) (*fantasy.Response, error) {
 		if enc == nil {
@@ -56,7 +72,7 @@ func WriteStream(w http.ResponseWriter, contentType string, stream iter.Seq2[fan
 		// Its own error is a client that is gone or an encoder that already
 		// ended; err is what the caller has to know.
 		_ = enc.Fail(err)
-		return acc.Response(), err
+		return billed(), err
 	}
 	for ev, err := range stream {
 		if err != nil {
@@ -84,7 +100,7 @@ func WriteStream(w http.ResponseWriter, contentType string, stream iter.Seq2[fan
 	if !acc.Finished() {
 		return fail(fantasy.ErrNoFinish)
 	}
-	return acc.Response(), nil
+	return billed(), nil
 }
 
 // held is what a stream sent before its first output. Usage is merged into a

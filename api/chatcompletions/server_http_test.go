@@ -3,6 +3,7 @@ package chatcompletions
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"iter"
 	"net/http/httptest"
 	"reflect"
@@ -215,5 +216,43 @@ func TestWriteStreamUsageExtraFails(t *testing.T) {
 	}
 	if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, `"error"`) || !strings.HasSuffix(body, "data: [DONE]\n\n") {
 		t.Errorf("%d body:\n%s", w.Code, body)
+	}
+}
+
+// TestDecodeUser: user is modeled, so a gateway that drops what it does not
+// model still forwards it.
+func TestDecodeUser(t *testing.T) {
+	decode := func(user string) (*Decoded, error) {
+		return DecodeRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"user":` + user + `}`))
+	}
+	d, err := decode(`"u1"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Unmodeled(); got != nil {
+		t.Errorf("Unmodeled() = %q", got)
+	}
+	d.DropUnmodeled()
+	if o, _ := fantasy.OptionFor[*Options](d.Request); o == nil || o.User != "u1" {
+		t.Fatalf("options %+v, want User u1", o)
+	}
+	w, err := NewRequest(d.Request, nil)
+	if err != nil || w.User != "u1" {
+		t.Errorf("forwards %+v, %v", w, err)
+	}
+
+	d, err = decode(`null`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := fantasy.OptionFor[*Options](d.Request); o == nil || o.User != "" || o.Extra != nil {
+		t.Errorf("null user: options %+v", o)
+	}
+	for _, bad := range []string{`1`, `true`, `{}`, `["u1"]`} {
+		_, err := decode(bad)
+		fe, ok := errors.AsType[*fantasy.Error](err)
+		if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.Param != "user" {
+			t.Errorf("user %s: %v, want an invalid request at user", bad, err)
+		}
 	}
 }

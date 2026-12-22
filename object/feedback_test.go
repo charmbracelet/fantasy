@@ -202,4 +202,48 @@ func TestTypeValidates(t *testing.T) {
 	if e := asError(t, err); !strings.Contains(e.Cause.Error(), "n is zero") {
 		t.Error(err)
 	}
+
+	// A pointer type has its method on the value, not on *T.
+	testPointerValidates[*span](t, "from is after to", `{"from":2,"to":1}`, `{"from":1,"to":2}`,
+		`{"type":["object","null"],"properties":{"from":{"type":"integer"},"to":{"type":"integer"}}}`)
+	testPointerValidates[*valueSpan](t, "n is zero", `{"n":0}`, `{"n":1}`,
+		`{"type":["object","null"],"properties":{"n":{"type":"integer"}}}`)
+}
+
+// testPointerValidates checks a pointer T: its Validate refuses bad and
+// takes good, and a null reply runs only Call.Validate.
+func testPointerValidates[T interface {
+	comparable
+	Validate() error
+}](t *testing.T, why, bad, good, nullable string) {
+	t.Helper()
+	var zero T
+	c := Call{Request: template(), Mode: ModeNative, Retries: 1}
+	var reqs []fantasy.Request
+	res, err := Generate[T](t.Context(), learner(why, textTurn(bad), textTurn(good), &reqs), c)
+	if err != nil || res.Object == zero || res.Object.Validate() != nil || res.Attempts != 2 {
+		t.Fatalf("Generate[%T]: %+v, %v", zero, res, err)
+	}
+	reqs = nil
+	res, err = Stream[T](t.Context(), learner(why, textTurn(bad), textTurn(good), &reqs), c).Result()
+	if err != nil || res.Object == zero || res.Attempts != 2 {
+		t.Fatalf("Stream[%T]: %+v, %v", zero, res, err)
+	}
+	_, err = Generate[T](t.Context(), newFake(textTurn(bad)), Call{Request: template(), Mode: ModeNative})
+	if e := asError(t, err); !strings.Contains(e.Cause.Error(), why) {
+		t.Errorf("%T: %v", zero, err)
+	}
+
+	// The derived schema refuses null outright.
+	_, err = Generate[T](t.Context(), newFake(textTurn(`null`)), Call{Request: template(), Mode: ModeNative})
+	if e := asError(t, err); !strings.Contains(e.Cause.Error(), "null") {
+		t.Errorf("%T: %v", zero, err)
+	}
+	// One that allows it leaves a nil pointer, which has nothing to check.
+	seen := 0
+	res, err = Generate[T](t.Context(), newFake(textTurn(`null`)), Call{Request: template(), Mode: ModeNative, Schema: jsontext.Value(nullable),
+		Validate: func(jsontext.Value) error { seen++; return nil }})
+	if err != nil || res.Object != zero || seen != 1 {
+		t.Errorf("%T: null: %+v, %v, Call.Validate ran %d times", zero, res, err, seen)
+	}
 }

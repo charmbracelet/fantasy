@@ -141,10 +141,21 @@ func (t Tool) With(mw ...Middleware) Tool {
 }
 
 // NewTool builds a tool from a typed function. Its schema is generated
-// from In and the call input is decoded into In. The output reaches the
-// model as text: a string as it is, any other type as its JSON, and a
-// Result unchanged. When fn fails, a string or Result it also returns is
-// what the model sees in place of the error; other types are dropped.
+// from In and the call input is decoded into In.
+//
+// The output is chosen by the dynamic type of what fn returns:
+//   - string: the text, as it is. Only the type string itself: a named
+//     string type (type ID string) is any other type, so it is quoted JSON.
+//   - Result: unchanged, its Parts, Meta and Halt included.
+//   - *Result: as the Result it points to; nil is an empty result. Meta
+//     stays with the app, as in a Result.
+//   - any other type: the text of its JSON as encoding/json/v2 writes it, so
+//     a []byte is a base64 string ("" when nil) and a nil pointer, slice or
+//     map is null, [] or {}. Return a Result to send files.
+//
+// When fn fails, a string, Result or *Result it also returns is what the
+// model sees in place of the error; other types are dropped. An empty string,
+// an empty Result and a nil *Result leave the error's own text.
 //
 // Decoding is strict against the generated schema at every
 // level: the input must be a JSON object, null and non-objects are
@@ -184,6 +195,11 @@ func NewTool[In, Out any](name, desc string, fn func(ctx context.Context, in In)
 			return Text(v), err
 		case Result:
 			return v, err
+		case *Result:
+			if v == nil {
+				return Result{}, err
+			}
+			return *v, err
 		}
 		if err != nil {
 			return Result{}, err // a zero Out would hide it from the model

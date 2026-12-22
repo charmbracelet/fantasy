@@ -53,8 +53,9 @@ import (
 // (response.created) it is dropped, so a pre-output keepalive cannot commit
 // the response ahead of a failover. A delta whose kind contradicts its
 // part's kind, or an annotation whose raw JSON is not JSON, is refused with
-// ErrInvalidRequest naming the event; an invalid annotation fails the
-// stream, so it cannot complete a response without the item. EventFinish
+// ErrInvalidRequest naming the event; an invalid annotation is sticky, so
+// that no response completes without the item: Event then returns that
+// error without writing, and only Fail still writes. EventFinish
 // writes the terminal event and ends the stream: after it, as after Fail,
 // Event and Fail return an error without writing. Flush still flushes.
 type StreamEncoder struct {
@@ -65,9 +66,12 @@ type StreamEncoder struct {
 	createdAt int64
 	usage     fantasy.Usage
 	started   bool
-	// state is the stream's terminal state, once EventFinish or Fail ended it.
-	state servercodec.State
-	seq   int
+	// state is the stream's terminal state, once EventFinish or Fail ended
+	// it; broken holds the error of an event that left the reply unable to
+	// finish, which Event returns until Fail writes response.failed.
+	state  servercodec.State
+	broken error
+	seq    int
 	// items maps a fantasy part index to its output item; output indexes
 	// are dense in the order parts start. order lists the part indexes in
 	// part-start order, for flushing held runes at the finish.
@@ -145,6 +149,9 @@ func (e *StreamEncoder) start() error {
 
 // Event writes one fantasy event, or records usage for the finish.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
+	if e.broken != nil {
+		return e.broken
+	}
 	if err := e.ended(); err != nil {
 		return err
 	}
@@ -463,10 +470,10 @@ func (e *StreamEncoder) itemDone(part int) error {
 	if it.kind == fantasy.PartText {
 		for i, a := range it.annots {
 			if !jsontext.Value(a.Raw).IsValid() {
-				// The item cannot be written; fail the stream rather than
+				// The item cannot be written; break the stream rather than
 				// leave the item open for a finish to complete without it.
-				e.state = servercodec.Failed
-				return invalid("events", "annotation for "+EventAnnotationAdded+" is not JSON")
+				e.broken = invalid("events", "annotation for "+EventAnnotationAdded+" is not JSON")
+				return e.broken
 			}
 			if err := e.indexed(it, EventAnnotationAdded, "content_index", func(en *enc, o *jsonw.Obj) {
 				o.Int("annotation_index", int64(i))

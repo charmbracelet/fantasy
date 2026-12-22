@@ -14,7 +14,8 @@
 // A reply is accepted only when it is JSON that decodes strictly: no
 // members the schema does not name, none of its required members missing,
 // no null where the schema does not allow one, then the type's own
-// Validate() error method, if *T has one, and [Call.Validate]. A reply
+// Validate() error method, if *T has one (or T itself, when it is a
+// pointer and the reply is not null), and [Call.Validate]. A reply
 // that is not JSON, or cannot be decoded, is repaired once ([Call.Repair]).
 // A reply that still fails is asked for again when [Call.Retries] allows,
 // with the reply and what was wrong with it added to the conversation.
@@ -159,7 +160,9 @@ type Call struct {
 	// Validate checks the decoded object's JSON, for rules a schema cannot
 	// state. A non-nil error fails the attempt like a malformed reply. When
 	// *T has a Validate() error method, Generate and Stream call it first,
-	// with the same effect; GenerateValue has no T.
+	// with the same effect; a pointer T such as *Dog has its method called
+	// on the decoded pointer, unless the reply was null. GenerateValue has
+	// no T.
 	Validate func(jsontext.Value) error
 }
 

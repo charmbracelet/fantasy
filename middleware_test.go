@@ -181,12 +181,17 @@ func TestRetryHoldsStart(t *testing.T) {
 	if want := []EventKind{EventStart, EventUsage, EventPartStart, EventTextDelta, EventPartEnd, EventFinish}; !slices.Equal(kinds, want) {
 		t.Fatalf("kinds %v, want %v", kinds, want)
 	}
-	// Held events are delivered when the stream ends without output too.
-	for _, steps := range [][]step{{a}, {a, usage(Usage{InputTokens: 1})}, {a, {ev: Event{Kind: EventFinish}}}} {
+	// Held events are delivered ahead of a finish without output.
+	s = &script{attempts: [][]step{{a, {ev: Event{Kind: EventFinish}}}}}
+	if kinds, err := drain(WithRetry(fast)(s), t.Context(), &Request{}); err != nil || !slices.Equal(kinds, []EventKind{EventStart, EventFinish}) {
+		t.Fatalf("kinds %v, err %v", kinds, err)
+	}
+	// Without a finish the attempt failed, and they are discarded with it.
+	for _, steps := range [][]step{{a}, {a, usage(Usage{InputTokens: 1})}} {
 		s = &script{attempts: [][]step{steps}}
 		kinds, err := drain(WithRetry(fast)(s), t.Context(), &Request{})
-		if err != nil || len(kinds) != len(steps) || kinds[0] != EventStart {
-			t.Fatalf("kinds %v, err %v", kinds, err)
+		if !errors.Is(err, ErrNoFinish) || len(kinds) != 0 || s.calls() != 4 {
+			t.Fatalf("kinds %v, err %v, %d calls", kinds, err, s.calls())
 		}
 	}
 }

@@ -95,16 +95,41 @@ func prepare[T any](m fantasy.Model, c Call) (*typed[T], error) {
 		return nil
 	}
 	// t.obj holds the reply being checked by the time Validate runs.
-	if x, ok := any(&t.obj).(interface{ Validate() error }); ok {
-		validate := d.c.Validate
-		d.c.Validate = func(v jsontext.Value) error {
-			if err := x.Validate(); err != nil || validate == nil {
+	validate := d.c.Validate
+	d.c.Validate = func(v jsontext.Value) error {
+		// A method of T, on its value or its pointer, is on &t.obj; a
+		// pointer or interface T has it on the value only.
+		x, ok := any(&t.obj).(validator)
+		if !ok {
+			x = valueValidator(t.obj)
+		}
+		if x != nil {
+			if err := x.Validate(); err != nil {
 				return err
 			}
-			return validate(v)
 		}
+		if validate == nil {
+			return nil
+		}
+		return validate(v)
 	}
 	return t, nil
+}
+
+// validator is an object that checks itself.
+type validator interface{ Validate() error }
+
+// valueValidator is obj as a validator, or nil when it has no Validate
+// method or is the nil pointer of a null reply, which has nothing to check.
+func valueValidator(obj any) validator {
+	x, ok := obj.(validator)
+	if !ok {
+		return nil
+	}
+	if v := reflect.ValueOf(obj); v.Kind() == reflect.Pointer && v.IsNil() {
+		return nil
+	}
+	return x
 }
 
 func (t *typed[T]) result(out outcome) *Result[T] {

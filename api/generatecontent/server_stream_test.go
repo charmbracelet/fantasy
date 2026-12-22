@@ -1,6 +1,7 @@
 package generatecontent
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"strings"
@@ -64,6 +65,17 @@ func TestServerStreamInvalidEvents(t *testing.T) {
 				}
 				if tc.wire != "" && strings.Contains(wire, tc.wire) {
 					t.Errorf("the wire carries %s after the invalid event:\n%s", tc.wire, wire)
+				}
+				// Fail still ends the broken stream, once.
+				if err := e.Fail(errs[tc.at]); err != nil {
+					t.Fatalf("Fail after an invalid event: %v", err)
+				}
+				full := out.String()
+				if !strings.Contains(full[len(wire):], `"error"`) || !alt && !jsontext.Value(full).IsValid() {
+					t.Errorf("Fail after an invalid event wrote:\n%s", full)
+				}
+				if e.Fail(errs[tc.at]) == nil || e.Event(finEvent()) == nil || out.String() != full {
+					t.Errorf("the stream did not end with Fail:\n%s", out.String())
 				}
 			})
 		}

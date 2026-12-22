@@ -91,12 +91,18 @@ func Wrap(m Model, mw ...Middleware) Model {
 // it, or return another request, but what the fields point to still belongs
 // to the caller, so replace a slice, map or pointer rather than editing it
 // in place, or edit a Request.Clone. An error from fn is yielded and
-// nothing is sent; so is a nil request.
+// nothing is sent; so is a nil request. A nil request from the caller is an
+// ErrInvalidRequest Error, and fn is not called.
 //
 // The wrapper has an Unwrap method, so Describe and NewEncodeCache see the
-// model below.
+// model below. Wrapping a nil Model gives nil, so Fallback ignores it.
 func Rewrite(fn func(context.Context, *Request) (*Request, error)) Middleware {
-	return func(m Model) Model { return &rewriteModel{next: m, fn: fn} }
+	return func(m Model) Model {
+		if m == nil {
+			return nil
+		}
+		return &rewriteModel{next: m, fn: fn}
+	}
 }
 
 type rewriteModel struct {
@@ -108,6 +114,10 @@ func (m *rewriteModel) Unwrap() Model { return m.next }
 
 func (m *rewriteModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
+		if req == nil {
+			yield(Event{}, &Error{Kind: ErrInvalidRequest, API: Describe(m.next).API, Message: "nil Request"})
+			return
+		}
 		r := *req
 		out, err := m.fn(ctx, &r)
 		if err == nil && out == nil {
@@ -123,7 +133,8 @@ func (m *rewriteModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event
 
 // At binds m to a model name: every request goes out with Request.Model
 // set to model, whatever the caller put there. It lets models that need
-// different names share one request, as under Fallback.
+// different names share one request, as under Fallback. At of a nil Model is
+// nil.
 func At(m Model, model string) Model {
 	return Rewrite(func(_ context.Context, r *Request) (*Request, error) {
 		r.Model = model

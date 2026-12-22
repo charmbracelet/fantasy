@@ -37,8 +37,8 @@ func (d *Decoded) Unmodeled() []string {
 // DropUnmodeled deletes the members Unmodeled names, except those in allow,
 // so that a client cannot reach past what the gateway checked or rewrote.
 // A "models" list, for one, would let OpenRouter ignore a rewritten
-// Request.Model. Harmless members go too unless allowed: user, seed and n are
-// among them. Typed Options and Request fields stay, so a request whose raw
+// Request.Model. Harmless members go too unless allowed: seed and n are among
+// them. Typed Options and Request fields stay, so a request whose raw
 // "tools" is dropped still sends the function tools in Request.Tools; allow
 // "tool_choice" only along with "tools". What is nested in the request
 // (ToolSpec.Extra, provider parts) is not touched.
@@ -259,6 +259,8 @@ func (d *requestDecoder) request() {
 			d.reasoningEffort()
 		case "response_format":
 			d.responseFormat()
+		case "user":
+			d.user()
 		default:
 			d.topExtra(name)
 		}
@@ -289,6 +291,20 @@ func (d *requestDecoder) streamOptions() {
 			return
 		}
 		d.out.IncludeUsage = v
+	}
+}
+
+// user reads the end-user id into Options.User: a string, or null for
+// unset.
+func (d *requestDecoder) user() {
+	switch d.s.peek() {
+	case '"':
+		d.opts.User = d.s.str("")
+	case 'n':
+		d.s.skip()
+	default:
+		d.s.skip()
+		d.fail("user", "user must be a string or null")
 	}
 }
 

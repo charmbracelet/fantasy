@@ -28,6 +28,9 @@ func TestCost(t *testing.T) {
 		{"cache counts above the input", full, fantasy.Usage{InputTokens: 1, CacheReadTokens: m}, 0.3},
 		{"cache rates unlisted", catwalk.Pricing{Input: 3, Output: 15}, fantasy.Usage{InputTokens: 3 * m, CacheReadTokens: m, CacheWriteTokens: m}, 9},
 		{"no prices", catwalk.Pricing{}, fantasy.Usage{InputTokens: m, CacheReadTokens: m, OutputTokens: m}, 0},
+		{"negative counts", full, fantasy.Usage{InputTokens: -m, CacheReadTokens: -m, CacheWriteTokens: -m, OutputTokens: -m}, 0},
+		{"negative output", full, fantasy.Usage{InputTokens: m, OutputTokens: -m}, 3},
+		{"negative cache counts leave the input", full, fantasy.Usage{InputTokens: m, CacheReadTokens: -m, CacheWriteTokens: -m}, 3},
 		{"reported cost is not added", full, fantasy.Usage{InputTokens: m, CostUSD: 100}, 3},
 	} {
 		if got := Cost(catwalk.Model{Pricing: tc.p}, tc.u); math.Abs(got-tc.want) > 1e-12 {

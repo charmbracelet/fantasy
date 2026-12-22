@@ -491,6 +491,20 @@ func TestServerStreamInvalidAnnotationIsSticky(t *testing.T) {
 	if strings.Contains(out.String()[n:], "response.completed") || strings.Contains(out.String()[n:], "response.incomplete") {
 		t.Errorf("Finish wrote a terminal response:\n%s", out.String()[n:])
 	}
+	if out.Len() != n {
+		t.Errorf("Finish wrote after the failed part:\n%s", out.String()[n:])
+	}
+	// Fail still ends the broken stream, once.
+	if ferr := e.Fail(err); ferr != nil {
+		t.Fatalf("Fail after an invalid annotation: %v", ferr)
+	}
+	if !strings.Contains(out.String()[n:], `"type":"response.failed"`) {
+		t.Errorf("no response.failed:\n%s", out.String()[n:])
+	}
+	n = out.Len()
+	if e.Fail(err) == nil || e.Event(fantasy.Event{Kind: fantasy.EventFinish}) == nil || out.Len() != n {
+		t.Errorf("the stream did not end with Fail:\n%s", out.String()[n:])
+	}
 }
 
 // TestServerStreamDeltaKindMismatch: a delta whose kind contradicts its

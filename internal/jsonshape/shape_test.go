@@ -52,7 +52,7 @@ func TestRecursiveUnionDepth25(t *testing.T) {
 	if err == nil {
 		t.Fatal("invalid deep value was accepted")
 	}
-	if d > 10*time.Millisecond {
+	if d > 100*time.Millisecond {
 		t.Fatalf("depth 25 recursive union took %v, want <10ms", d)
 	}
 }

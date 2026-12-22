@@ -17,6 +17,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/converse"
 	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/internal/eventstream"
 )
 
 type hdr struct {
@@ -25,7 +26,10 @@ type hdr struct {
 	val  []byte // raw value; length prefix added for bytes and strings
 }
 
-func str(name, v string) hdr { return hdr{name, typeString, []byte(v)} }
+// preludeLen is a message's total length, headers length and prelude CRC.
+const preludeLen = 12
+
+func str(name, v string) hdr { return hdr{name, eventstream.TypeString, []byte(v)} }
 
 // frame encodes one eventstream message with valid lengths and CRCs.
 func frame(headers []hdr, payload []byte) []byte {
@@ -34,7 +38,7 @@ func frame(headers []hdr, payload []byte) []byte {
 		h = append(h, byte(len(x.name)))
 		h = append(h, x.name...)
 		h = append(h, x.typ)
-		if x.typ == typeBytes || x.typ == typeString {
+		if x.typ == eventstream.TypeBytes || x.typ == eventstream.TypeString {
 			h = binary.BigEndian.AppendUint16(h, uint16(len(x.val)))
 		}
 		h = append(h, x.val...)
@@ -113,19 +117,19 @@ func TestDecoderEscapedBase64(t *testing.T) {
 func TestDecoderAllHeaderTypes(t *testing.T) {
 	// Every header type must parse even though only strings are read.
 	hs := []hdr{
-		{"t", typeTrue, nil}, {"f", typeFalse, nil},
-		{"b", typeByte, []byte{0xcf}}, {"s", typeInt16, []byte{0, 42}},
-		{"i", typeInt32, []byte{0, 0, 0xa0, 0x0c}}, {"l", typeInt64, []byte{0, 0, 0, 0, 2, 0x87, 0x57, 0xb2}},
-		{"buf", typeBytes, []byte("I'm a little teapot!")}, {"ts", typeTimestamp, []byte{0, 0, 0, 0, 0, 0x84, 0x5f, 0xed}},
-		{"u", typeUUID, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}},
+		{"t", eventstream.TypeTrue, nil}, {"f", eventstream.TypeFalse, nil},
+		{"b", eventstream.TypeByte, []byte{0xcf}}, {"s", eventstream.TypeInt16, []byte{0, 42}},
+		{"i", eventstream.TypeInt32, []byte{0, 0, 0xa0, 0x0c}}, {"l", eventstream.TypeInt64, []byte{0, 0, 0, 0, 2, 0x87, 0x57, 0xb2}},
+		{"buf", eventstream.TypeBytes, []byte("I'm a little teapot!")}, {"ts", eventstream.TypeTimestamp, []byte{0, 0, 0, 0, 0, 0x84, 0x5f, 0xed}},
+		{"u", eventstream.TypeUUID, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}},
 		str(":message-type", "event"), str(":event-type", "chunk"),
 	}
 	d := newMessagesDecoder(bytes.NewReader(frame(hs, []byte(`{"bytes":"e30="}`))))
 	if !d.Next() || string(d.Data()) != "{}" {
 		t.Fatalf("got %q err %v", d.Data(), d.Err())
 	}
-	if len(d.f.headers) != len(hs) {
-		t.Fatalf("parsed %d headers", len(d.f.headers))
+	if len(d.f.Headers) != len(hs) {
+		t.Fatalf("parsed %d headers", len(d.f.Headers))
 	}
 	if d.Next() || d.Err() != nil {
 		t.Fatalf("want clean end, got %v", d.Err())
@@ -135,7 +139,7 @@ func TestDecoderAllHeaderTypes(t *testing.T) {
 func TestDecoderErrors(t *testing.T) {
 	good := chunkFrame(`{"type":"ping"}`)
 	flip := func(i int) []byte { b := bytes.Clone(good); b[i] ^= 1; return b }
-	huge := binary.BigEndian.AppendUint32(nil, maxMessage+1)
+	huge := binary.BigEndian.AppendUint32(nil, eventstream.MaxMessage+1)
 	huge = binary.BigEndian.AppendUint32(huge, 0)
 	huge = binary.BigEndian.AppendUint32(huge, crc32.ChecksumIEEE(huge))
 	hlenBig := binary.BigEndian.AppendUint32(nil, 20)
@@ -150,18 +154,18 @@ func TestDecoderErrors(t *testing.T) {
 		code  string
 		msg   string
 	}{
-		{"prelude crc", flip(2), fantasy.ErrTransient, errPreludeCRC, "", ""},
-		{"message crc", flip(len(good) - 10), fantasy.ErrTransient, errMessageCRC, "", ""},
+		{"prelude crc", flip(2), fantasy.ErrTransient, eventstream.ErrPreludeCRC, "", ""},
+		{"message crc", flip(len(good) - 10), fantasy.ErrTransient, eventstream.ErrMessageCRC, "", ""},
 		{"truncated prelude", good[:7], fantasy.ErrTransient, io.ErrUnexpectedEOF, "", ""},
 		{"truncated body", good[:len(good)-1], fantasy.ErrTransient, io.ErrUnexpectedEOF, "", ""},
-		{"huge length", huge, fantasy.ErrTransient, errFrame, "", ""},
-		{"headers longer than message", hlenBig, fantasy.ErrTransient, errFrame, "", ""},
+		{"huge length", huge, fantasy.ErrTransient, eventstream.ErrFrame, "", ""},
+		{"headers longer than message", hlenBig, fantasy.ErrTransient, eventstream.ErrFrame, "", ""},
 		{"too short", rawFrame(nil, nil)[:12], fantasy.ErrTransient, io.ErrUnexpectedEOF, "", ""},
-		{"bad header type", rawFrame([]byte{1, 'x', 42}, nil), fantasy.ErrTransient, errFrame, "", ""},
-		{"header overruns", rawFrame([]byte{1, 'x', typeString, 0, 9, 'a'}, nil), fantasy.ErrTransient, errFrame, "", ""},
-		{"no message type", frame(nil, []byte("{}")), fantasy.ErrTransient, errFrame, "", "eventstream message without :message-type"},
+		{"bad header type", rawFrame([]byte{1, 'x', 42}, nil), fantasy.ErrTransient, eventstream.ErrFrame, "", ""},
+		{"header overruns", rawFrame([]byte{1, 'x', eventstream.TypeString, 0, 9, 'a'}, nil), fantasy.ErrTransient, eventstream.ErrFrame, "", ""},
+		{"no message type", frame(nil, []byte("{}")), fantasy.ErrTransient, eventstream.ErrFrame, "", "eventstream message without :message-type"},
 		{"bad base64", frame([]hdr{str(":message-type", "event"), str(":event-type", "chunk")}, []byte(`{"bytes":"!!"}`)), fantasy.ErrTransient, nil, "", "bad chunk payload"},
-		{"no bytes member", frame([]hdr{str(":message-type", "event"), str(":event-type", "chunk")}, []byte(`{"p":"x"}`)), fantasy.ErrTransient, errFrame, "", "bad chunk payload"},
+		{"no bytes member", frame([]hdr{str(":message-type", "event"), str(":event-type", "chunk")}, []byte(`{"p":"x"}`)), fantasy.ErrTransient, eventstream.ErrFrame, "", "bad chunk payload"},
 		{"throttling", exceptionFrame("throttlingException", `{"message":"Too many requests, please wait before trying again."}`), fantasy.ErrRateLimit, nil, "throttlingException", "Too many requests, please wait before trying again."},
 		{"model stream error", exceptionFrame("modelStreamErrorException", `{"message":"boom","originalStatusCode":500}`), fantasy.ErrTransient, nil, "modelStreamErrorException", "boom"},
 		{"service unavailable", exceptionFrame("serviceUnavailableException", `{"Message":"try later"}`), fantasy.ErrOverloaded, nil, "serviceUnavailableException", "try later"},
@@ -285,7 +289,7 @@ func FuzzFrame(f *testing.F) {
 	f.Add(h, []byte(`{"bytes":"e30="}`))
 	f.Add(h, []byte(`{"bytes":"\/\/\/+","p":{"x":[1]}}`))
 	f.Add(frame([]hdr{str(":message-type", "exception"), str(":exception-type", "throttlingException")}, nil)[preludeLen:], []byte(`{"message":"m"}`))
-	f.Add([]byte{1, 'x', typeUUID}, []byte{})
+	f.Add([]byte{1, 'x', eventstream.TypeUUID}, []byte{})
 	f.Fuzz(func(t *testing.T, h, payload []byte) {
 		if len(h)+len(payload) > 1<<16 {
 			return

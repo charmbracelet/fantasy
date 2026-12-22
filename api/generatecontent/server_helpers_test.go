@@ -115,26 +115,14 @@ func equalJSON(a, b string) bool {
 	return len(cassette.BodyDiff([]byte(a), []byte(b))) == 0
 }
 
-// streamEvent feeds ev to e the way a model's stream feeds a gateway.
-func streamEvent(e *StreamEncoder, ev fantasy.Event) error {
-	switch ev.Kind {
-	case fantasy.EventStart:
-		return e.Start(*ev.Info)
-	case fantasy.EventFinish:
-		return e.Finish(ev)
-	default:
-		return e.Event(ev)
-	}
-}
-
 // encodeEvents streams events through a server encoder and reads the
 // result back with the client.
-func encodeEvents(t *testing.T, events []fantasy.Event, opts StreamOptions) (wire string, got []fantasy.Event) {
+func encodeEvents(t *testing.T, events []fantasy.Event, opts EncodeOptions) (wire string, got []fantasy.Event) {
 	t.Helper()
 	var out strings.Builder
 	e := NewStreamEncoder(&out, opts)
 	for _, ev := range events {
-		if err := streamEvent(e, ev); err != nil {
+		if err := e.Event(ev); err != nil {
 			t.Fatalf("encoding %+v: %v", ev, err)
 		}
 	}
@@ -145,7 +133,7 @@ func encodeEvents(t *testing.T, events []fantasy.Event, opts StreamOptions) (wir
 			model = ev.Info.Model
 		}
 	}
-	return wire, serverEvents(t, wire, opts.AltSSE, model)
+	return wire, serverEvents(t, wire, !opts.JSONArray, model)
 }
 
 // encodeWire is the JSON the client sends for req.
@@ -163,6 +151,6 @@ func encodeWire(t *testing.T, req *fantasy.Request) []byte {
 	return append([]byte(nil), body...)
 }
 
-// producerOf is the Producer of reasoning and provider parts decoded from
-// a request, whose model is in the URL path and not in the body.
-var producerOf = fantasy.ProducerOf(API, "")
+// producerOf is the Producer of reasoning and provider parts decodeReq
+// reads.
+var producerOf = fantasy.ProducerOf(API, testModel)

@@ -187,12 +187,12 @@ func TestNewFlusherResponsesEncoder(t *testing.T) {
 	inner := &flushWriter{}
 	var out bytes.Buffer
 	w := unwrapHTTP{w: &out, inner: inner}
-	e := responses.NewStreamEncoder(w, responses.StreamOptions{ID: "resp_x", Model: "gpt-x"})
-	if err := e.Start(fantasy.ResponseInfo{}); err != nil {
+	e := responses.NewStreamEncoder(w, responses.EncodeOptions{ID: "resp_x", Model: "gpt-x"})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{}}); err != nil {
 		t.Fatal(err)
 	}
 	if inner.flushes == 0 {
-		t.Fatal("Start did not flush through Unwrap")
+		t.Fatal("EventStart did not flush through Unwrap")
 	}
 	events := []fantasy.Event{
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
@@ -201,13 +201,7 @@ func TestNewFlusherResponsesEncoder(t *testing.T) {
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
 	for _, ev := range events {
-		var err error
-		if ev.Kind == fantasy.EventFinish {
-			err = e.Finish(ev)
-		} else {
-			err = e.Event(ev)
-		}
-		if err != nil {
+		if err := e.Event(ev); err != nil {
 			t.Fatal(err)
 		}
 	}

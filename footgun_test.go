@@ -44,7 +44,6 @@ func TestCloneDeep(t *testing.T) {
 		MaxTokens: 10,
 		Stop:      []string{"x"},
 		Header:    http.Header{"X-A": {"1"}},
-		Extra:     map[string]jsontext.Value{"k": jsontext.Value(`[7]`)},
 		Output:    &OutputSchema{Name: "o", Schema: jsontext.Value(`{"type":"object"}`)},
 	}
 	opts := &optsA{n: 1}
@@ -64,7 +63,6 @@ func TestCloneDeep(t *testing.T) {
 	c.Tools[0].Schema[0] = 'X'
 	c.Tools[0].Extra["e"][0] = 'X'
 	c.Tools[0].Cache.TTL = time.Second
-	c.Extra["k"][0] = 'X'
 	c.Output.Schema[0] = 'X'
 	c.Stop[0] = "changed"
 	c.Header.Set("X-A", "2")
@@ -86,8 +84,8 @@ func TestCloneDeep(t *testing.T) {
 	if string(r.Tools[0].Schema) != `{"type":"object"}` || string(r.Tools[0].Extra["e"]) != `[9]` || r.Tools[0].Cache.TTL != time.Hour {
 		t.Errorf("tool mutated: %+v", r.Tools[0])
 	}
-	if string(r.Extra["k"]) != `[7]` || string(r.Output.Schema) != `{"type":"object"}` || r.Stop[0] != "x" || r.Header.Get("X-A") != "1" {
-		t.Errorf("request fields mutated: extra %s output %s stop %q header %q", r.Extra["k"], r.Output.Schema, r.Stop, r.Header.Get("X-A"))
+	if string(r.Output.Schema) != `{"type":"object"}` || r.Stop[0] != "x" || r.Header.Get("X-A") != "1" {
+		t.Errorf("request fields mutated: output %s stop %q header %q", r.Output.Schema, r.Stop, r.Header.Get("X-A"))
 	}
 	if opts.n != 2 {
 		t.Error("Options should be shared, not copied")

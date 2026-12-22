@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -72,11 +73,11 @@ func TestNoEventSource(t *testing.T) {
 }
 
 func TestBody(t *testing.T) {
-	noEvents := func(io.Reader) sse.Source { return nil }
-	someEvents := func(io.Reader) sse.Source { return sse.NewReader(strings.NewReader("")) }
+	noEvents := func(*http.Response) sse.Source { return nil }
+	someEvents := func(*http.Response) sse.Source { return sse.NewReader(strings.NewReader("")) }
 	for _, c := range []struct {
 		name, ct, body string
-		events         func(io.Reader) sse.Source
+		events         func(*http.Response) sse.Source
 		sniff          bool
 		stream, reply  bool
 		err            bool
@@ -86,8 +87,8 @@ func TestBody(t *testing.T) {
 		{"sniffed SSE", "text/plain", "data: x\n\n", nil, true, true, false, false},
 		{"sniffed HTML is a reply", "text/plain", "<html>", nil, true, false, true, false},
 		{"no sniff reads event-stream as reply", "text/event-stream", "data: x\n\n", nil, false, false, true, false},
-		{"adapter events", "application/vnd.amazon.eventstream", "x", someEvents, false, true, false, false},
-		{"adapter events skip JSON reply", "application/json", `{"a":1}`, someEvents, false, false, true, false},
+		{"adapter events", "application/vnd.amazon.eventstream", "x", someEvents, true, true, false, false},
+		{"adapter events skip JSON reply", "application/json", `{"a":1}`, someEvents, true, false, true, false},
 		{"adapter events returning nil", "text/plain", "x", noEvents, false, false, false, true},
 	} {
 		resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(c.body)), Header: http.Header{}}
@@ -145,4 +146,41 @@ type zeros struct{}
 func (zeros) Read(p []byte) (int, error) {
 	clear(p)
 	return len(p), nil
+}
+
+// TestDecodeReply: a decoded value is the whole reply, and each way of
+// failing keeps its kind: nothing there, cut short, not JSON (quoted), or
+// followed by more.
+func TestDecodeReply(t *testing.T) {
+	refusal := &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Message: "mine"}
+	read := func(d *jsontext.Decoder) error { return d.SkipValue() }
+	for _, c := range []struct {
+		name, body string
+		decode     func(*jsontext.Decoder) error
+		kind       fantasy.ErrorKind
+		msg        string // "" means no error
+	}{
+		{"value", ` {"a":1} `, read, 0, ""},
+		{"empty", "", read, fantasy.ErrTransient, "empty response body"},
+		{"blank", " \n", read, fantasy.ErrTransient, "empty response body"},
+		{"cut short", `{"a":`, read, fantasy.ErrTransient, "EOF"},
+		{"HTML", "<html>502</html>", read, fantasy.ErrUnknown, "<html>502</html>"},
+		{"trailing data", `{} {}`, read, fantasy.ErrUnknown, "malformed response"},
+		{"own error", `{}`, func(*jsontext.Decoder) error { return refusal }, fantasy.ErrInvalidRequest, "mine"},
+	} {
+		err := DecodeReply("x", []byte(c.body), c.decode)
+		if c.msg == "" {
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			continue
+		}
+		if err == nil || fantasy.KindOf(err) != c.kind || !strings.Contains(err.Error(), c.msg) {
+			t.Errorf("%s: %v (kind %v), want kind %v naming %q", c.name, err, fantasy.KindOf(err), c.kind, c.msg)
+		}
+	}
+	fe := DecodeReply("x", []byte("<html>"), read).(*fantasy.Error)
+	if string(fe.Body) != "<html>" || fe.Cause == nil {
+		t.Errorf("not JSON: %+v", fe)
+	}
 }

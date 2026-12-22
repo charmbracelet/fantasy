@@ -5,7 +5,6 @@ import (
 	"maps"
 	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/wire"
@@ -15,16 +14,19 @@ import (
 // cap, since max_tokens must exceed the thinking budget.
 const defaultMaxTokens = 4096
 
-const minThinkingBudget = 1024
-
 // Options are Converse settings. Put one in fantasy.Request.Options, or
-// set Client.Options as the default.
+// set Client.Options as the defaults it is laid over.
 type Options struct {
 	// AdditionalModelRequestFields are merged into the request's
 	// additionalModelRequestFields, replacing what conversion derived.
 	// There is no additionalModelResponseFieldPaths: fantasy events have
 	// no slot for the fields it returns.
+	// A request's fields merge with the client's, as Extra does.
 	AdditionalModelRequestFields map[string]jsontext.Value
+	// Extra holds top-level body members this package does not model, by
+	// name (guardrailConfig, requestMetadata, ...). A member here replaces
+	// a modeled one of the same name.
+	Extra map[string]jsontext.Value
 }
 
 func (*Options) API() string { return API }
@@ -114,23 +116,6 @@ func baseModel(id string) string {
 	return id
 }
 
-// effortBudget turns an Effort into Claude thinking tokens.
-func effortBudget(e fantasy.Effort) int {
-	switch e {
-	case fantasy.EffortMinimal:
-		return minThinkingBudget
-	case fantasy.EffortLow:
-		return 2048
-	case fantasy.EffortHigh:
-		return 16384
-	case fantasy.EffortXHigh:
-		return 24576
-	case fantasy.EffortMax:
-		return 32768
-	}
-	return 8192
-}
-
 // effortLevel maps an Effort to the low/medium/high scale Nova 2 and
 // gpt-oss take.
 func effortLevel(e fantasy.Effort) string {
@@ -143,29 +128,27 @@ func effortLevel(e fantasy.Effort) string {
 	return "medium"
 }
 
-// options returns the request's own *Options, else defaults, else zero
-// Options.
+// options returns defaults with the request's own *Options laid over them
+// (wire.Options).
 func options(r *fantasy.Request, defaults *Options) *Options {
-	if o, ok := fantasy.OptionFor[*Options](r); ok {
-		return o
-	}
-	if defaults != nil {
-		return defaults
-	}
-	return &Options{}
+	return wire.Options(r, defaults, func(own, defaults *Options) {
+		own.AdditionalModelRequestFields = wire.MergeExtra(own.AdditionalModelRequestFields, defaults.AdditionalModelRequestFields)
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
+	})
 }
 
-// NewRequest converts r to a wire request, with r's own *Options or, when
-// it has none, opts (which may be nil). Reasoning is replayed only to the
-// model that produced it, and only when signed or redacted, since unsigned
-// reasoning is not accepted back. Messages of the zero Role and parts of
-// the zero PartKind (names this version could not decode) are skipped.
+// NewRequest converts r to a wire request, with r's own *Options laid over
+// opts (which may be nil), as over Client.Options. Reasoning is replayed
+// only to the model that produced it, and only when signed or redacted,
+// since unsigned reasoning is not accepted back. Messages of the zero Role
+// and parts of the zero PartKind (names this version could not decode) are
+// skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	opts = options(r, opts)
 	if err := wire.CheckReasoning(API, r); err != nil {
 		return nil, err
 	}
-	w := &Request{ModelID: r.Model, Extra: maps.Clone(r.Extra)}
+	w := &Request{ModelID: r.Model, Extra: maps.Clone(opts.Extra)}
 	fam := familyOf(r.Model)
 	ic := InferenceConfig{MaxTokens: r.MaxTokens, Temperature: r.Temperature, TopP: r.TopP, StopSequences: r.Stop}
 	for i := range r.System {
@@ -239,9 +222,9 @@ func reasoning(fields map[string]jsontext.Value, ic *InferenceConfig, r *fantasy
 	case familyAnthropic:
 		budget := rc.Budget
 		if budget == 0 {
-			budget = effortBudget(rc.Effort)
+			budget = wire.AnthropicBudget(rc.Effort)
 			if r.MaxTokens != 0 && budget >= r.MaxTokens {
-				budget = max(r.MaxTokens-1, minThinkingBudget)
+				budget = max(r.MaxTokens-1, wire.MinThinkingBudget)
 			}
 		}
 		switch {
@@ -330,20 +313,16 @@ func toolConfig(w *Request, r *fantasy.Request, c *converter) error {
 	return nil
 }
 
-// cachePoint maps a cache hint; TTLs round up to the API's 5m or 1h. The
-// ttl member is sent whenever the hint sets a TTL, whatever the model: the
-// default (no hint TTL) omits it, and a model without 1h caching answers
-// with its own error rather than being second-guessed here.
+// cachePoint maps a cache hint; TTLs round up to the API's 5m or 1h
+// (wire.CacheTTL). The ttl member is sent whenever the hint sets a TTL,
+// whatever the model: the default (no hint TTL) omits it, and a model
+// without 1h caching answers with its own error rather than being
+// second-guessed here.
 func cachePoint(h *fantasy.CacheHint) *CachePoint {
-	switch {
-	case h == nil:
+	if h == nil {
 		return nil
-	case h.TTL == 0:
-		return &CachePoint{Type: CachePointDefault}
-	case h.TTL <= 5*time.Minute:
-		return &CachePoint{Type: CachePointDefault, TTL: "5m"}
 	}
-	return &CachePoint{Type: CachePointDefault, TTL: "1h"}
+	return &CachePoint{Type: CachePointDefault, TTL: wire.CacheTTL(h)}
 }
 
 type converter struct {
@@ -593,6 +572,6 @@ func documentName(name string, n int) string {
 	return "document-" + strconv.Itoa(n)
 }
 
-func invalid(param, msg string) *fantasy.Error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Param: param, Message: msg}
-}
+// invalid reports a request the API cannot express; the server codecs
+// call it too.
+func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param, msg) }

@@ -172,7 +172,7 @@ func (d *requestDecoder) textPart(where, text string, thought bool, sig []byte, 
 		}
 		// An empty thought carries nothing.
 		if text != "" || len(sig) > 0 {
-			m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: text, Signature: sig, Producer: decodedProducer}})
+			m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: text, Signature: sig, Producer: d.producer}})
 		}
 		return
 	}
@@ -181,7 +181,7 @@ func (d *requestDecoder) textPart(where, text string, thought bool, sig []byte, 
 			d.Fail(where+".thoughtSignature", "a thought signature on a user part cannot be replayed")
 			return
 		}
-		m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sig, Producer: decodedProducer}})
+		m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sig, Producer: d.producer}})
 	}
 	if text != "" {
 		m.Parts = append(m.Parts, fantasy.TextPart(text))
@@ -196,7 +196,7 @@ func (d *requestDecoder) functionCall(where string, v jsontext.Value, sig []byte
 		return
 	}
 	if len(sig) > 0 {
-		m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sig, Producer: decodedProducer}})
+		m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sig, Producer: d.producer}})
 	}
 	var call fantasy.ToolCall
 	call.Input = jsontext.Value("{}")
@@ -314,7 +314,7 @@ func (d *requestDecoder) filePart(where string, data map[string]jsontext.Value, 
 			d.Fail(where+".thoughtSignature", "a thought signature on a user part cannot be replayed")
 			return
 		}
-		m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sig, Producer: decodedProducer}})
+		m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sig, Producer: d.producer}})
 	}
 	var f fantasy.File
 	member := "fileData"
@@ -389,7 +389,7 @@ func (d *requestDecoder) providerPart(where string, v jsontext.Value, other map[
 	if isResponse {
 		typ = "functionResponse"
 	}
-	m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: decodedProducer, Type: typ, Data: v}})
+	m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: d.producer, Type: typ, Data: v}})
 }
 
 // systemInstruction maps a system instruction: its text parts become

@@ -122,6 +122,8 @@ req := &fantasy.Request{
 }
 ```
 
+Set `Client.Options` for defaults: a request's own options are laid over them field by field. Body members an API has that fantasy doesn't model go in that API's `Options.Extra`, so they never reach a model that speaks another one.
+
 ## Tools, permissions and pausing
 
 ```go
@@ -182,20 +184,43 @@ val, err := object.GenerateValue(ctx, model, object.Call{Request: *req, Schema: 
 
 ## Server-direction codecs
 
-Every wire API package (`chatcompletions`, `messages`, `responses`, `generatecontent`, `converse`) also runs in reverse for gateways: `DecodeRequest`, `EncodeResponse`, `EncodeError`, and `NewStreamEncoder` (plus `bedrock.NewEventStreamWriter` for Converse binary framing).
+Every wire API package (`chatcompletions`, `messages`, `responses`, `generatecontent`, `converse`) also runs in reverse for gateways, with the same four functions: `DecodeRequest`, `EncodeResponse`, `EncodeError` and `NewStreamEncoder`. Decode in one API, stream from a model that speaks another:
 
 ```go
-req, err := chatcompletions.DecodeRequest(body)
-enc := chatcompletions.NewStreamEncoder(w, chatcompletions.StreamOptions{Usage: true})
-for ev, err := range upstream.Stream(ctx, req) {
-	if err != nil { enc.Fail(err); break }
-	switch ev.Kind {
-	case fantasy.EventStart:  enc.Start(*ev.Info)
-	case fantasy.EventFinish: enc.Finish(ev)
-	default:                  enc.Event(ev)
+d, err := chatcompletions.DecodeRequest(body)
+if err != nil {
+	status, header, body := chatcompletions.EncodeError(err) // header has Retry-After
+	maps.Copy(w.Header(), header)
+	w.WriteHeader(status)
+	w.Write(body)
+	return
+}
+
+opts := chatcompletions.EncodeOptions{Model: "my-model"} // what the client sees
+if !d.Stream {
+	resp, err := fantasy.Generate(ctx, upstream, d.Request)
+	// ...
+	body, err := chatcompletions.EncodeResponse(resp, opts)
+	// ...
+	return
+}
+
+if d.IncludeUsage {
+	opts.Usage = chatcompletions.UsageTrailing
+}
+enc := chatcompletions.NewStreamEncoder(w, opts)
+for ev, err := range upstream.Stream(ctx, d.Request) {
+	if err == nil {
+		err = enc.Event(ev)
+	}
+	if err != nil {
+		enc.Fail(err)
+		break
 	}
 }
 ```
+
+`generatecontent` and `converse` carry the model in the URL path, so theirs is `DecodeRequest(model, body)`, and the path says whether to stream. `converse.NewStreamEncoder` writes AWS's binary event stream itself.
 
 ## Optional integrations and separate modules
 

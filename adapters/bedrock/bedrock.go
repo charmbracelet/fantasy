@@ -36,8 +36,8 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -72,7 +72,7 @@ func messagesStatus(se *transport.StatusError) error { return classifyStatus(se,
 func prepare(_ context.Context, c *messages.Call) error {
 	w, h := c.Request, c.Header
 	if w.Model == "" {
-		return invalid(messages.API, "model", "a Bedrock model id is required")
+		return wire.Invalid(messages.API, "model", "a Bedrock model id is required")
 	}
 	c.Path = modelPath(w.Model, w.Stream)
 	w.Model, w.Stream = "", false
@@ -106,7 +106,7 @@ func moveBetas(w *messages.Request, h http.Header) error {
 	if v, ok := w.Extra["anthropic_beta"]; ok {
 		var err error
 		if betas, err = stringArray(v); err != nil {
-			fe := invalid(messages.API, "anthropic_beta", "anthropic_beta must be an array of strings")
+			fe := wire.Invalid(messages.API, "anthropic_beta", "anthropic_beta must be an array of strings")
 			fe.Cause = err
 			return fe
 		}
@@ -169,8 +169,4 @@ func stringArray(v jsontext.Value) ([]string, error) {
 		return nil, errors.New("trailing data after the array")
 	}
 	return out, nil
-}
-
-func invalid(api, param, msg string) *fantasy.Error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Param: param, Message: msg}
 }

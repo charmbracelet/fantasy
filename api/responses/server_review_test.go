@@ -17,7 +17,7 @@ import (
 // invalidParam returns the Param of DecodeRequest's invalid-request error.
 func invalidParam(t *testing.T, body string) string {
 	t.Helper()
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq([]byte(body))
 	if err == nil {
 		t.Fatalf("accepted %s (request %+v)", body, req)
 	}
@@ -40,7 +40,7 @@ func TestServerStreamForeignReasoningStripped(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out strings.Builder
-			e := NewStreamEncoder(&out, StreamOptions{Model: "gpt-x"})
+			e := NewStreamEncoder(&out, EncodeOptions{Model: "gpt-x"})
 			events := []fantasy.Event{
 				{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning}},
 				{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "let me "},
@@ -84,7 +84,7 @@ func TestEncodeResponseForeignReasoningStripped(t *testing.T) {
 		"nil":       {Kind: fantasy.PartReasoning},
 	} {
 		t.Run(name, func(t *testing.T) {
-			body, err := EncodeResponse(&fantasy.Response{Info: fantasy.ResponseInfo{Model: "gpt-x"}, Finish: fantasy.FinishStop, Message: fantasy.Message{Parts: []fantasy.Part{p}}})
+			body, err := EncodeResponse(&fantasy.Response{Info: fantasy.ResponseInfo{Model: "gpt-x"}, Finish: fantasy.FinishStop, Message: fantasy.Message{Parts: []fantasy.Part{p}}}, EncodeOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -107,7 +107,7 @@ func TestEncodeResponseForeignReasoningStripped(t *testing.T) {
 // TestServerStreamProviderPartEndNilProvider: a provider part's end without
 // its Provider is a bad event, not a panic.
 func TestServerStreamProviderPartEndNilProvider(t *testing.T) {
-	e := NewStreamEncoder(io.Discard, StreamOptions{Model: "gpt-x"})
+	e := NewStreamEncoder(io.Discard, EncodeOptions{Model: "gpt-x"})
 	producer := fantasy.ProducerOf("responses", "gpt-x")
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider,
 		Provider: &fantasy.ProviderBlock{Producer: producer, Type: "web_search_call", Data: jsontext.Value(`{"type":"web_search_call","id":"ws_1","status":"completed"}`)}}}); err != nil {
@@ -143,7 +143,7 @@ func TestDecodeRequestRejectsRepeatedNamesInRawValues(t *testing.T) {
 		`{"model":"m","input":"hi","tools":[{"type":"web_search","filters":{"a":1}}]}`,
 		`{"model":"m","input":"hi","text":{"format":{"type":"json_schema","name":"o","schema":{"a":1}}}}`,
 	} {
-		req, err := DecodeRequest([]byte(body))
+		req, err := decodeReq([]byte(body))
 		if err != nil {
 			t.Fatalf("%s: %v", body, err)
 		}
@@ -174,7 +174,7 @@ func TestDecodeRequestRejectsTopLevelDuplicates(t *testing.T) {
 		}
 	}
 	// An escaped member name that appears once is not a duplicate.
-	if _, err := DecodeRequest([]byte(`{"model":"m","input":"hi","x":"\u0078"}`)); err != nil {
+	if _, err := decodeReq([]byte(`{"model":"m","input":"hi","x":"\u0078"}`)); err != nil {
 		t.Errorf("single escaped name rejected: %v", err)
 	}
 }
@@ -183,7 +183,7 @@ func TestDecodeRequestRejectsTopLevelDuplicates(t *testing.T) {
 // done; every later call fails and writes nothing.
 func TestServerStreamStickyAfterFinish(t *testing.T) {
 	var out strings.Builder
-	e := NewStreamEncoder(&out, StreamOptions{Model: "gpt-x"})
+	e := NewStreamEncoder(&out, EncodeOptions{Model: "gpt-x"})
 	for _, ev := range []fantasy.Event{
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
 		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "hi"},
@@ -193,17 +193,19 @@ func TestServerStreamStickyAfterFinish(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 		t.Fatal(err)
 	}
 	n := out.Len()
 	for name, call := range map[string]func() error{
-		"start": func() error { return e.Start(fantasy.ResponseInfo{Model: "gpt-x"}) },
+		"start": func() error {
+			return e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "gpt-x"}})
+		},
 		"event": func() error { return e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "LATE"}) },
 		"part": func() error {
 			return e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText}})
 		},
-		"finish": func() error { return e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishLength}) },
+		"finish": func() error { return e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishLength}) },
 		"fail":   func() error { return e.Fail(errors.New("late failure")) },
 	} {
 		if err := call(); err == nil {
@@ -219,14 +221,14 @@ func TestServerStreamStickyAfterFinish(t *testing.T) {
 // id and model it announced cannot change.
 func TestServerStreamStartTwiceKeepsIdentity(t *testing.T) {
 	var out strings.Builder
-	e := NewStreamEncoder(&out, StreamOptions{})
-	if err := e.Start(fantasy.ResponseInfo{ID: "resp_1", Model: "gpt-x"}); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "resp_1", Model: "gpt-x"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "resp_2", Model: "gpt-other"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 		t.Fatal(err)
 	}
 	wire := out.String()
@@ -249,7 +251,7 @@ func TestServerStreamReasoningSummaryIndex(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: producer, Text: "think"}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	wire, _ := encodeEvents(t, events, StreamOptions{})
+	wire, _ := encodeEvents(t, events, EncodeOptions{})
 	for _, typ := range []string{EventSummaryTextDone, EventSummaryPartDone} {
 		line := eventData(t, wire, typ)
 		if !strings.Contains(line, `"summary_index":0`) || strings.Contains(line, `"content_index"`) {
@@ -280,7 +282,7 @@ func TestServerStreamAnnotationIndex(t *testing.T) {
 			Raw: jsontext.Value(fmt.Sprintf(`{"type":"url_citation","url":"https://x/%d"}`, i))})
 	}
 	var out strings.Builder
-	e := NewStreamEncoder(&out, StreamOptions{Model: "gpt-x"})
+	e := NewStreamEncoder(&out, EncodeOptions{Model: "gpt-x"})
 	for _, ev := range []fantasy.Event{
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
 		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "ab"},
@@ -312,7 +314,7 @@ func TestDecodeRequestRejectsNonPositiveLimits(t *testing.T) {
 			t.Errorf("%s: param %q, want %q", tc.body, got, tc.param)
 		}
 	}
-	req, err := DecodeRequest([]byte(`{"model":"m","input":"hi","max_output_tokens":16,"max_tool_calls":3}`))
+	req, err := decodeReq([]byte(`{"model":"m","input":"hi","max_output_tokens":16,"max_tool_calls":3}`))
 	if err != nil || req.MaxTokens != 16 {
 		t.Fatalf("positive limits: %v %+v", err, req)
 	}
@@ -327,12 +329,12 @@ func TestDecodeRequestToolOutputFiles(t *testing.T) {
 		`{"model":"m","input":[{"role":"user","content":"hi"},{"type":"function_call","call_id":"c","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":[{"type":"input_file","file_data":"data:application/pdf;base64,YQ==","filename":"a.pdf"}]}]}`,
 		`{"model":"m","input":[{"role":"user","content":"hi"},{"type":"function_call","call_id":"c","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":[{"type":"input_image","image_url":"https://x/a.png"}]}]}`,
 	} {
-		req, err := DecodeRequest([]byte(body))
+		req, err := decodeReq([]byte(body))
 		if err != nil {
 			t.Fatalf("%s: %v", body, err)
 		}
 		once := encodeWire(t, req)
-		again, err := DecodeRequest(once)
+		again, err := decodeReq(once)
 		if err != nil {
 			t.Fatalf("re-decode %s: %v", once, err)
 		}
@@ -348,7 +350,7 @@ func TestDecodeRequestToolOutputFiles(t *testing.T) {
 // client invents) is rejected rather than given a name.
 func TestDecodeRequestFileDetailAndFilename(t *testing.T) {
 	body := `{"model":"m","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://x/a.png","detail":"high"},{"type":"input_file","file_url":"https://x/a.pdf","filename":"a.pdf"},{"type":"input_file","file_data":"data:application/pdf;base64,YQ==","filename":"b.pdf"}]}]}`
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +372,7 @@ func TestDecodeRequestInstructionsFirst(t *testing.T) {
 	after := `{"model":"m","input":[{"role":"developer","content":"d"},{"role":"system","content":"s"},{"role":"user","content":"hi"}],"instructions":"i"}`
 	var want []byte
 	for _, body := range []string{before, after} {
-		req, err := DecodeRequest([]byte(body))
+		req, err := decodeReq([]byte(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -402,7 +404,7 @@ func TestServerStreamGeneratedItemIDs(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "call_1", Name: "f", Input: jsontext.Value(`{}`)}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
 	}
-	wire, _ := encodeEvents(t, events, StreamOptions{})
+	wire, _ := encodeEvents(t, events, EncodeOptions{})
 	for _, typ := range []string{EventItemAdded, EventItemDone} {
 		for _, line := range dataLines(t, wire, typ) {
 			if !strings.Contains(line, `"id":"rs_`) && !strings.Contains(line, `"id":"fc_`) {
@@ -414,7 +416,7 @@ func TestServerStreamGeneratedItemIDs(t *testing.T) {
 	body, err := EncodeResponse(&fantasy.Response{Info: fantasy.ResponseInfo{Model: "gpt-x"}, Finish: fantasy.FinishToolCalls, Message: fantasy.Message{Parts: []fantasy.Part{
 		{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: producer, Text: "t", Encrypted: []byte("enc")}},
 		{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "call_1", Name: "f", Input: jsontext.Value(`{}`)}},
-	}}})
+	}}}, EncodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +446,7 @@ func TestServerStreamAnnotationsOnce(t *testing.T) {
 	producer := fantasy.ProducerOf(API, "gpt-x")
 	a := fantasy.Annotation{Producer: producer, Type: "url_citation", URL: "https://x", Raw: jsontext.Value(`{"type":"url_citation","url":"https://x","start_index":0,"end_index":2}`)}
 	var out strings.Builder
-	e := NewStreamEncoder(&out, StreamOptions{Model: "gpt-x"})
+	e := NewStreamEncoder(&out, EncodeOptions{Model: "gpt-x"})
 	for _, ev := range []fantasy.Event{
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Annotations: []fantasy.Annotation{a}}},
 		{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"},
@@ -470,8 +472,8 @@ func TestServerStreamInvalidAnnotationIsSticky(t *testing.T) {
 	producer := fantasy.ProducerOf(API, "gpt-x")
 	bad := fantasy.Annotation{Producer: producer, Type: "url_citation", Raw: jsontext.Value(`{"type":"url_citation","start_index":0"}`)}
 	var out strings.Builder
-	e := NewStreamEncoder(&out, StreamOptions{Model: "gpt-x"})
-	_ = e.Start(fantasy.ResponseInfo{Model: "gpt-x"})
+	e := NewStreamEncoder(&out, EncodeOptions{Model: "gpt-x"})
+	_ = e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "gpt-x"}})
 	_ = e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}})
 	_ = e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "hi"})
 	err := e.Event(fantasy.Event{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "hi", Annotations: []fantasy.Annotation{bad}}})
@@ -483,7 +485,7 @@ func TestServerStreamInvalidAnnotationIsSticky(t *testing.T) {
 		t.Errorf("error does not name the event: %v", err)
 	}
 	n := out.Len()
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err == nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err == nil {
 		t.Errorf("Finish after the failed part: accepted")
 	}
 	if strings.Contains(out.String()[n:], "response.completed") || strings.Contains(out.String()[n:], "response.incomplete") {
@@ -505,8 +507,8 @@ func TestServerStreamDeltaKindMismatch(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out strings.Builder
-			e := NewStreamEncoder(&out, StreamOptions{Model: "gpt-x"})
-			_ = e.Start(fantasy.ResponseInfo{Model: "gpt-x"})
+			e := NewStreamEncoder(&out, EncodeOptions{Model: "gpt-x"})
+			_ = e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "gpt-x"}})
 			if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: tc.start}); err != nil {
 				t.Fatal(err)
 			}
@@ -525,19 +527,19 @@ func TestServerStreamDeltaKindMismatch(t *testing.T) {
 // server_error (the table the client maps), an unknown error has the
 // server_error code, and an empty message describes its kind.
 func TestEncodeErrorTimeoutUnknownFilter(t *testing.T) {
-	body, status, err := EncodeError(fmt.Errorf("call: %w", context.DeadlineExceeded))
-	if err != nil || status != 504 {
-		t.Fatalf("deadline: status %d, err %v", status, err)
+	status, _, body := EncodeError(fmt.Errorf("call: %w", context.DeadlineExceeded))
+	if status != 504 {
+		t.Fatalf("deadline: status %d", status)
 	}
 	wire := parseError(body)
 	if wire.Type != "server_error" || wire.Code != "server_error" || wire.Message != "upstream request timed out" {
 		t.Errorf("deadline body: %s", body)
 	}
-	body, _, _ = EncodeError(&fantasy.Error{Kind: fantasy.ErrUnknown, Message: "boom"})
+	_, _, body = EncodeError(&fantasy.Error{Kind: fantasy.ErrUnknown, Message: "boom"})
 	if wire = parseError(body); wire.Code != "server_error" || wire.Type != "server_error" {
 		t.Errorf("unknown body: %s", body)
 	}
-	body, _, _ = EncodeError(&fantasy.Error{Kind: fantasy.ErrContentFilter})
+	_, _, body = EncodeError(&fantasy.Error{Kind: fantasy.ErrContentFilter})
 	if wire = parseError(body); wire.Message == "" || wire.Message == "invalid request error" || !strings.Contains(strings.ReplaceAll(wire.Message, " ", ""), "contentfilter") {
 		t.Errorf("content filter body: %s", body)
 	}
@@ -549,7 +551,7 @@ func TestEncodeErrorTimeoutUnknownFilter(t *testing.T) {
 // the pinned-loss table documents it.
 func TestDecodeRequestReasoningTextReencodesAsSummary(t *testing.T) {
 	body := `{"model":"m","input":[{"role":"user","content":"hi"},{"type":"reasoning","id":"rs_1","content":[{"type":"reasoning_text","text":"t"}],"encrypted_content":"ZW5j"}]}`
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}

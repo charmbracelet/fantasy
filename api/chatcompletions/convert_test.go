@@ -53,9 +53,9 @@ func TestNewRequest(t *testing.T) {
 		Reasoning:  &fantasy.ReasoningConfig{Effort: fantasy.EffortMax},
 		Output:     &fantasy.OutputSchema{Schema: jsontext.Value(`{"type":"object"}`)},
 		Stop:       []string{"END"},
-		Extra:      map[string]jsontext.Value{"max_tokens": jsontext.Value(`7`), "top_k": jsontext.Value(`3`)},
 	}
-	r, err := NewRequest(req, nil)
+	extra := map[string]jsontext.Value{"max_tokens": jsontext.Value(`7`), "top_k": jsontext.Value(`3`)}
+	r, err := NewRequest(req, &Options{Extra: extra})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -251,7 +251,6 @@ func (testOption) API() string { return "test" }
 
 func TestRequestIsPerRunTemplate(t *testing.T) {
 	baseHeader := http.Header{"X-Test": {"base"}}
-	baseExtra := map[string]jsontext.Value{"k": jsontext.Value(`1`)}
 	baseOpts := []fantasy.Option{testOption{N: 1}}
 	inner := script(turn{text: "hi"})
 	var during *fantasy.Request
@@ -259,28 +258,23 @@ func TestRequestIsPerRunTemplate(t *testing.T) {
 		during = req
 		req.Header.Set("X-Test", "mutated")
 		req.Header.Add("X-Added", "x")
-		req.Extra["k"] = jsontext.Value(`9`)
-		req.Extra["added"] = jsontext.Value(`9`)
 		req.Options[0] = testOption{N: 7}
 		return inner.Stream(ctx, req)
 	})
 	a := &Agent{
 		Model:   model,
 		Tools:   []Tool{{Name: "t"}},
-		Request: fantasy.Request{Header: baseHeader, Extra: baseExtra, Options: baseOpts},
+		Request: fantasy.Request{Header: baseHeader, Options: baseOpts},
 	}
 	s := &State{Messages: []fantasy.Message{fantasy.User("go")}}
 	r1 := a.NextRequest(s)
 	r1.Header.Set("X-Test", "changed")
-	r1.Extra["k"] = jsontext.Value(`2`)
-	r1.Extra["new"] = jsontext.Value(`3`)
 	r1.Options[0] = testOption{N: 99}
 	r2 := a.NextRequest(s)
 	for name, r := range map[string]*fantasy.Request{"template": &a.Request, "second": r2} {
 		if r.Header.Get("X-Test") != "base" || r.Header.Get("X-Added") != "" ||
-			string(r.Extra["k"]) != `1` || r.Extra["new"] != nil ||
 			len(r.Options) != 1 || r.Options[0].(testOption).N != 1 {
-			t.Fatalf("%s request was shared: header %v extra %v options %v", name, r.Header, r.Extra, r.Options)
+			t.Fatalf("%s request was shared: header %v options %v", name, r.Header, r.Options)
 		}
 	}
 	for _, err := range a.Run(t.Context(), s) {
@@ -292,7 +286,6 @@ func TestRequestIsPerRunTemplate(t *testing.T) {
 		t.Fatal("model did not run")
 	}
 	if a.Request.Header.Get("X-Test") != "base" || a.Request.Header.Get("X-Added") != "" ||
-		string(a.Request.Extra["k"]) != `1` || a.Request.Extra["added"] != nil ||
 		a.Request.Options[0].(testOption).N != 1 {
 		t.Fatalf("template mutated during run: %+v", a.Request)
 	}

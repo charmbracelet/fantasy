@@ -143,8 +143,8 @@ func BenchmarkServerStreamDelta(b *testing.B) {
 			for _, usage := range []bool{false, true} {
 				name := kind + "/sse=" + map[bool]string{false: "0", true: "1"}[sse] + "/usage=" + map[bool]string{false: "0", true: "1"}[usage]
 				b.Run(name, func(b *testing.B) {
-					e := NewStreamEncoder(io.Discard, StreamOptions{AltSSE: sse})
-					e.Start(fantasy.ResponseInfo{ID: "i", Model: "m"})
+					e := NewStreamEncoder(io.Discard, EncodeOptions{JSONArray: !sse})
+					e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "i", Model: "m"}})
 					if usage {
 						e.Event(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 10, OutputTokens: 3}})
 					}

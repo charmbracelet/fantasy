@@ -15,7 +15,7 @@ import (
 
 func runReply(t *testing.T, body string, capture bool) (*fantasy.Response, []fantasy.Event, error) {
 	t.Helper()
-	r, err := decodeReply(strings.NewReader(body))
+	r, err := decodeReply([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}

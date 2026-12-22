@@ -65,7 +65,7 @@ func isConverse(in *cassette.Interaction) (string, bool) {
 }
 
 // serverRequestLosses are the differences between a recorded request and
-// what the client sends for the request DecodeRequestFor makes of it. Each
+// what the client sends for the request DecodeRequest makes of it. Each
 // has its reason; TestServerRequestCassettes pins the recorded bodies with
 // them, so any other difference fails it. None changes what the model is
 // asked, called with, or answered, so a gateway need not care.
@@ -206,9 +206,9 @@ func TestServerRequestCassettes(t *testing.T) {
 				continue
 			}
 			total++
-			req, err := DecodeRequestFor(model, []byte(in.Request.Body))
+			req, err := decodeReq(model, []byte(in.Request.Body))
 			if err != nil {
-				t.Errorf("%s interaction %d: DecodeRequestFor: %v\n%s", c.file, i, err, in.Request.Body)
+				t.Errorf("%s interaction %d: DecodeRequest: %v\n%s", c.file, i, err, in.Request.Body)
 				continue
 			}
 			got := encodeWire(t, req)
@@ -243,8 +243,13 @@ func TestServerRequestCassettes(t *testing.T) {
 // so a body without a modelId is refused rather than decoded with reasoning
 // marked for no model, which no request could replay.
 func TestDecodeRequestNeedsModel(t *testing.T) {
+	// The path's model is the one the request was routed and authorized by:
+	// a modelId in the body never overrides it.
+	if req := decode(t, claude, `{"modelId":"other","messages":[{"role":"user","content":[{"text":"hi"}]}]}`); req.Model != claude {
+		t.Errorf("body modelId overrode the path: model %q", req.Model)
+	}
 	checkInvalid(t, `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`, "modelId")
-	if req, err := DecodeRequest([]byte(`{"modelId":"us.anthropic.claude-haiku-4-5-20251001-v1:0","messages":[{"role":"user","content":[{"text":"hi"}]}]}`)); err != nil {
+	if req, err := decodeReq("", []byte(`{"modelId":"us.anthropic.claude-haiku-4-5-20251001-v1:0","messages":[{"role":"user","content":[{"text":"hi"}]}]}`)); err != nil {
 		t.Fatal(err)
 	} else if req.Model != "us.anthropic.claude-haiku-4-5-20251001-v1:0" {
 		t.Errorf("model %q", req.Model)

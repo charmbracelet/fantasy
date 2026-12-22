@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json/jsontext"
-	"errors"
 	"fmt"
 
 	"charm.land/fantasy/v2/internal/jsonr"
@@ -12,8 +11,6 @@ import (
 
 // The decoders walk tokens by hand so this package never imports
 // encoding/json/v2, whose init alone costs ~270 KiB of binary.
-
-var errTrailing = errors.New("converse: trailing data after the JSON value")
 
 // names are the strings jsonr.Name returns without allocating.
 var names = [...]string{

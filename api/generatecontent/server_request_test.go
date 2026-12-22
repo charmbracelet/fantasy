@@ -32,8 +32,8 @@ func TestServerRequestDecode(t *testing.T) {
 					t.Fatalf("options %+v", o)
 				}
 				// seed has no carrier: the whole generationConfig stays raw.
-				if r.Extra["generationConfig"] == nil || len(r.Extra) != 1 {
-					t.Fatalf("a generationConfig with an unmodeled member was not kept raw: %v", r.Extra)
+				if extraOf(r)["generationConfig"] == nil || len(extraOf(r)) != 1 {
+					t.Fatalf("a generationConfig with an unmodeled member was not kept raw: %v", extraOf(r))
 				}
 			},
 		},
@@ -122,8 +122,8 @@ func TestServerRequestDecode(t *testing.T) {
 				if r.ToolChoice.Mode != fantasy.ToolNamed || r.ToolChoice.Name != "f" {
 					t.Fatalf("tool choice %+v", r.ToolChoice)
 				}
-				if r.Extra["tools"] != nil {
-					t.Fatalf("tools kept raw: %v", r.Extra)
+				if extraOf(r)["tools"] != nil {
+					t.Fatalf("tools kept raw: %v", extraOf(r))
 				}
 			},
 		},
@@ -137,8 +137,8 @@ func TestServerRequestDecode(t *testing.T) {
 				if r.Output == nil || !equalJSON(string(r.Output.Schema), `{"type":"object"}`) {
 					t.Fatalf("output %+v", r.Output)
 				}
-				if r.Extra["labels"] == nil || r.Extra["safetySettings"] == nil || len(r.Extra) != 2 {
-					t.Fatalf("extra %v", r.Extra)
+				if extraOf(r)["labels"] == nil || extraOf(r)["safetySettings"] == nil || len(extraOf(r)) != 2 {
+					t.Fatalf("extra %v", extraOf(r))
 				}
 			},
 		},
@@ -151,24 +151,22 @@ func TestServerRequestDecode(t *testing.T) {
 				}
 			},
 		},
-		"model is not in the body": {
+		"model is the path's": {
 			`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
 			func(t *testing.T, r *fantasy.Request) {
-				if r.Model != "" {
+				if r.Model != testModel {
 					t.Fatalf("model %q", r.Model)
 				}
 			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, err := DecodeRequest([]byte(tc.body))
+			r, err := decodeReq([]byte(tc.body))
 			if err != nil {
 				t.Fatalf("DecodeRequest: %v", err)
 			}
 			tc.want(t, r)
-			// The round trip a gateway makes: the model from the URL path,
-			// then the client's encoder.
-			r.Model = "gemini-2.5-flash"
+			// The round trip a gateway makes, through the client's encoder.
 			if !equalJSON(string(encodeWire(t, r)), tc.body) {
 				t.Errorf("re-encoded body differs\n got %s\nwant %s", encodeWire(t, r), tc.body)
 			}
@@ -220,7 +218,7 @@ func TestServerRequestFixedPoint(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, err := DecodeRequest([]byte(tc.body))
+			r, err := decodeReq([]byte(tc.body))
 			if err != nil {
 				t.Fatalf("DecodeRequest: %v", err)
 			}
@@ -228,7 +226,7 @@ func TestServerRequestFixedPoint(t *testing.T) {
 			if !equalJSON(string(once), tc.encoded) {
 				t.Fatalf("re-encoded body differs\n got %s\nwant %s", once, tc.encoded)
 			}
-			again, err := DecodeRequest(once)
+			again, err := decodeReq(once)
 			if err != nil {
 				t.Fatalf("cannot re-decode own output: %v\n%s", err, once)
 			}
@@ -240,7 +238,7 @@ func TestServerRequestFixedPoint(t *testing.T) {
 }
 
 // TestServerRequestRaw checks members fantasy cannot model: each stays in
-// Request.Extra, whole, and the typed fields still serve consumers.
+// Options.Extra, whole, and the typed fields still serve consumers.
 func TestServerRequestRaw(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body string
@@ -304,23 +302,23 @@ func TestServerRequestRaw(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, err := DecodeRequest([]byte(tc.body))
+			r, err := decodeReq([]byte(tc.body))
 			if err != nil {
 				t.Fatalf("DecodeRequest: %v", err)
 			}
-			if len(r.Extra) != len(tc.keys) {
-				t.Fatalf("extra %v, want keys %v", r.Extra, tc.keys)
+			if len(extraOf(r)) != len(tc.keys) {
+				t.Fatalf("extra %v, want keys %v", extraOf(r), tc.keys)
 			}
 			for _, k := range tc.keys {
-				if _, ok := r.Extra[k]; !ok {
-					t.Fatalf("member %q not kept in Extra: %v", k, r.Extra)
+				if _, ok := extraOf(r)[k]; !ok {
+					t.Fatalf("member %q not kept in Extra: %v", k, extraOf(r))
 				}
 			}
 			once := encodeWire(t, r)
 			if !equalJSON(string(once), tc.body) {
 				t.Fatalf("raw members did not pass through\n got %s\nwant %s", once, tc.body)
 			}
-			again, err := DecodeRequest(once)
+			again, err := decodeReq(once)
 			if err != nil {
 				t.Fatalf("cannot re-decode own output: %v\n%s", err, once)
 			}
@@ -404,7 +402,7 @@ func TestServerRequestReject(t *testing.T) {
 		"trailing data":              {`{"contents":[{"role":"user","parts":[{"text":"x"}]}]} {}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := DecodeRequest([]byte(tc.body))
+			_, err := decodeReq([]byte(tc.body))
 			fe, ok := err.(*fantasy.Error)
 			if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.Param != tc.param {
 				t.Fatalf("DecodeRequest error %v, want ErrInvalidRequest at %q", err, tc.param)
@@ -434,7 +432,7 @@ func TestServerRequestSignatureShapes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":` + parts + `}]}`
-			r, err := DecodeRequest([]byte(body))
+			r, err := decodeReq([]byte(body))
 			if err != nil {
 				t.Fatalf("DecodeRequest: %v", err)
 			}
@@ -443,7 +441,7 @@ func TestServerRequestSignatureShapes(t *testing.T) {
 			if !equalJSON(string(once), body) {
 				t.Logf("replay differs in shape from the recorded body (pinned)\n got %s\nwant %s", once, body)
 			}
-			again, err := DecodeRequest(once)
+			again, err := decodeReq(once)
 			if err != nil {
 				t.Fatalf("cannot re-decode own output: %v\n%s", err, once)
 			}
@@ -470,7 +468,7 @@ func TestServerRequestTextBesideData(t *testing.T) {
 		`{"functionResponse":{"name":"f","response":{"output":"x"}},"willContinue":true}`,
 	} {
 		body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[` + part + `]}]}`
-		r, err := DecodeRequest([]byte(body))
+		r, err := decodeReq([]byte(body))
 		if err != nil {
 			t.Fatalf("DecodeRequest: %v\n%s", err, body)
 		}
@@ -482,7 +480,7 @@ func TestServerRequestTextBesideData(t *testing.T) {
 		if !equalJSON(string(once), body) {
 			t.Fatalf("the text beside the response was not kept\n got %s\nwant %s", once, body)
 		}
-		again, err := DecodeRequest(once)
+		again, err := decodeReq(once)
 		if err != nil {
 			t.Fatalf("cannot re-decode own output: %v\n%s", err, once)
 		}
@@ -519,11 +517,11 @@ func partsEqual(a, b []fantasy.Message) bool {
 
 // TestServerRequestProducer checks that decoded reasoning and provider
 // parts carry this API's producer and replay through NewRequest, whatever
-// the model a gateway then sets.
+// other Gemini model a gateway then routes to.
 func TestServerRequestProducer(t *testing.T) {
 	sig := b64(sigA)
 	body := `{"contents":[{"role":"model","parts":[{"text":"t","thought":true,"thoughtSignature":"` + sig + `"},{"executableCode":{"code":"1"}}]}]}`
-	r, err := DecodeRequest([]byte(body))
+	r, err := decodeReq([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}

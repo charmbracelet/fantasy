@@ -20,7 +20,7 @@ func TestServerRequestMemberNames(t *testing.T) {
 	for _, n := range []int{10, 5000, 70000} {
 		pad := strings.Repeat("p", n)
 		sig := strings.Repeat("A", (n+3)/4*4) // base64 of about n bytes
-		if _, err := DecodeRequest([]byte(`{"contents":[{"role":"model","parts":[{"thoughtSignature":"` + sig + `"},{"fileData":{"mimeType":"a/b","fileUri":"u"}}]}]}`)); err != nil {
+		if _, err := decodeReq([]byte(`{"contents":[{"role":"model","parts":[{"thoughtSignature":"` + sig + `"},{"fileData":{"mimeType":"a/b","fileUri":"u"}}]}]}`)); err != nil {
 			t.Errorf("n=%d: %v", n, err)
 			continue
 		}
@@ -30,7 +30,7 @@ func TestServerRequestMemberNames(t *testing.T) {
 			"response member":         {`{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"output":"x"},"anUnknownResponseMember":"` + pad + `"}}]}]}`, "contents[0].parts[0].functionResponse.anUnknownResponseMember"},
 			"part member beside data": {`{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"a/b","data":"YQ=="},"videoMetadata":{"fps":1,"x":"` + pad + `"}}]}]}`, "contents[0].parts[0].videoMetadata"},
 		} {
-			_, err := DecodeRequest([]byte(tc.body))
+			_, err := decodeReq([]byte(tc.body))
 			fe, ok := errors.AsType[*fantasy.Error](err)
 			if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.Param != tc.param {
 				t.Errorf("n=%d %s: error %v, want ErrInvalidRequest at %q", n, name, err, tc.param)
@@ -42,7 +42,7 @@ func TestServerRequestMemberNames(t *testing.T) {
 			"declaration member":   `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","description":"` + pad + `","someExtraMember":"v"}]}]}`,
 		}
 		for name, body := range bodies {
-			r, err := DecodeRequest([]byte(body))
+			r, err := decodeReq([]byte(body))
 			if err != nil {
 				t.Errorf("n=%d %s: %v", n, name, err)
 				continue

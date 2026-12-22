@@ -1,16 +1,12 @@
 package converse
 
 import (
-	"bytes"
 	"context"
-	"encoding/json/jsontext"
-	"io"
 	"iter"
 	"net/http"
 	"strings"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
@@ -59,8 +55,10 @@ type Client struct {
 	// Transport posts requests: base URL, auth, HTTP client and headers.
 	Transport transport.Client
 	Adapter   Adapter
-	// Options apply when a request carries no *Options of its own. A request's own Options replace
-	// the client's whole, not field by field.
+	// Options are the defaults of every request. A request's own *Options
+	// are laid over them field by field: a non-zero field replaces the
+	// default, Extra merges with the request's keys winning, and a zero
+	// field keeps the default.
 	Options Options
 }
 
@@ -117,15 +115,9 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		defer resp.Body.Close()
 		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: req.CaptureExtra}
-		// A streaming request answered with a plain JSON body is replayed,
-		// not framed: the non-streaming endpoint answers with one, whatever
-		// its Content-Type says.
-		var events func(io.Reader) sse.Source
-		if c.Adapter.Events != nil {
-			// The adapter reads resp.Body itself.
-			events = func(io.Reader) sse.Source { return c.Adapter.Events(resp) }
-		}
-		src, b, err := wire.Body(API, resp, events, false)
+		// Without an Adapter.Events the non-streaming endpoint answered, with
+		// one JSON body whatever its Content-Type says.
+		src, b, err := wire.Body(API, resp, c.Adapter.Events, false)
 		if err != nil {
 			yield(fantasy.Event{}, s.fail(err))
 			return
@@ -134,7 +126,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			s.run(src, yield)
 			return
 		}
-		r, err := decodeReply(bytes.NewReader(b))
+		r, err := decodeReply(b)
 		if err != nil {
 			yield(fantasy.Event{}, s.fail(err))
 			return
@@ -186,15 +178,10 @@ func statusError(se *transport.StatusError) *fantasy.Error {
 	return se.Classify(API, code, parseMessage(se.Body))
 }
 
-func decodeReply(body io.Reader) (*Response, error) {
-	h := &wire.Head{R: body}
-	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
+func decodeReply(reply []byte) (*Response, error) {
 	var r Response
-	if err := r.UnmarshalJSONFrom(d); err != nil {
-		return nil, h.Error(API, err)
-	}
-	if _, err := d.ReadToken(); err != io.EOF {
-		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: jsonr.ErrTrailing}
+	if err := wire.DecodeReply(API, reply, r.UnmarshalJSONFrom); err != nil {
+		return nil, err
 	}
 	return &r, nil
 }

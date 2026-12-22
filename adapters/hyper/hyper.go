@@ -77,7 +77,7 @@ var efforts = [...]struct{ from, to string }{
 }
 
 // prepare maps reasoning effort onto Hyper's levels and its thinking
-// switch, leaving a caller's own "thinking" in Request.Extra alone.
+// switch, leaving a caller's own "thinking" in Options.Extra alone.
 func prepare(_ context.Context, c *chatcompletions.Call) error {
 	c.Path = path
 	w := c.Request

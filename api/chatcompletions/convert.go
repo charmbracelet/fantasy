@@ -2,6 +2,7 @@ package chatcompletions
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"maps"
@@ -12,8 +13,8 @@ import (
 )
 
 // Options are chat-completions request settings. Put one in
-// fantasy.Request.Options, or set Client.Options as the default; a
-// request's own Options replace the client's whole, not field by field.
+// fantasy.Request.Options, or set Client.Options as the defaults it is laid
+// over.
 type Options struct {
 	// MaxCompletionTokens sends MaxTokens as max_completion_tokens instead
 	// of max_tokens. Set it for OpenAI's reasoning models (the o-series,
@@ -33,11 +34,11 @@ type Options struct {
 	// The server applies stop sequences to inline reasoning too, so one can
 	// end the stream inside it, leaving no answer.
 	ReasoningTags *Tags
-	// StrictTools sets function.strict on every tool when non-nil. The
-	// wire has a strict switch per tool; Options has one. When a request's
+	// StrictTools sets function.strict on every tool when non-nil. The wire
+	// has a strict switch per tool; Options has one. When a request's
 	// function tools disagree on strict, DecodeRequest keeps the raw tools
-	// list in Request.Extra["tools"]; Extra["tools"] wins over Request.Tools
-	// on encode, so edits to Request.Tools do not take effect in that case.
+	// list in Extra["tools"], which wins over Request.Tools on encode, so
+	// edits to Request.Tools do not take effect in that case.
 	StrictTools *bool
 	// StrictOutput sets strict on the json_schema of Request.Output when
 	// non-nil. It is separate from StrictTools: response_format.strict and
@@ -46,6 +47,10 @@ type Options struct {
 	// User sets user, the end-user id some servers use for abuse
 	// monitoring and caching.
 	User string
+	// Extra holds top-level body members this package does not model, by
+	// name. A member here replaces a modeled one of the same name, "model"
+	// and "messages" included.
+	Extra map[string]jsontext.Value
 }
 
 // API implements fantasy.Option.
@@ -55,15 +60,23 @@ func (*Options) API() string { return API }
 // the wire member at fault. The server codecs call it too.
 func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param, msg) }
 
-// options returns the request's own *Options, else defaults, else zero
-// Options.
+// options returns defaults with the request's own *Options laid over them
+// (wire.Options).
 func options(r *fantasy.Request, defaults *Options) *Options {
-	return wire.Options(r, defaults)
+	return wire.Options(r, defaults, func(own, defaults *Options) {
+		own.MaxCompletionTokens = own.MaxCompletionTokens || defaults.MaxCompletionTokens
+		own.ReplayReasoning = own.ReplayReasoning || defaults.ReplayReasoning
+		own.ReasoningTags = cmp.Or(own.ReasoningTags, defaults.ReasoningTags)
+		own.StrictTools = cmp.Or(own.StrictTools, defaults.StrictTools)
+		own.StrictOutput = cmp.Or(own.StrictOutput, defaults.StrictOutput)
+		own.User = cmp.Or(own.User, defaults.User)
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
+	})
 }
 
-// NewRequest converts req to a wire request, with req's own *Options or,
-// when it has none, opts (which may be nil). Messages of the zero
-// (unknown) Role and parts of the zero PartKind are skipped: fantasy
+// NewRequest converts req to a wire request, with req's own *Options laid
+// over opts (which may be nil), as over Client.Options. Messages of the
+// zero (unknown) Role and parts of the zero PartKind are skipped: fantasy
 // decodes roles and kinds it does not know to zero, and the caller is
 // expected to drop them before replay.
 func NewRequest(req *fantasy.Request, opts *Options) (*Request, error) {
@@ -82,6 +95,7 @@ func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, e
 		Stop:              Stop(req.Stop),
 		ParallelToolCalls: req.ParallelToolCalls,
 		User:              opts.User,
+		Extra:             maps.Clone(opts.Extra),
 	}
 	if opts.MaxCompletionTokens {
 		r.MaxCompletionTokens = req.MaxTokens
@@ -113,9 +127,6 @@ func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, e
 		case fantasy.ToolNamed:
 			r.ToolChoice.Function = req.ToolChoice.Name
 		}
-	}
-	if len(req.Extra) > 0 {
-		r.Extra = maps.Clone(req.Extra)
 	}
 	system := knownParts(req.System)
 	n := len(req.Messages)

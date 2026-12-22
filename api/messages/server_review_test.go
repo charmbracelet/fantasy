@@ -27,7 +27,7 @@ func TestDecodeRequestRejectsTopLevelDuplicates(t *testing.T) {
 		checkInvalid(t, tc.body, tc.param)
 	}
 	// One occurrence of an escaped name is not a duplicate.
-	if _, err := DecodeRequest([]byte(base + `,"x":"\u0078"}`)); err != nil {
+	if _, err := decodeReq([]byte(base + `,"x":"\u0078"}`)); err != nil {
 		t.Errorf("single escaped name rejected: %v", err)
 	}
 }

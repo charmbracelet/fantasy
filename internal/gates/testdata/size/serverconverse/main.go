@@ -19,27 +19,18 @@ func main() {
 
 	// The server-direction codec: decode a Converse request and answer with
 	// Converse stream events.
-	req, err := converse.DecodeRequest([]byte(os.Args[2]))
+	d, err := converse.DecodeRequest(os.Args[1], []byte(os.Args[2]))
 	if err != nil {
-		body, status, _ := converse.EncodeError(err)
-		_ = status
+		_, _, body := converse.EncodeError(err)
 		os.Stdout.Write(body)
 		return
 	}
-	_ = req
-	e := converse.NewStreamEncoder(converse.StreamOptions{})
-	write := func(evs []converse.StreamEvent) {
-		for _, ev := range evs {
-			os.Stdout.WriteString(ev.Type)
-			os.Stdout.Write(ev.Payload)
-		}
-	}
-	start, _ := e.Start(fantasy.ResponseInfo{Model: os.Args[1]})
-	write([]converse.StreamEvent{start})
-	evs, _ := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Delta: r.Text()})
-	write(evs)
-	done, _ := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
-	write(done)
-	resp, _ := converse.EncodeResponse(&fantasy.Response{})
+	_ = d
+	opts := converse.EncodeOptions{}
+	e := converse.NewStreamEncoder(os.Stdout, opts)
+	_ = e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: os.Args[1]}})
+	_ = e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Delta: r.Text()})
+	_ = e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
+	resp, _ := converse.EncodeResponse(&fantasy.Response{}, opts)
 	os.Stdout.Write(resp)
 }

@@ -95,12 +95,12 @@ func TestConvertOptions(t *testing.T) {
 		ToolChoice: fantasy.ToolChoice{Mode: fantasy.ToolNamed, Name: "f"},
 		Tools:      []fantasy.ToolSpec{{Name: "f"}},
 		Messages:   []fantasy.Message{fantasy.User("hi")}, ParallelToolCalls: &no,
-		Extra: map[string]jsontext.Value{"truncation": jsontext.Value(`"auto"`), "store": jsontext.Value(`true`)},
 	}
 	got := encodeJSON(t, r, &Options{
 		SystemRole: "developer", StrictTools: &yes, User: "u", SafetyIdentifier: "s",
 		PromptCacheKey: "k", ServiceTier: "flex", Effort: "minimal", Verbosity: "low", MaxToolCalls: 2,
 		Tools: []Tool{{Type: "web_search", Extra: map[string]jsontext.Value{"search_context_size": jsontext.Value(`"low"`)}}},
+		Extra: map[string]jsontext.Value{"truncation": jsontext.Value(`"auto"`), "store": jsontext.Value(`true`)},
 	})
 	sameJSON(t, got, `{"model":"m","input":[{"role":"developer","content":"a\n\nb"},{"role":"user","content":[{"type":"input_text","text":"hi"}]}],
 		"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{}},"strict":true},{"type":"web_search","search_context_size":"low"}],

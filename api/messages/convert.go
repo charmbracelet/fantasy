@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"maps"
@@ -16,7 +17,7 @@ import (
 const defaultMaxTokens = 4096
 
 // Options are Messages API settings. Put one in fantasy.Request.Options,
-// or set Client.Options as the default.
+// or set Client.Options as the defaults it is laid over.
 type Options struct {
 	// Betas are sent in the anthropic-beta header.
 	Betas []string
@@ -30,6 +31,10 @@ type Options struct {
 	// Tools are sent verbatim after the request's tools: server tools such
 	// as {"type":"web_search_20250305","name":"web_search"}.
 	Tools []Tool
+	// Extra holds top-level body members this package does not model, by
+	// name. A member here replaces a modeled one of the same name, "model"
+	// and "messages" included.
+	Extra map[string]jsontext.Value
 }
 
 func (*Options) API() string { return API }
@@ -65,20 +70,35 @@ func cacheControl(h *fantasy.CacheHint) *CacheControl {
 	return &CacheControl{Type: "ephemeral", TTL: wire.CacheTTL(h)}
 }
 
-// options returns the request's own *Options, else defaults, else zero
-// Options.
+// options returns defaults with the request's own *Options laid over them
+// (wire.Options).
 func options(r *fantasy.Request, defaults *Options) *Options {
-	return wire.Options(r, defaults)
+	return wire.Options(r, defaults, func(own, defaults *Options) {
+		if own.Betas == nil {
+			own.Betas = defaults.Betas
+		}
+		own.AdaptiveThinking = own.AdaptiveThinking || defaults.AdaptiveThinking
+		own.ThinkingDisplay = cmp.Or(own.ThinkingDisplay, defaults.ThinkingDisplay)
+		own.User = cmp.Or(own.User, defaults.User)
+		if own.Tools == nil {
+			own.Tools = defaults.Tools
+		}
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
+	})
 }
 
-// NewRequest converts r to a wire request, with r's own *Options or, when
-// it has none, opts (which may be nil). Stream is left false; Client sets
-// it. Reasoning is replayed only when another Messages model produced it,
-// since the API rejects thinking blocks without a valid signature.
-// Messages of the zero Role and parts of the zero PartKind (names this
-// version could not decode) are skipped.
+// NewRequest converts r to a wire request, with r's own *Options laid over
+// opts (which may be nil), as over Client.Options. Stream is left false;
+// Client sets it. Reasoning is replayed only when another Messages model
+// produced it, since the API rejects thinking blocks without a valid
+// signature. Messages of the zero Role and parts of the zero PartKind
+// (names this version could not decode) are skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
-	opts = options(r, opts)
+	return newRequest(r, options(r, opts))
+}
+
+// newRequest converts r with opts, already resolved by options.
+func newRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	if err := wire.CheckReasoning(API, r); err != nil {
 		return nil, err
 	}
@@ -89,7 +109,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 		TopP:          r.TopP,
 		TopK:          r.TopK,
 		StopSequences: r.Stop,
-		Extra:         maps.Clone(r.Extra),
+		Extra:         maps.Clone(opts.Extra),
 	}
 	if opts.User != "" {
 		w.Metadata = &Metadata{UserID: opts.User}

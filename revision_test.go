@@ -163,7 +163,6 @@ func TestRequestClone(t *testing.T) {
 		Temperature: &temp,
 		Reasoning:   &ReasoningConfig{Effort: EffortHigh},
 		Header:      http.Header{"X-A": {"1"}},
-		Extra:       map[string]jsontext.Value{"k": jsontext.Value("1")},
 	}
 	c := r.Clone()
 	if !reflect.DeepEqual(c, r) {
@@ -177,9 +176,8 @@ func TestRequestClone(t *testing.T) {
 	*c.Temperature = 1
 	c.Reasoning.Effort = EffortLow
 	c.Header.Set("X-A", "2")
-	c.Extra["k"] = jsontext.Value("2")
 	if r.System[0].Text != "s" || r.Messages[0].Text() != "a" || len(r.Messages) != 1 || r.Tools[0].Name != "t" || r.Stop[0] != "x" ||
-		*r.Temperature != 0.5 || r.Reasoning.Effort != EffortHigh || r.Header.Get("X-A") != "1" || string(r.Extra["k"]) != "1" {
+		*r.Temperature != 0.5 || r.Reasoning.Effort != EffortHigh || r.Header.Get("X-A") != "1" {
 		t.Errorf("editing the clone changed the original: %+v", r)
 	}
 	if (*Request)(nil).Clone() != nil {

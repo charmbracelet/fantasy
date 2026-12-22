@@ -15,7 +15,7 @@ func TestEncodeResponseCreated(t *testing.T) {
 		Message: fantasy.Message{Parts: []fantasy.Part{fantasy.TextPart("hi")}},
 		Finish:  fantasy.FinishStop,
 	}
-	body, err := EncodeResponse(resp)
+	body, err := EncodeResponse(resp, EncodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestEncodeResponseCreated(t *testing.T) {
 	if doc.Created == nil || *doc.Created <= 0 {
 		t.Fatalf("created missing or not positive: %s", body)
 	}
-	body, err = EncodeResponseWith(resp, StreamOptions{Created: 1700000000})
+	body, err = EncodeResponse(resp, EncodeOptions{Created: 1700000000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestEncodeResponseUsageExtra(t *testing.T) {
 		"cost":      jsontext.Value(`{"usd":0.01,"hypercredits":2}`),
 		"remaining": jsontext.Value(`{"hypercredits":100}`),
 	}
-	body, err := EncodeResponseWith(resp, StreamOptions{Created: 1700000000, UsageExtra: extra})
+	body, err := EncodeResponse(resp, EncodeOptions{Created: 1700000000, UsageExtra: usageExtra(extra)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,9 +81,9 @@ func TestEncodeResponseUsageExtra(t *testing.T) {
 	}
 }
 
-// TestEncodeResponseWithOptions: a whole reply takes the options a stream
+// TestEncodeResponseOptions: a whole reply takes the options a stream
 // does. A gateway that sets Model must not leak its upstream's model name.
-func TestEncodeResponseWithOptions(t *testing.T) {
+func TestEncodeResponseOptions(t *testing.T) {
 	resp := &fantasy.Response{
 		Info:    fantasy.ResponseInfo{ID: "upstream-id", Model: "upstream-model"},
 		Message: fantasy.Message{Parts: []fantasy.Part{fantasy.TextPart("hi")}},
@@ -95,9 +95,9 @@ func TestEncodeResponseWithOptions(t *testing.T) {
 		Model string         `json:"model"`
 		Usage map[string]any `json:"usage"`
 	}
-	encode := func(opts StreamOptions) (r reply) {
+	encode := func(opts EncodeOptions) (r reply) {
 		t.Helper()
-		body, err := EncodeResponseWith(resp, opts)
+		body, err := EncodeResponse(resp, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,12 +106,11 @@ func TestEncodeResponseWithOptions(t *testing.T) {
 		}
 		return r
 	}
-	got := encode(StreamOptions{
+	got := encode(EncodeOptions{
 		ID: "public-id", Model: "public",
-		UsageExtra: map[string]jsontext.Value{"static": jsontext.Value(`1`)},
-		UsageExtraFunc: func(u fantasy.Usage) map[string]jsontext.Value {
+		UsageExtra: func(u fantasy.Usage) map[string]jsontext.Value {
 			if u != resp.Usage {
-				t.Errorf("UsageExtraFunc got %+v", u)
+				t.Errorf("UsageExtra got %+v", u)
 			}
 			return map[string]jsontext.Value{"remaining": jsontext.Value(`96`)}
 		},
@@ -119,10 +118,10 @@ func TestEncodeResponseWithOptions(t *testing.T) {
 	if got.ID != "public-id" || got.Model != "public" {
 		t.Errorf("id %q model %q, want the options'", got.ID, got.Model)
 	}
-	if _, static := got.Usage["static"]; got.Usage["remaining"] != 96.0 || static || got.Usage["prompt_tokens"] != 3.0 {
-		t.Errorf("usage %v, want UsageExtraFunc's members in place of UsageExtra's", got.Usage)
+	if got.Usage["remaining"] != 96.0 || got.Usage["prompt_tokens"] != 3.0 {
+		t.Errorf("usage %v, want UsageExtra's member beside the counts", got.Usage)
 	}
-	if got = encode(StreamOptions{}); got.ID != "upstream-id" || got.Model != "upstream-model" {
+	if got = encode(EncodeOptions{}); got.ID != "upstream-id" || got.Model != "upstream-model" {
 		t.Errorf("without options: id %q model %q", got.ID, got.Model)
 	}
 }

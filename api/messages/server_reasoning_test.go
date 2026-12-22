@@ -22,12 +22,12 @@ func ccGateway(t *testing.T, sseBody string) (wire []byte, again []fantasy.Event
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sseBody)), Request: r}, nil
 	})}}}
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{ID: "msg_1"})
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "msg_1"})
 	for ev, err := range cc.Stream(t.Context(), &fantasy.Request{Model: "gpt-x", Messages: []fantasy.Message{fantasy.User("hi")}}) {
 		if err != nil {
 			t.Fatalf("chatcompletions: %v", err)
 		}
-		if err := streamEvent(e, ev); err != nil {
+		if err := e.Event(ev); err != nil {
 			t.Fatalf("encoding %+v: %v", ev, err)
 		}
 	}
@@ -77,7 +77,7 @@ func TestServerStreamGatewayReasoning(t *testing.T) {
 		}
 	}
 	body := fmt.Sprintf(`{"model":"gpt-x","max_tokens":100,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[%s]},{"role":"user","content":"more"}]}`, strings.Join(blocks, ","))
-	if _, err := DecodeRequest([]byte(body)); err != nil {
+	if _, err := decodeReq([]byte(body)); err != nil {
 		t.Errorf("the client's next request was rejected: %v\n%s", err, body)
 	}
 }
@@ -93,7 +93,7 @@ func TestServerStreamUnsignedReasoning(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: "unsigned thought"})}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	wire, again := serverStream(t, events, StreamOptions{})
+	wire, again := serverStream(t, events, EncodeOptions{})
 	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start message_delta message_stop" {
 		t.Errorf("unsigned reasoning wrote a block: %v\n%s", got, wire)
 	}
@@ -106,7 +106,7 @@ func TestServerStreamUnsignedReasoning(t *testing.T) {
 		Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
 			{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: "unsigned thought"})},
 		}},
-	})
+	}, EncodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestServerStreamSignedReasoningHeld(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: "let me think", Signature: []byte("sig")})}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	wire, again := serverStream(t, events, StreamOptions{})
+	wire, again := serverStream(t, events, EncodeOptions{})
 	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start content_block_start content_block_delta content_block_delta content_block_delta content_block_stop message_delta message_stop" {
 		t.Errorf("events %v\n%s", got, wire)
 	}
@@ -173,7 +173,7 @@ func TestServerStreamReasoningProducerAtEnd(t *testing.T) {
 			}
 			events = append(events, text...)
 			events = append(events, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
-			wire, again := serverStream(t, events, StreamOptions{})
+			wire, again := serverStream(t, events, EncodeOptions{})
 			if bytes.Contains(wire, []byte(`"thinking`)) || bytes.Contains(wire, []byte("redacted_thinking")) {
 				t.Errorf("another API's reasoning reached the wire:\n%s", wire)
 			}
@@ -190,7 +190,7 @@ func TestServerStreamReasoningProducerAtEnd(t *testing.T) {
 		{Kind: fantasy.EventReasoningDelta, Index: 0, Delta: "summary"},
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: "summary", Encrypted: []byte("ZW5j")})}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
-	}, StreamOptions{})
+	}, EncodeOptions{})
 	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start content_block_start content_block_stop message_delta message_stop" {
 		t.Errorf("events %v\n%s", got, wire)
 	}
@@ -214,7 +214,7 @@ func TestServerStreamPingWhileReasoningHeld(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Text: "x", Signature: []byte("sig")})}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	wire, _ := serverStream(t, events, StreamOptions{})
+	wire, _ := serverStream(t, events, EncodeOptions{})
 	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start content_block_start ping content_block_delta content_block_delta content_block_stop message_delta message_stop" {
 		t.Errorf("events %v\n%s", got, wire)
 	}
@@ -235,7 +235,7 @@ func TestServerStreamPingHeldByDroppedReasoning(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "answer"}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	wire, _ := serverStream(t, events, StreamOptions{})
+	wire, _ := serverStream(t, events, EncodeOptions{})
 	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start content_block_start ping content_block_delta content_block_stop message_delta message_stop" {
 		t.Errorf("events %v\n%s", got, wire)
 	}

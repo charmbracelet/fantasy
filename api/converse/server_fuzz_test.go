@@ -24,7 +24,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, body []byte) {
-		req, err := DecodeRequest(body)
+		req, err := decodeReq("", body)
 		if err != nil {
 			return
 		}
@@ -57,7 +57,7 @@ func FuzzRequestReencode(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, body []byte) {
-		req, err := DecodeRequest(body)
+		req, err := decodeReq("", body)
 		if err != nil {
 			return
 		}
@@ -68,7 +68,7 @@ func FuzzRequestReencode(f *testing.F) {
 		// The encoded body carries no modelId: Converse puts the model in
 		// the URL path, so the gateway decodes its own output for the model
 		// it already knows.
-		again, err := DecodeRequestFor(req.Model, once)
+		again, err := decodeReq(req.Model, once)
 		if err != nil {
 			t.Fatalf("gateway cannot re-decode its own output: %v\ninput %q\noutput %q", err, body, once)
 		}

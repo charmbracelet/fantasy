@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/internal/eventstream"
 )
 
 // The vectors in testdata/aws are aws-sdk-go-v2's eventstream test suite
@@ -32,9 +33,9 @@ type awsVector struct {
 func rawValue(t *testing.T, typ byte, v jsontext.Value) []byte {
 	var n int64
 	switch typ {
-	case typeTrue, typeFalse:
+	case eventstream.TypeTrue, eventstream.TypeFalse:
 		return nil
-	case typeBytes, typeString, typeUUID:
+	case eventstream.TypeBytes, eventstream.TypeString, eventstream.TypeUUID:
 		var s string
 		if err := json.Unmarshal(v, &s); err != nil {
 			t.Fatal(err)
@@ -49,11 +50,11 @@ func rawValue(t *testing.T, typ byte, v jsontext.Value) []byte {
 		t.Fatal(err)
 	}
 	switch typ {
-	case typeByte:
+	case eventstream.TypeByte:
 		return []byte{byte(n)}
-	case typeInt16:
+	case eventstream.TypeInt16:
 		return binary.BigEndian.AppendUint16(nil, uint16(n))
-	case typeInt32:
+	case eventstream.TypeInt32:
 		return binary.BigEndian.AppendUint32(nil, uint32(n))
 	}
 	return binary.BigEndian.AppendUint64(nil, uint64(n))
@@ -81,23 +82,23 @@ func TestAWSVectorsPositive(t *testing.T) {
 			if int(want.TotalLength) != len(enc) || binary.BigEndian.Uint32(enc[4:]) != want.HeadersLength {
 				t.Fatalf("vector lengths disagree")
 			}
-			fr := frames{r: bytes.NewReader(enc)}
-			if !fr.next() {
-				t.Fatal(fr.err)
+			fr := eventstream.Reader{R: bytes.NewReader(enc)}
+			if !fr.Next() {
+				t.Fatal(fr.Err)
 			}
-			if !bytes.Equal(fr.payload, want.Payload) {
-				t.Fatalf("payload %q, want %q", fr.payload, want.Payload)
+			if !bytes.Equal(fr.Payload, want.Payload) {
+				t.Fatalf("payload %q, want %q", fr.Payload, want.Payload)
 			}
-			if len(fr.headers) != len(want.Headers) {
-				t.Fatalf("%d headers, want %d", len(fr.headers), len(want.Headers))
+			if len(fr.Headers) != len(want.Headers) {
+				t.Fatalf("%d headers, want %d", len(fr.Headers), len(want.Headers))
 			}
 			for i, h := range want.Headers {
-				got := fr.headers[i]
-				if string(got.name) != h.Name || got.typ != h.Type || !bytes.Equal(got.value, rawValue(t, h.Type, h.Value)) {
-					t.Errorf("header %d: got %s/%d/% x, want %s/%d/%s", i, got.name, got.typ, got.value, h.Name, h.Type, h.Value)
+				got := fr.Headers[i]
+				if string(got.Name) != h.Name || got.Type != h.Type || !bytes.Equal(got.Value, rawValue(t, h.Type, h.Value)) {
+					t.Errorf("header %d: got %s/%d/% x, want %s/%d/%s", i, got.Name, got.Type, got.Value, h.Name, h.Type, h.Value)
 				}
 			}
-			if fr.next() || fr.err == nil {
+			if fr.Next() || fr.Err == nil {
 				t.Fatal("want EOF after one message")
 			}
 		})
@@ -106,10 +107,10 @@ func TestAWSVectorsPositive(t *testing.T) {
 
 func TestAWSVectorsNegative(t *testing.T) {
 	want := map[string]error{
-		"corrupted_header_len": errPreludeCRC,
-		"corrupted_headers":    errMessageCRC,
-		"corrupted_length":     errPreludeCRC,
-		"corrupted_payload":    errMessageCRC,
+		"corrupted_header_len": eventstream.ErrPreludeCRC,
+		"corrupted_headers":    eventstream.ErrMessageCRC,
+		"corrupted_length":     eventstream.ErrPreludeCRC,
+		"corrupted_payload":    eventstream.ErrMessageCRC,
 	}
 	for name, sentinel := range want {
 		t.Run(name, func(t *testing.T) {

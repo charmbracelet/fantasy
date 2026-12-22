@@ -83,7 +83,7 @@ func TestMessagesExtraStream(t *testing.T) {
 // TestMessagesExtraReply: a whole reply carries the same members.
 func TestMessagesExtraReply(t *testing.T) {
 	reply := `{"id":"msg_1","model":"claude","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","container":{"id":"cntr_reply"},"service_tier":"priority","usage":{"input_tokens":1,"output_tokens":1,"service_tier":"standard"}}`
-	r, err := decodeReply(strings.NewReader(reply), true)
+	r, err := decodeReply([]byte(reply), true)
 	if err != nil {
 		t.Fatal(err)
 	}

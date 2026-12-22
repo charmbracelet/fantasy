@@ -57,7 +57,7 @@ func TestApplyReasoning(t *testing.T) {
 	on := false
 	ApplyReasoning(w, &Reasoning{Enabled: &on}, &fantasy.ReasoningConfig{Budget: 99})
 	if string(w.Extra["reasoning"]) != `{"max_tokens":99}` {
-		t.Errorf("Request.Extra keeps the first reasoning object: %s", w.Extra["reasoning"])
+		t.Errorf("Options.Extra keeps the first reasoning object: %s", w.Extra["reasoning"])
 	}
 	w = &chatcompletions.Request{}
 	ApplyReasoning(w, &Reasoning{Enabled: &on}, nil)

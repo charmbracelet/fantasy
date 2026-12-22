@@ -8,9 +8,20 @@ import (
 	"charm.land/fantasy/v2/internal/reqdec"
 )
 
-// DecodeRequest decodes an OpenAI Responses request. Unknown top-level
-// members are retained in Request.Extra, as is stream (the client sets it;
-// a gateway reads it there) and metadata, which has no typed member.
+// Decoded is a decoded request and how its client wants the answer sent,
+// which is the server's to act on and never part of the request forwarded.
+type Decoded struct {
+	Request *fantasy.Request
+	// Stream is the stream member: answer with NewStreamEncoder when true
+	// and EncodeResponse otherwise.
+	Stream bool
+}
+
+// DecodeRequest decodes an OpenAI Responses request. stream goes in the
+// Decoded result, and stream_options, which only shapes that stream, is
+// dropped. Every other top-level member this package does not model,
+// metadata included, is retained in the Extra of the request's *Options,
+// which only a Responses client reads.
 //
 // instructions and system or developer message items all become
 // Request.System, in order, with instructions first whatever its position in
@@ -62,7 +73,7 @@ import (
 // or travels in Options.Effort; reasoning.summary is Options.ReasoningSummary.
 // Last, NewRequest runs over the result, so what the client cannot send is
 // rejected here with its error: everything DecodeRequest accepts re-encodes.
-func DecodeRequest(body []byte) (*fantasy.Request, error) {
+func DecodeRequest(body []byte) (*Decoded, error) {
 	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}}
 	if !d.Open(body, API) {
 		return nil, invalid("", "request body must be a JSON object")
@@ -78,7 +89,7 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	if _, err := NewRequest(d.req, nil); err != nil {
 		return nil, err
 	}
-	return d.req, nil
+	return &Decoded{Request: d.req, Stream: d.stream}, nil
 }
 
 // requestDecoder reads the body with the shared request-decoder kit.
@@ -86,6 +97,8 @@ type requestDecoder struct {
 	reqdec.Decoder
 	req  *fantasy.Request
 	opts *Options
+	// stream is the stream member.
+	stream bool
 	// instructions is the instructions member, held until finish so it
 	// leads System whatever its position in the body.
 	instructions string
@@ -142,10 +155,10 @@ func (d *requestDecoder) finish() {
 		d.opts.StrictTools = v
 	}
 	if d.toolsRaw {
-		d.Extra("tools", d.rawTools, &d.req.Extra)
+		d.Extra("tools", d.rawTools, &d.opts.Extra)
 	}
 	if d.hasToolChoice && (d.toolChoiceRaw || !d.toolChoiceNamed && len(d.req.Tools) == 0 && len(d.opts.Tools) == 0) {
-		d.Extra("tool_choice", d.rawToolChoice, &d.req.Extra)
+		d.Extra("tool_choice", d.rawToolChoice, &d.opts.Extra)
 	}
 	d.req.Options = []fantasy.Option{d.opts}
 }
@@ -192,10 +205,12 @@ func (d *requestDecoder) member(name []byte) error {
 			d.req.TopP = v
 		}
 	case "stream":
-		if v := d.Raw(); v.Kind() == 't' || v.Kind() == 'f' {
-			d.Extra("stream", v, &d.req.Extra)
-		} else if v.Kind() != 'n' && d.Err == nil {
-			d.Fail("stream", "stream must be a boolean or null")
+		if v := d.Boolean("stream"); v != nil {
+			d.stream = *v
+		}
+	case "stream_options":
+		if v := d.Raw(); v.Kind() != '{' && v.Kind() != 'n' && d.Err == nil {
+			d.Fail("stream_options", "stream_options must be an object or null")
 		}
 	case "reasoning":
 		d.reasoning(d.Raw())
@@ -226,7 +241,7 @@ func (d *requestDecoder) member(name []byte) error {
 		d.opts.ServiceTier = d.Str()
 	case "metadata":
 		if v := d.Raw(); v.Kind() == '{' {
-			d.Extra("metadata", v, &d.req.Extra)
+			d.Extra("metadata", v, &d.opts.Extra)
 		} else if v.Kind() != 'n' && d.Err == nil {
 			d.Fail("metadata", "metadata must be an object or null")
 		}
@@ -237,7 +252,7 @@ func (d *requestDecoder) member(name []byte) error {
 			d.Fail("", "a member has an empty name")
 			return d.D.SkipValue()
 		}
-		d.ExtraMember(name, &d.req.Extra)
+		d.ExtraMember(name, &d.opts.Extra)
 	}
 	if d.Err != nil {
 		return d.Err // never a typed nil *fantasy.Error: that is a non-nil error
@@ -442,7 +457,7 @@ func (d *requestDecoder) text(v jsontext.Value) {
 		}, true)
 	}
 	if raw && d.Err == nil {
-		d.Extra("text", v, &d.req.Extra)
+		d.Extra("text", v, &d.opts.Extra)
 	}
 }
 
@@ -513,6 +528,6 @@ func (d *requestDecoder) include(v jsontext.Value) {
 		n++
 	})
 	if n == 0 && d.Err == nil {
-		d.Extra("include", v, &d.req.Extra)
+		d.Extra("include", v, &d.opts.Extra)
 	}
 }

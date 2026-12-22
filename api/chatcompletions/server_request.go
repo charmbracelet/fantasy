@@ -9,11 +9,25 @@ import (
 	"charm.land/fantasy/v2/internal/jsonr"
 )
 
-// DecodeRequest decodes an OpenAI Chat Completions request. Unknown
-// top-level members are retained in Request.Extra. A top-level member that
-// appears twice is rejected with ErrInvalidRequest naming it, never merged:
-// two messages arrays would become two turns, and two temperatures would
-// silently keep the last.
+// Decoded is a decoded request and how its client wants the answer sent,
+// which is the server's to act on and never part of the request forwarded.
+type Decoded struct {
+	Request *fantasy.Request
+	// Stream is the stream member: answer with NewStreamEncoder when true
+	// and EncodeResponse otherwise.
+	Stream bool
+	// IncludeUsage is stream_options.include_usage: the client expects the
+	// trailing usage chunk (UsageTrailing).
+	IncludeUsage bool
+}
+
+// DecodeRequest decodes an OpenAI Chat Completions request. stream and
+// stream_options go in the Decoded result. Every other top-level member
+// this package does not model is retained in the Extra of the request's
+// *Options, which only a chat-completions client reads. A top-level member
+// that appears twice is rejected with ErrInvalidRequest naming it, never
+// merged: two messages arrays would become two turns, and two temperatures
+// would silently keep the last.
 //
 // System and developer messages both become Request.System, in order,
 // hoisted ahead of Request.Messages; developer is not distinguished on
@@ -39,9 +53,9 @@ import (
 // Request.Tools is empty (for example with only built-in tools), the
 // converter would omit it, so it is carried in Extra["tool_choice"] instead;
 // a gateway forwarding built-in tools must therefore keep that Extra member.
-func DecodeRequest(body []byte) (*fantasy.Request, error) {
-	d := requestDecoder{opts: &Options{}}
-	d.req = &fantasy.Request{}
+func DecodeRequest(body []byte) (*Decoded, error) {
+	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}}
+	d.out.Request = d.req
 	d.s.reset(body)
 	if d.s.peek() != '{' {
 		d.s.skip()
@@ -85,11 +99,12 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 		}
 	}
 	d.req.Options = []fantasy.Option{d.opts}
-	return d.req, nil
+	return &d.out, nil
 }
 
 type requestDecoder struct {
 	s    scanner
+	out  Decoded
 	req  *fantasy.Request
 	opts *Options
 	err  *fantasy.Error
@@ -198,8 +213,12 @@ func (d *requestDecoder) request() {
 			d.stop()
 		case "parallel_tool_calls":
 			d.req.ParallelToolCalls = d.optBool("parallel_tool_calls")
-		case "stream", "stream_options":
-			d.topExtra(name)
+		case "stream":
+			if v := d.optBool("stream"); v != nil {
+				d.out.Stream = *v
+			}
+		case "stream_options":
+			d.streamOptions()
 		case "reasoning_effort":
 			d.reasoningEffort()
 		case "response_format":
@@ -210,7 +229,34 @@ func (d *requestDecoder) request() {
 	}
 }
 
-// topExtra keeps an unknown member whole in Request.Extra.
+// streamOptions reads include_usage. Any other member asks about the
+// framing of a stream this package writes its own way, and is dropped.
+func (d *requestDecoder) streamOptions() {
+	raw := d.s.skip()
+	if d.s.err != nil || string(raw) == "null" || d.dupNames("stream_options", raw) {
+		return
+	}
+	if raw[0] != '{' {
+		d.fail("stream_options", "stream_options must be an object or null")
+		return
+	}
+	var s scanner
+	s.reset(raw)
+	for k := s.first(); k != nil; k = s.next() {
+		if string(k) != "include_usage" {
+			s.skip()
+			continue
+		}
+		v, _, ok := parseOptionalBool(s.skip())
+		if !ok {
+			d.fail("stream_options.include_usage", "include_usage must be a boolean or null")
+			return
+		}
+		d.out.IncludeUsage = v
+	}
+}
+
+// topExtra keeps an unknown member whole in Options.Extra.
 func (d *requestDecoder) topExtra(name string) {
 	v := bytes.Clone(d.s.skip())
 	if d.s.err != nil {
@@ -222,7 +268,7 @@ func (d *requestDecoder) topExtra(name string) {
 	d.storeExtra(name, v)
 }
 
-// topExtraValue keeps an already-read member whole in Request.Extra: a tools
+// topExtraValue keeps an already-read member whole in Options.Extra: a tools
 // list with a foreign tool, an unmodelled response_format or tool_choice.
 func (d *requestDecoder) topExtraValue(name string, raw []byte) {
 	if d.dupNames(name, raw) {
@@ -232,10 +278,10 @@ func (d *requestDecoder) topExtraValue(name string, raw []byte) {
 }
 
 func (d *requestDecoder) storeExtra(name string, raw []byte) {
-	if d.req.Extra == nil {
-		d.req.Extra = make(map[string]jsontext.Value)
+	if d.opts.Extra == nil {
+		d.opts.Extra = make(map[string]jsontext.Value)
 	}
-	d.req.Extra[name] = raw
+	d.opts.Extra[name] = raw
 }
 
 // dupNames refuses a raw value that repeats an object member name, at any

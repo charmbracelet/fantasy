@@ -134,26 +134,14 @@ func sameItemID(want, got, prefix string) bool {
 	return strings.HasPrefix(got, prefix)
 }
 
-// streamEvent feeds ev to e the way a model's stream feeds a gateway.
-func streamEvent(e *StreamEncoder, ev fantasy.Event) error {
-	switch ev.Kind {
-	case fantasy.EventStart:
-		return e.Start(*ev.Info)
-	case fantasy.EventFinish:
-		return e.Finish(ev)
-	default:
-		return e.Event(ev)
-	}
-}
-
 // encodeEvents streams events through a server encoder and reads the
 // result back with the client, under fantasytest's contract check.
-func encodeEvents(t *testing.T, events []fantasy.Event, opts StreamOptions) (wire []byte, got []fantasy.Event) {
+func encodeEvents(t *testing.T, events []fantasy.Event, opts EncodeOptions) (wire []byte, got []fantasy.Event) {
 	t.Helper()
 	var out strings.Builder
 	e := NewStreamEncoder(&out, opts)
 	for _, ev := range events {
-		if err := streamEvent(e, ev); err != nil {
+		if err := e.Event(ev); err != nil {
 			t.Fatalf("encoding %+v: %v", ev, err)
 		}
 	}

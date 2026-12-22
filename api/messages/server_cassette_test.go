@@ -55,7 +55,7 @@ func TestServerResponseCassettes(t *testing.T) {
 			if !strings.HasSuffix(in.Request.URL, DefaultPath) || in.Response.Code < 200 || in.Response.Code >= 300 {
 				continue
 			}
-			req, err := DecodeRequest([]byte(in.Request.Body))
+			req, err := decodeReq([]byte(in.Request.Body))
 			if err != nil {
 				t.Fatalf("%s interaction %d: %v", c.file, i, err)
 			}
@@ -72,9 +72,9 @@ func TestServerResponseCassettes(t *testing.T) {
 						}
 					}
 					var out strings.Builder
-					e := NewStreamEncoder(&out, StreamOptions{ID: id})
+					e := NewStreamEncoder(&out, EncodeOptions{ID: id})
 					for _, ev := range want {
-						if err := streamEvent(e, ev); err != nil {
+						if err := e.Event(ev); err != nil {
 							t.Fatalf("encoding %+v: %v", ev, err)
 						}
 					}
@@ -84,7 +84,7 @@ func TestServerResponseCassettes(t *testing.T) {
 					return
 				}
 				whole++
-				encoded, err := EncodeResponse(gather(t, want))
+				encoded, err := EncodeResponse(gather(t, want), EncodeOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}

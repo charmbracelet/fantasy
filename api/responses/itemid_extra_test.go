@@ -16,7 +16,7 @@ import (
 // non-streaming client path does.
 func replayBody(t *testing.T, body string, capture bool) (*fantasy.Response, []fantasy.Event) {
 	t.Helper()
-	r, err := decodeReply(strings.NewReader(body), capture)
+	r, err := decodeReply([]byte(body), capture)
 	if err != nil {
 		t.Fatal(err)
 	}

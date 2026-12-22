@@ -10,21 +10,6 @@ import (
 	"charm.land/fantasy/v2/sse"
 )
 
-// StreamOptions configures a server-side stream encoder.
-type StreamOptions struct {
-	// Usage repeats the input and cache counters, as last reported, in the
-	// usage of the final message_delta. Off, message_delta carries the
-	// output tokens only, as the API sends them; the input counters are in
-	// message_start either way.
-	Usage bool
-	// ID is the response id. It overrides the id of Start's info and the
-	// generated one.
-	ID string
-	// Model is the model the reply reports. It overrides the model of
-	// Start's info.
-	Model string
-}
-
 // StreamEncoder turns fantasy events into a Messages event stream, the
 // shape a gateway answers a streaming request with:
 //
@@ -71,20 +56,20 @@ type StreamOptions struct {
 // while a reasoning part is held is written when that part's block opens,
 // right after its content_block_start, as a ping held for any other part is;
 // if the part writes no block it stays held for the next block or the finish.
-// Finish writes message_stop and
-// ends the stream: after it, as after Fail, Start, Event, Finish and Fail
-// return an error without writing. Flush still flushes.
+// EventFinish writes message_delta and message_stop and ends the stream:
+// after it, as after Fail, Event and Fail return an error without writing.
+// Flush still flushes.
 type StreamEncoder struct {
-	opts    StreamOptions
+	opts    EncodeOptions
 	sse     *sse.Writer
 	id      string
 	model   string
 	usage   fantasy.Usage
 	started bool
-	// state is the stream's terminal state, once Finish or Fail ended it.
+	// state is the stream's terminal state, once EventFinish or Fail ended it.
 	state servercodec.State
 	// blocks maps a fantasy part index to its wire block; order lists the
-	// part indexes in part-start order, for flushing held runes at Finish.
+	// part indexes in part-start order, for flushing held runes at the finish.
 	blocks    map[int]*serverBlock
 	order     []int
 	nextBlock int
@@ -131,36 +116,14 @@ type serverBlock struct {
 	carry servercodec.Carry
 }
 
-const (
-	pendingText byte = iota + 1
-	pendingThinking
-	pendingInput
-)
-
-// NewStreamEncoder returns a server-side SSE encoder over w. A nil ID is
-// taken from Start's info, or generated.
-func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
+// NewStreamEncoder returns a server-side SSE encoder writing to w.
+func NewStreamEncoder(w io.Writer, opts EncodeOptions) *StreamEncoder {
 	e := &StreamEncoder{opts: opts, id: opts.ID, model: opts.Model, sse: sse.NewWriter(w), blocks: make(map[int]*serverBlock), buf: make([]byte, 0, 256), en: new(enc), flush: servercodec.NewFlusher(w)}
 	e.id = servercodec.NewID("msg_", e.id, false)
 	return e
 }
 
-// Start records the response's id and model. Nothing is written until the
-// first output, so that the input usage which follows is in message_start.
-func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
-	if err := e.ended(); err != nil {
-		return err
-	}
-	if e.opts.ID == "" && info.ID != "" {
-		e.id = info.ID
-	}
-	if e.opts.Model == "" {
-		e.model = info.Model
-	}
-	return nil
-}
-
-// Event writes one fantasy event, or records usage for Finish.
+// Event writes one fantasy event, or records usage for the finish.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	if err := e.ended(); err != nil {
 		return err
@@ -170,7 +133,14 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		if ev.Info == nil {
 			return invalid("events", "start event has no response info")
 		}
-		return e.Start(*ev.Info)
+		// Nothing is written until the first output, so that the input
+		// usage which follows is in message_start.
+		if e.opts.ID == "" && ev.Info.ID != "" {
+			e.id = ev.Info.ID
+		}
+		if e.opts.Model == "" {
+			e.model = ev.Info.Model
+		}
 	case fantasy.EventUsage:
 		if ev.Usage != nil {
 			e.usage = e.usage.Merge(*ev.Usage)
@@ -182,17 +152,17 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		}
 		return e.writePing()
 	case fantasy.EventTextDelta:
-		return e.delta(ev.Index, pendingText, ev.Delta)
+		return e.delta(ev.Index, fantasy.PartText, ev.Delta)
 	case fantasy.EventReasoningDelta:
 		return e.holdReasoning(ev.Index, ev.Delta)
 	case fantasy.EventToolInputDelta:
-		return e.delta(ev.Index, pendingInput, ev.Delta)
+		return e.delta(ev.Index, fantasy.PartToolCall, ev.Delta)
 	case fantasy.EventPartStart:
 		return e.partStart(ev)
 	case fantasy.EventPartEnd:
 		return e.partEnd(ev)
 	case fantasy.EventFinish:
-		return e.Finish(ev)
+		return e.finish(ev)
 	}
 	return nil
 }
@@ -289,7 +259,7 @@ func (e *StreamEncoder) endPart(ev fantasy.Event) error {
 	}
 	switch p.Kind {
 	case fantasy.PartText:
-		if err := e.complete(i, pendingText, p.Text, b.sent); err != nil {
+		if err := e.complete(i, fantasy.PartText, p.Text, b.sent); err != nil {
 			return err
 		}
 		if !b.open {
@@ -327,11 +297,11 @@ func (e *StreamEncoder) endPart(ev fantasy.Event) error {
 			held := b.held
 			b.held = nil
 			for _, s := range held {
-				if err := e.delta(i, pendingThinking, s); err != nil {
+				if err := e.delta(i, fantasy.PartReasoning, s); err != nil {
 					return err
 				}
 			}
-			if err := e.complete(i, pendingThinking, r.Text, b.sent); err != nil {
+			if err := e.complete(i, fantasy.PartReasoning, r.Text, b.sent); err != nil {
 				return err
 			}
 			if s := string(r.Signature); len(s) > b.sig {
@@ -362,7 +332,7 @@ func (e *StreamEncoder) endPart(ev fantasy.Event) error {
 				full = string(raw)
 			}
 		}
-		if err := e.complete(i, pendingInput, full, b.sent); err != nil {
+		if err := e.complete(i, fantasy.PartToolCall, full, b.sent); err != nil {
 			return err
 		}
 		if c.Invalid {
@@ -392,7 +362,7 @@ func (e *StreamEncoder) endPart(ev fantasy.Event) error {
 // held: full has the whole rune, so the held bytes are dropped rather than
 // written again ahead of it (the client would read a U+FFFD and a double).
 // When full does not complete the rune, the held bytes go out as they are.
-func (e *StreamEncoder) complete(part int, kind byte, full string, sent int) error {
+func (e *StreamEncoder) complete(part int, kind fantasy.PartKind, full string, sent int) error {
 	if held := e.blocks[part].carry.Complete(full, sent); held != "" {
 		if err := e.emitDelta(part, kind, held); err != nil {
 			return err
@@ -424,7 +394,7 @@ func (e *StreamEncoder) holdReasoning(part int, s string) error {
 // delta streams s as a delta of part. A rune cut at the end of s is held on
 // the part's own carry for its next delta to complete, so interleaved parts
 // never mix their runes.
-func (e *StreamEncoder) delta(part int, kind byte, s string) error {
+func (e *StreamEncoder) delta(part int, kind fantasy.PartKind, s string) error {
 	if s == "" {
 		return nil
 	}
@@ -445,12 +415,12 @@ func (e *StreamEncoder) delta(part int, kind byte, s string) error {
 // emitDelta writes head as a delta of kind on part's block, opening it, and
 // counts the bytes written. head is not pushed through the carry again: it
 // is either whole runes or held bytes going out as they are.
-func (e *StreamEncoder) emitDelta(part int, kind byte, head string) error {
+func (e *StreamEncoder) emitDelta(part int, kind fantasy.PartKind, head string) error {
 	typ, field := DeltaText, "text"
 	switch kind {
-	case pendingThinking:
+	case fantasy.PartReasoning:
 		typ, field = DeltaThinking, "thinking"
-	case pendingInput:
+	case fantasy.PartToolCall:
 		typ, field = DeltaInputJSON, "partial_json"
 	}
 	if err := e.open(part); err != nil {
@@ -465,7 +435,7 @@ func (e *StreamEncoder) emitDelta(part int, kind byte, head string) error {
 
 // flushHeld writes part's held rune tail as it is: the boundary cannot
 // complete it, and the delta it came from would have written it.
-func (e *StreamEncoder) flushHeld(part int, kind byte) error {
+func (e *StreamEncoder) flushHeld(part int) error {
 	b := e.blocks[part]
 	if b == nil || b.skip {
 		return nil
@@ -474,19 +444,7 @@ func (e *StreamEncoder) flushHeld(part int, kind byte) error {
 	if held == "" {
 		return nil
 	}
-	return e.emitDelta(part, kind, held)
-}
-
-// pendingKindOf maps a part kind to the kind of its deltas.
-func pendingKindOf(k fantasy.PartKind) byte {
-	switch k {
-	case fantasy.PartReasoning:
-		return pendingThinking
-	case fantasy.PartToolCall:
-		return pendingInput
-	default:
-		return pendingText
-	}
+	return e.emitDelta(part, b.kind, held)
 }
 
 // open writes content_block_start for part, once.
@@ -593,15 +551,12 @@ func (e *StreamEncoder) citation(part int, raw jsontext.Value) error {
 	return e.commit(EventContentBlockDelta, en)
 }
 
-// Finish writes message_delta, with the stop reason and the output usage,
+// finish writes message_delta, with the stop reason and the output usage,
 // then message_stop. A tool call cut off forces max_tokens, whatever the
 // finish says.
-func (e *StreamEncoder) Finish(ev fantasy.Event) error {
-	if err := e.ended(); err != nil {
-		return err
-	}
+func (e *StreamEncoder) finish(ev fantasy.Event) error {
 	for _, part := range e.order {
-		if err := e.flushHeld(part, pendingKindOf(e.blocks[part].kind)); err != nil {
+		if err := e.flushHeld(part); err != nil {
 			return err
 		}
 	}
@@ -627,9 +582,9 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	}
 	u := serverUsage(e.usage)
 	// The output tokens are what message_delta usually adds; the input
-	// counters are repeated when asked for, or when server tools made the
-	// total input grow after message_start.
-	fixed := e.opts.Usage || u.InputTokens != e.startUsage.InputTokens || u.CacheCreationInputTokens != e.startUsage.CacheCreationInputTokens || u.CacheReadInputTokens != e.startUsage.CacheReadInputTokens
+	// counters are repeated when server tools made the total input grow
+	// after message_start.
+	fixed := u.InputTokens != e.startUsage.InputTokens || u.CacheCreationInputTokens != e.startUsage.CacheCreationInputTokens || u.CacheReadInputTokens != e.startUsage.CacheReadInputTokens
 	en := e.encoder()
 	o := en.Object(nil)
 	o.StrAlways("type", EventMessageDelta)

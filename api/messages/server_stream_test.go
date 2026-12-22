@@ -15,12 +15,12 @@ import (
 
 // serverStream encodes events as a gateway would and reads the result back
 // with the v2 client, which checks the stream contract on the way.
-func serverStream(t *testing.T, events []fantasy.Event, opts StreamOptions) (wire []byte, again []fantasy.Event) {
+func serverStream(t *testing.T, events []fantasy.Event, opts EncodeOptions) (wire []byte, again []fantasy.Event) {
 	t.Helper()
 	var out bytes.Buffer
 	e := NewStreamEncoder(&out, opts)
 	for _, ev := range events {
-		if err := streamEvent(e, ev); err != nil {
+		if err := e.Event(ev); err != nil {
 			t.Fatalf("encoding %+v: %v", ev, err)
 		}
 	}
@@ -38,17 +38,6 @@ func serverStream(t *testing.T, events []fantasy.Event, opts StreamOptions) (wir
 		again2 = append(again2, ev)
 	}
 	return out.Bytes(), again2
-}
-
-func streamEvent(e *StreamEncoder, ev fantasy.Event) error {
-	switch ev.Kind {
-	case fantasy.EventStart:
-		return e.Start(*ev.Info)
-	case fantasy.EventFinish:
-		return e.Finish(ev)
-	default:
-		return e.Event(ev)
-	}
 }
 
 // wireEvents lists the event names of an SSE body, in order.
@@ -78,7 +67,7 @@ var serverTextEvents = []fantasy.Event{
 }
 
 func TestServerStreamEvents(t *testing.T) {
-	wire, again := serverStream(t, serverTextEvents, StreamOptions{})
+	wire, again := serverStream(t, serverTextEvents, EncodeOptions{})
 	want := []string{"message_start", "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop", "message_delta", "message_stop"}
 	if got := wireEvents(t, wire); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("events %v, want %v", got, want)
@@ -119,7 +108,7 @@ func TestServerStreamThinkingAndTools(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 3, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "toolu_b", Name: "get_time", Input: jsontext.Value(`{}`)}}}, // no deltas: the whole input at the end
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
 	}
-	wire, again := serverStream(t, events, StreamOptions{ID: "msg_fixed"})
+	wire, again := serverStream(t, events, EncodeOptions{ID: "msg_fixed"})
 	for _, s := range []string{
 		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
 		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"let me "}}`,
@@ -153,7 +142,7 @@ func TestServerStreamInvalidToolCall(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "toolu_cut", Name: "save", Input: jsontext.Value(fmt.Sprintf("%q", partial)), Invalid: true}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishLength},
 	}
-	wire, again := serverStream(t, events, StreamOptions{})
+	wire, again := serverStream(t, events, EncodeOptions{})
 	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start content_block_start content_block_delta message_delta message_stop" {
 		t.Errorf("events %v, want no content_block_stop for the cut block", got)
 	}
@@ -173,7 +162,7 @@ func TestServerStreamInvalidToolCall(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "toolu_cut", Name: "save", Input: jsontext.Value(fmt.Sprintf("%q", partial)), Invalid: true}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}, // a cut call forces max_tokens whatever the finish says
 	}
-	wire, again = serverStream(t, events, StreamOptions{})
+	wire, again = serverStream(t, events, EncodeOptions{})
 	if !bytes.Contains(wire, []byte(`"stop_reason":"max_tokens"`)) || strings.Count(string(wire), "content_block_stop") != 0 {
 		t.Errorf("cut call not reported:\n%s", wire)
 	}
@@ -200,7 +189,7 @@ func TestServerStreamSplitUTF8(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f", Input: jsontext.Value(`{"emoji":"` + emoji + `"}`)}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	wire, again := serverStream(t, events, StreamOptions{})
+	wire, again := serverStream(t, events, EncodeOptions{})
 	for _, s := range []string{`"text":"a"`, `"text":"😀b"`, `"thinking":"😀"`, `"partial_json":"{\"emoji\":\""}`, `"partial_json":"😀\"}"`} {
 		if !bytes.Contains(wire, []byte(s)) {
 			t.Errorf("stream lacks %s:\n%s", s, wire)
@@ -233,7 +222,7 @@ func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
 			{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "y" + euro}},
 			{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 		}
-		wire, again := serverStream(t, events, StreamOptions{})
+		wire, again := serverStream(t, events, EncodeOptions{})
 		if bytes.Contains(wire, []byte("\uFFFD")) || bytes.Contains(wire, []byte(`\ufffd`)) {
 			t.Fatalf("an interleaved split rune was replaced:\n%s", wire)
 		}
@@ -262,7 +251,7 @@ func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
 			{Kind: fantasy.EventPartEnd, Index: 1, Part: full("b", `{"v":"y`+euro+`"}`)},
 			{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
 		}
-		wire, again := serverStream(t, events, StreamOptions{})
+		wire, again := serverStream(t, events, EncodeOptions{})
 		if bytes.Contains(wire, []byte("\uFFFD")) || bytes.Contains(wire, []byte(`\ufffd`)) {
 			t.Fatalf("an interleaved split rune was replaced:\n%s", wire)
 		}
@@ -286,7 +275,7 @@ func TestServerStreamEmptyAndProviderParts(t *testing.T) {
 		}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishContentFilter},
 	}
-	wire, again := serverStream(t, events, StreamOptions{})
+	wire, again := serverStream(t, events, EncodeOptions{})
 	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start ping content_block_start content_block_stop content_block_start content_block_delta content_block_delta content_block_stop message_delta message_stop" {
 		t.Errorf("events %v", got)
 	}
@@ -305,31 +294,31 @@ func TestServerStreamEmptyAndProviderParts(t *testing.T) {
 	checkEvents(t, append(events[:2], events[4:]...), again, false) // the empty text part wrote nothing
 }
 
-func TestServerStreamUsageOptionAndRawStop(t *testing.T) {
+func TestServerStreamModelAndRawStop(t *testing.T) {
 	events := []fantasy.Event{
 		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_7", Model: "claude-x"}},
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "x"}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishUnknown, Info: &fantasy.ResponseInfo{FinishRaw: "pause_turn"}},
 	}
-	wire, again := serverStream(t, events, StreamOptions{Usage: true, Model: "claude-alias"})
-	if !bytes.Contains(wire, []byte(`"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}`)) || !bytes.Contains(wire, []byte(`"stop_reason":"pause_turn"`)) || !bytes.Contains(wire, []byte(`"model":"claude-alias"`)) {
-		t.Errorf("usage, stop reason or model missing:\n%s", wire)
+	wire, again := serverStream(t, events, EncodeOptions{Model: "claude-alias"})
+	if !bytes.Contains(wire, []byte(`"stop_reason":"pause_turn"`)) || !bytes.Contains(wire, []byte(`"model":"claude-alias"`)) {
+		t.Errorf("stop reason or model missing:\n%s", wire)
 	}
 	checkEvents(t, events, again, false)
-	wire, _ = serverStream(t, serverTextEvents, StreamOptions{})
-	if bytes.Contains(wire, []byte(`"input_tokens"`)) && strings.Count(string(wire), `"input_tokens"`) != 1 {
-		t.Errorf("usage off: input counters repeated in message_delta:\n%s", wire)
+	wire, _ = serverStream(t, serverTextEvents, EncodeOptions{})
+	if strings.Count(string(wire), `"input_tokens"`) != 1 {
+		t.Errorf("input counters repeated in message_delta:\n%s", wire)
 	}
 }
 
 func TestServerStreamFail(t *testing.T) {
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{})
-	if err := streamEvent(e, serverTextEvents[0]); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{})
+	if err := e.Event(serverTextEvents[0]); err != nil {
 		t.Fatal(err)
 	}
-	if err := streamEvent(e, serverTextEvents[2]); err != nil {
+	if err := e.Event(serverTextEvents[2]); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Fail(&fantasy.Error{Kind: fantasy.ErrOverloaded, Message: "Overloaded"}); err != nil {
@@ -345,9 +334,9 @@ func TestServerStreamFail(t *testing.T) {
 		call    func() error
 		wantErr bool
 	}{
-		{"start", func() error { return e.Start(fantasy.ResponseInfo{}) }, true},
+		{"start", func() error { return e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{}}) }, true},
 		{"event", func() error { return e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"}) }, true},
-		{"finish", func() error { return e.Finish(fantasy.Event{Kind: fantasy.EventFinish}) }, true},
+		{"finish", func() error { return e.Event(fantasy.Event{Kind: fantasy.EventFinish}) }, true},
 		{"fail", func() error { return e.Fail(errors.New("again")) }, true},
 		{"unknown event", func() error { return e.Event(fantasy.Event{Kind: fantasy.EventKind(99)}) }, true},
 		{"flush", func() error { return e.Flush() }, false},
@@ -366,7 +355,7 @@ func TestServerStreamFail(t *testing.T) {
 	}
 	// An error before any output needs no message_start.
 	out.Reset()
-	e = NewStreamEncoder(&out, StreamOptions{})
+	e = NewStreamEncoder(&out, EncodeOptions{})
 	if err := e.Fail(errors.New("dial tcp 10.0.0.1: secret")); err != nil {
 		t.Fatal(err)
 	}
@@ -380,8 +369,8 @@ type failingWriter struct{ err error }
 func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
 
 func TestServerStreamDisconnect(t *testing.T) {
-	e := NewStreamEncoder(failingWriter{err: io.ErrClosedPipe}, StreamOptions{})
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := NewStreamEncoder(failingWriter{err: io.ErrClosedPipe}, EncodeOptions{})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal("Start buffers, it writes nothing:", err)
 	}
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}}); err != nil {
@@ -389,7 +378,7 @@ func TestServerStreamDisconnect(t *testing.T) {
 	}
 	for name, f := range map[string]func() error{
 		"text":   func() error { return e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"}) },
-		"finish": func() error { return e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}) },
+		"finish": func() error { return e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}) },
 	} {
 		if err := f(); !errors.Is(err, io.ErrClosedPipe) {
 			t.Errorf("%s on a closed connection: %v", name, err)
@@ -411,8 +400,8 @@ func (w *flushWriter) Flush() { w.flushes++ }
 
 func TestServerStreamFlush(t *testing.T) {
 	w := new(flushWriter)
-	e := NewStreamEncoder(w, StreamOptions{})
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := NewStreamEncoder(w, EncodeOptions{})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	// Nothing is written before the first output: the input usage that
@@ -447,7 +436,7 @@ func TestServerStreamRejectsBadEvents(t *testing.T) {
 		"end without part":   {Kind: fantasy.EventPartEnd, Index: 0},
 		"tool without call":  {Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall}},
 	} {
-		e := NewStreamEncoder(io.Discard, StreamOptions{})
+		e := NewStreamEncoder(io.Discard, EncodeOptions{})
 		var err error
 		if ev.Kind == fantasy.EventPartEnd {
 			err = e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}})
@@ -527,7 +516,7 @@ func TestServerStreamSplitRuneAtPartEnd(t *testing.T) {
 					finish = fantasy.FinishLength
 				}
 				events = append(events, fantasy.Event{Kind: fantasy.EventFinish, Finish: finish})
-				wire, again := serverStream(t, events, StreamOptions{})
+				wire, again := serverStream(t, events, EncodeOptions{})
 				if bytes.Contains(wire, []byte("\uFFFD")) || bytes.Contains(wire, []byte(`\ufffd`)) {
 					t.Errorf("a split rune was replaced:\n%s", wire)
 				}
@@ -620,10 +609,10 @@ func TestServerStreamForeignParts(t *testing.T) {
 	// The text part sits at index 1 in both streams, so the client's events
 	// are comparable event by event.
 	plain := withIndexes(nil, 0)
-	plainWire, plainEvents := serverStream(t, plain, StreamOptions{})
+	plainWire, plainEvents := serverStream(t, plain, EncodeOptions{})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			wire, again := serverStream(t, withIndexes(c.before, 0), StreamOptions{})
+			wire, again := serverStream(t, withIndexes(c.before, 0), EncodeOptions{})
 			if bytes.Contains(wire, []byte(`"type":""`)) || bytes.Contains(wire, []byte("gemini")) || bytes.Contains(wire, []byte("thought")) {
 				t.Errorf("another API's part reached the wire:\n%s", wire)
 			}
@@ -645,7 +634,7 @@ func TestServerStreamForeignParts(t *testing.T) {
 		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{})}},
 		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: thinkingOf(fantasy.Reasoning{Signature: []byte("sig")})}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
-	}, StreamOptions{ID: "msg_1"})
+	}, EncodeOptions{ID: "msg_1"})
 	if got := wireEvents(t, wire); strings.Join(got, " ") != "message_start content_block_start content_block_delta content_block_stop message_delta message_stop" {
 		t.Errorf("events %v, want the signed block only", got)
 	}
@@ -673,9 +662,9 @@ func TestServerStreamFinishedIsSticky(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
-			e := NewStreamEncoder(&out, StreamOptions{Model: "claude-x"})
+			e := NewStreamEncoder(&out, EncodeOptions{Model: "claude-x"})
 			for _, ev := range serverTextEvents {
-				if err := streamEvent(e, ev); err != nil {
+				if err := e.Event(ev); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -684,14 +673,14 @@ func TestServerStreamFinishedIsSticky(t *testing.T) {
 				t.Fatalf("stream did not end with message_stop:\n%s", before)
 			}
 			for _, ev := range late {
-				if err := streamEvent(e, ev); err == nil {
+				if err := e.Event(ev); err == nil {
 					t.Errorf("%v after Finish wrote without an error", ev.Kind)
 				}
 			}
 			if err := e.Fail(errors.New("late")); err == nil {
 				t.Error("Fail after Finish wrote without an error")
 			}
-			if err := e.Start(fantasy.ResponseInfo{}); err == nil {
+			if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{}}); err == nil {
 				t.Error("Start after Finish returned no error")
 			}
 			if out.String() != before {
@@ -724,19 +713,19 @@ func (w *failOn) Write(b []byte) (int, error) {
 // write a second ending after a partial one.
 func TestServerStreamFinishFailedWrite(t *testing.T) {
 	w := &failOn{substr: EventMessageDelta}
-	e := NewStreamEncoder(w, StreamOptions{})
+	e := NewStreamEncoder(w, EncodeOptions{})
 	last := len(serverTextEvents) - 1
 	for _, ev := range serverTextEvents[:last] {
-		if err := streamEvent(e, ev); err != nil {
+		if err := e.Event(ev); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := e.Finish(serverTextEvents[last]); !errors.Is(err, io.ErrClosedPipe) {
+	if err := e.Event(serverTextEvents[last]); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("Finish: %v, want the write's error", err)
 	}
 	before := w.String()
 	for name, f := range map[string]func() error{
-		"finish": func() error { return e.Finish(serverTextEvents[last]) },
+		"finish": func() error { return e.Event(serverTextEvents[last]) },
 		"fail":   func() error { return e.Fail(errors.New("x")) },
 		"event":  func() error { return e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}) },
 	} {

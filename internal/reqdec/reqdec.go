@@ -269,7 +269,7 @@ func (d *Decoder) List(where string, v jsontext.Value, f func(where string, v js
 		return
 	}
 	outer := d.D
-	d.D = subDecoder(v)
+	d.D = Sub(v)
 	d.D.ReadToken() // the array's bracket
 	for i := 0; d.D.PeekKind() != ']'; i++ {
 		e, err := jsonr.Raw(d.D)
@@ -304,7 +304,7 @@ func (d *Decoder) With(where string, v jsontext.Value, f func(name string), reje
 		return
 	}
 	outer, src := d.D, d.Src
-	d.D, d.Src = subDecoder(v), v
+	d.D, d.Src = Sub(v), v
 	var names Names
 	err := jsonr.Object(d.D, &d.S, d.API, func(name []byte) error {
 		key := string(name) // name is invalid after the next read
@@ -393,8 +393,6 @@ func Sub(v jsontext.Value) *jsontext.Decoder {
 	return jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
 }
 
-func subDecoder(v jsontext.Value) *jsontext.Decoder { return Sub(v) }
-
 // ParseEffort maps a reasoning effort name the OpenAI APIs spell to a
 // fantasy.Effort. ok is false for a name none of them names, which a caller
 // keeps raw rather than dropping.
@@ -455,15 +453,6 @@ func (s *StrictState) Observe(state byte) {
 		s.Mixed = true
 	}
 	s.Seen, s.State = true, state
-}
-
-// Uniform is the one declaration every tool agreed on; ok is false when
-// none was given, they disagreed, or the agreement was null or absent.
-func (s *StrictState) Uniform() (*bool, bool) {
-	if s.Mixed {
-		return nil, false
-	}
-	return s.Last()
 }
 
 // Last is the last declaration seen, for a caller that keeps the tools raw

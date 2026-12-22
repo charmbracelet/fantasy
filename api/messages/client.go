@@ -1,16 +1,13 @@
 package messages
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"io"
 	"iter"
 	"net/http"
 	"strings"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
@@ -67,8 +64,10 @@ type Client struct {
 	// Transport posts requests: base URL, auth, HTTP client and headers.
 	Transport transport.Client
 	Adapter   Adapter
-	// Options apply when a request carries no *Options of its own. A request's own Options replace
-	// the client's whole, not field by field.
+	// Options are the defaults of every request. A request's own *Options
+	// are laid over them field by field: a non-zero field replaces the
+	// default, Extra merges with the request's keys winning, and a zero
+	// field keeps the default.
 	Options Options
 }
 
@@ -99,16 +98,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: req.CaptureExtra}
 		defer resp.Body.Close()
-		// Only an event stream, or a body that opens like one (wire.Framing),
-		// is read as SSE; any other is one JSON reply, so a text/plain or
-		// text/html answer is quoted, not misread as an empty stream.
-		var events func(io.Reader) sse.Source
-		if c.Adapter.Events != nil {
-			// The adapter reads resp.Body itself; wire.Framing never peeks
-			// when an adapter supplies the event source.
-			events = func(io.Reader) sse.Source { return c.Adapter.Events(resp) }
-		}
-		src, reply, err := wire.Body(API, resp, events, c.Adapter.Events == nil)
+		src, reply, err := wire.Body(API, resp, c.Adapter.Events, true)
 		if err != nil {
 			yield(fantasy.Event{}, s.fail(err))
 			return
@@ -117,7 +107,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			s.run(src, yield)
 			return
 		}
-		r, err := decodeReply(bytes.NewReader(reply), s.capture)
+		r, err := decodeReply(reply, s.capture)
 		if err != nil {
 			yield(fantasy.Event{}, s.fail(err))
 			return
@@ -129,7 +119,8 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 // send converts, encodes and posts req. The transport returns the pooled
 // body buffer once it has stopped reading it.
 func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response, error) {
-	w, err := NewRequest(req, &c.Options)
+	opts := options(req, &c.Options)
+	w, err := newRequest(req, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -140,8 +131,8 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	h := make(http.Header, 2+len(tc.Header)+len(req.Header))
 	h.Set("Anthropic-Version", Version)
 	wire.MergeHeader(h, tc.Header)
-	if o := options(req, &c.Options); len(o.Betas) > 0 {
-		h.Add("Anthropic-Beta", strings.Join(o.Betas, ","))
+	if len(opts.Betas) > 0 {
+		h.Add("Anthropic-Beta", strings.Join(opts.Betas, ","))
 	}
 	wire.MergeHeader(h, req.Header)
 	call := Call{Src: req, Request: w, Header: h, Path: DefaultPath}
@@ -166,25 +157,15 @@ func (c *Client) httpError(err error) error {
 	return wire.HTTPError(API, c.Adapter.Error, statusError, err)
 }
 
-// decodeReply reads a whole non-streamed reply. Anything after the one
-// value is a malformed response; failures inside it are reported as
-// network errors, as a truncated body usually is. capture is
-// Request.CaptureExtra: it adds ResponseInfo.Extra capture to the reply.
-func decodeReply(body io.Reader, capture bool) (*Response, error) {
-	h := &wire.Head{R: body}
-	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
+// decodeReply reads a whole non-streamed reply (wire.DecodeReply). A
+// refusal that already names its kind (a content block nested too deeply)
+// keeps it. capture is Request.CaptureExtra: it adds ResponseInfo.Extra
+// capture to the reply.
+func decodeReply(reply []byte, capture bool) (*Response, error) {
 	var r Response
 	var s []byte
-	if err := r.decode(d, &s, true, capture); err != nil {
-		// A refusal that already names its kind (a content block nested too
-		// deeply) keeps it instead of becoming a malformed reply.
-		if fe, ok := err.(*fantasy.Error); ok {
-			return nil, fe
-		}
-		return nil, h.Error(API, err)
-	}
-	if _, err := d.ReadToken(); err != io.EOF {
-		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: jsonr.ErrTrailing}
+	if err := wire.DecodeReply(API, reply, func(d *jsontext.Decoder) error { return r.decode(d, &s, true, capture) }); err != nil {
+		return nil, err
 	}
 	return &r, nil
 }

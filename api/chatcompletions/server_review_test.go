@@ -21,7 +21,7 @@ func TestDecodeRequestRejectsTopLevelDuplicates(t *testing.T) {
 		{`{"model":"m","messages":[{"role":"user","content":"hi"}],"x":1,"x":2}`, "x"},
 		{`{"model":"m","messages":[{"role":"user","content":"hi"}],"x":"\u0078","x":"y"}`, "x"},
 	} {
-		req, err := DecodeRequest([]byte(tc.body))
+		req, err := decodeReq([]byte(tc.body))
 		if err == nil {
 			t.Errorf("%s: accepted %+v", tc.body, req)
 			continue
@@ -32,7 +32,7 @@ func TestDecodeRequestRejectsTopLevelDuplicates(t *testing.T) {
 		}
 	}
 	// One occurrence of an escaped name is not a duplicate.
-	if _, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"x":"\u0078"}`)); err != nil {
+	if _, err := decodeReq([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"x":"\u0078"}`)); err != nil {
 		t.Errorf("single escaped name rejected: %v", err)
 	}
 }

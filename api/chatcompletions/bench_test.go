@@ -211,7 +211,7 @@ func BenchmarkStreamChunks(b *testing.B) {
 	evs = append(evs, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop, Usage: &fantasy.Usage{InputTokens: 1, OutputTokens: 2}})
 	b.ReportAllocs()
 	for b.Loop() {
-		e := NewStreamEncoder(io.Discard, StreamOptions{ID: "x", Usage: true})
+		e := NewStreamEncoder(io.Discard, EncodeOptions{ID: "x", Usage: UsageTrailing})
 		for _, ev := range evs {
 			if err := e.Event(ev); err != nil {
 				b.Fatal(err)

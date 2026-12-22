@@ -37,7 +37,7 @@ func runBody(t *testing.T, body string, capture bool) (*fantasy.Response, []fant
 
 func replayChunks(t *testing.T, body string, capture bool) (*fantasy.Response, []fantasy.Event, error) {
 	t.Helper()
-	rs, err := decodeReplies(strings.NewReader(body), capture)
+	rs, err := decodeReplies([]byte(body), capture)
 	if err != nil {
 		t.Fatal(err)
 	}

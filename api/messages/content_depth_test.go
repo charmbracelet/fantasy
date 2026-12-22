@@ -51,7 +51,7 @@ func TestServerDecodeRequestDeepToolResult(t *testing.T) {
 // is refused with ErrInvalidRequest (not reported as a malformed reply).
 func TestClientDecodeReplyDeepToolResult(t *testing.T) {
 	body := `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":` + nestedToolResult(100) + `,"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
-	r, err := decodeReply(strings.NewReader(body), false)
+	r, err := decodeReply([]byte(body), false)
 	if r != nil || err == nil {
 		t.Fatalf("deep reply accepted: %+v %v", r, err)
 	}
@@ -60,7 +60,7 @@ func TestClientDecodeReplyDeepToolResult(t *testing.T) {
 	}
 	// A tool_result with one level of content is still fine.
 	ok := `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":` + nestedToolResult(1) + `,"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
-	if _, err := decodeReply(strings.NewReader(ok), false); err != nil {
+	if _, err := decodeReply([]byte(ok), false); err != nil {
 		t.Fatalf("one-level tool_result refused: %v", err)
 	}
 }

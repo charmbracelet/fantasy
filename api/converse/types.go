@@ -292,8 +292,7 @@ type Usage struct {
 
 // wireEvent is one eventstream message as the client's decoder reads it.
 // Type comes from the :event-type header, not the payload. Fields are
-// values so the decoder can reuse one wireEvent for every event. (The
-// server encoder's labelled output is StreamEvent.)
+// values so the decoder can reuse one wireEvent for every event.
 type wireEvent struct {
 	Type              string `json:"-"`
 	ContentBlockIndex int    `json:"contentBlockIndex"`

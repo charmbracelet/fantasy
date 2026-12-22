@@ -2,6 +2,8 @@ package wire
 
 import (
 	"encoding/base64"
+	"encoding/json/jsontext"
+	"maps"
 	"time"
 
 	"charm.land/fantasy/v2"
@@ -19,20 +21,44 @@ func Invalid(api, param, msg string) *fantasy.Error {
 	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Param: param, Message: msg}
 }
 
-// Options returns the request's own option value, else defaults, else a
-// zero value of the same type. A request's own options replace the
-// client's whole, not field by field.
+// Options returns the options one request is sent with: defaults, the
+// client's, with every non-zero field of the request's own option value
+// laid over them, which fill does by setting each field that is zero in own
+// (a copy) from defaults. A map field (Extra) is merged instead, the
+// request's keys winning (MergeExtra). A zero field keeps the default, so a
+// request cannot unset one; a non-nil empty slice is not zero and does
+// replace it. The result may be defaults or the request's option itself:
+// read-only, like both.
+//
+// fill is written out by each package because reflecting over the fields
+// costs every client 5 KiB; wirecheck.Options tests that none is forgotten.
 func Options[E any, T interface {
 	*E
 	fantasy.Option
-}](r *fantasy.Request, defaults T) T {
-	if o, ok := fantasy.OptionFor[T](r); ok {
+}](r *fantasy.Request, defaults T, fill func(own, defaults T)) T {
+	o, ok := fantasy.OptionFor[T](r)
+	switch {
+	case !ok && defaults == nil:
+		return new(E)
+	case !ok:
+		return defaults
+	case defaults == nil:
 		return o
 	}
-	if defaults != nil {
-		return defaults
+	own := *o
+	fill(&own, defaults)
+	return &own
+}
+
+// MergeExtra is defaults with own's members laid over them, writing to
+// neither.
+func MergeExtra(own, defaults map[string]jsontext.Value) map[string]jsontext.Value {
+	if len(defaults) == 0 {
+		return own
 	}
-	return new(E)
+	m := maps.Clone(defaults)
+	maps.Copy(m, own)
+	return m
 }
 
 // CheckReasoning refuses thinking that is turned off and given a budget:

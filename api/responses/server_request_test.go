@@ -13,7 +13,7 @@ import (
 // body or the error is not an invalid-request one.
 func decodeErr(t *testing.T, body string) (*fantasy.Request, string) {
 	t.Helper()
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq([]byte(body))
 	if err == nil {
 		return req, ""
 	}
@@ -30,7 +30,7 @@ func TestDecodeRequestRoundTrip(t *testing.T) {
 		`{"model":"m","instructions":"be brief","input":[{"role":"user","content":"hi"},{"role":"user","content":[{"type":"input_text","text":"a"},{"type":"input_text","text":"b"}]}]}`,
 		`{"model":"m","input":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"sure","annotations":[]}]},{"type":"function_call","call_id":"c1","name":"f","arguments":"{\"a\":1}"},{"type":"function_call_output","call_id":"c1","output":"ok"}],"tools":[{"type":"function","name":"f","parameters":{"type":"object"},"strict":false}],"tool_choice":"auto"}`,
 		`{"model":"m","input":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"one"}],"encrypted_content":"enc"},{"role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"reasoning":{"effort":"high","summary":"auto"},"include":["reasoning.encrypted_content"],"store":false}`,
-		`{"model":"m","input":"hi","max_output_tokens":16,"temperature":0.5,"top_p":1,"parallel_tool_calls":true,"store":true,"previous_response_id":"resp_1","metadata":{"k":"v"},"stream":true,"unknown":[1],"user":"u","safety_identifier":"s","prompt_cache_key":"p","service_tier":"auto","max_tool_calls":3}`,
+		`{"model":"m","input":"hi","max_output_tokens":16,"temperature":0.5,"top_p":1,"parallel_tool_calls":true,"store":true,"previous_response_id":"resp_1","metadata":{"k":"v"},"unknown":[1],"user":"u","safety_identifier":"s","prompt_cache_key":"p","service_tier":"auto","max_tool_calls":3}`,
 		`{"model":"m","input":"hi","temperature":null,"top_p":null,"max_output_tokens":null,"parallel_tool_calls":null,"tool_choice":null,"store":null,"metadata":null,"reasoning":null,"include":null,"previous_response_id":null,"stream":null}`,
 		`{"model":"m","input":"hi","tools":[{"type":"function","name":"f","description":"d"},{"type":"web_search","search_context_size":"medium","user_location":{"type":"approximate"}}],"tool_choice":{"type":"web_search"}}`,
 		`{"model":"m","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://x.test/a.png","detail":"low"},{"type":"input_text","text":"see"}]}]}`,
@@ -185,7 +185,7 @@ func TestDecodeRequestRejects(t *testing.T) {
 	}
 	// Trailing data and non-JSON bodies.
 	for _, body := range []string{`{"model":"m","input":"hi"} {}`, `{"model":"m","input":"hi"`} {
-		if _, err := DecodeRequest([]byte(body)); err == nil || fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+		if _, err := decodeReq([]byte(body)); err == nil || fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
 			t.Errorf("DecodeRequest(%s) = %v", body, err)
 		}
 	}
@@ -199,40 +199,40 @@ func TestDecodeRequestRejects(t *testing.T) {
 func TestDecodeRequestRawLists(t *testing.T) {
 	tools := `"tools":[{"type":"web_search"},{"type":"function","name":"f","parameters":{"type":"object"}}]`
 	req, param := decodeErr(t, `{"model":"m","input":"hi",`+tools+`}`)
-	if param != "" || req.Extra["tools"] == nil || len(req.Tools) != 1 || len(fantasyTools(req)) != 1 {
-		t.Fatalf("built-in before function: %q %+v", param, req.Extra)
+	if param != "" || extraOf(req)["tools"] == nil || len(req.Tools) != 1 || len(fantasyTools(req)) != 1 {
+		t.Fatalf("built-in before function: %q %+v", param, extraOf(req))
 	}
 	req, param = decodeErr(t, `{"model":"m","input":"hi","tools":[{"type":"function","name":"f","strict":true},{"type":"function","name":"g","strict":false}]}`)
-	if param != "" || req.Extra["tools"] == nil || len(req.Tools) != 2 {
-		t.Fatalf("mixed strict: %q %+v", param, req.Extra)
+	if param != "" || extraOf(req)["tools"] == nil || len(req.Tools) != 2 {
+		t.Fatalf("mixed strict: %q %+v", param, extraOf(req))
 	}
 	req, param = decodeErr(t, `{"model":"m","input":"hi","tools":[{"type":"function","name":"f","strict":null},{"type":"function","name":"g"}]}`)
-	if param != "" || req.Extra != nil {
-		t.Fatalf("null and absent strict agree: %q %+v", param, req.Extra)
+	if param != "" || extraOf(req) != nil {
+		t.Fatalf("null and absent strict agree: %q %+v", param, extraOf(req))
 	}
 	req, param = decodeErr(t, `{"model":"m","input":"hi","tools":[]}`)
-	if param != "" || string(req.Extra["tools"]) != "[]" {
-		t.Fatalf("empty tools: %q %+v", param, req.Extra)
+	if param != "" || string(extraOf(req)["tools"]) != "[]" {
+		t.Fatalf("empty tools: %q %+v", param, extraOf(req))
 	}
 	req, param = decodeErr(t, `{"model":"m","input":"hi","tools":[{"type":"function","name":"f"}],"tool_choice":"none"}`)
-	if param != "" || req.Extra != nil || req.ToolChoice.Mode != fantasy.ToolNone {
+	if param != "" || extraOf(req) != nil || req.ToolChoice.Mode != fantasy.ToolNone {
 		t.Fatalf("tool_choice none with tools: %q %+v", param, req)
 	}
 	req, param = decodeErr(t, `{"model":"m","input":"hi","tool_choice":"auto"}`)
-	if param != "" || string(req.Extra["tool_choice"]) != `"auto"` {
-		t.Fatalf("tool_choice without tools: %q %+v", param, req.Extra)
+	if param != "" || string(extraOf(req)["tool_choice"]) != `"auto"` {
+		t.Fatalf("tool_choice without tools: %q %+v", param, extraOf(req))
 	}
 	req, param = decodeErr(t, `{"model":"m","input":"hi","tools":[{"type":"function","name":"f"}],"tool_choice":{"type":"function","name":"f"}}`)
-	if param != "" || req.Extra != nil || req.ToolChoice.Mode != fantasy.ToolNamed || req.ToolChoice.Name != "f" {
+	if param != "" || extraOf(req) != nil || req.ToolChoice.Mode != fantasy.ToolNamed || req.ToolChoice.Name != "f" {
 		t.Fatalf("named tool_choice: %q %+v", param, req.ToolChoice)
 	}
 	req, param = decodeErr(t, `{"model":"m","input":"hi","text":{"format":{"type":"json_object"}}}`)
-	if param != "" || req.Output != nil || string(req.Extra["text"]) != `{"format":{"type":"json_object"}}` {
-		t.Fatalf("json_object: %q %+v", param, req.Extra)
+	if param != "" || req.Output != nil || string(extraOf(req)["text"]) != `{"format":{"type":"json_object"}}` {
+		t.Fatalf("json_object: %q %+v", param, extraOf(req))
 	}
 	req, param = decodeErr(t, `{"model":"m","input":"hi","text":{"format":{"type":"json_schema","name":"o","description":"d","schema":{"type":"object"}},"verbosity":"low"}}`)
-	if param != "" || req.Output == nil || req.Extra["text"] == nil || string(req.Extra["text"]) != `{"format":{"type":"json_schema","name":"o","description":"d","schema":{"type":"object"}},"verbosity":"low"}` {
-		t.Fatalf("description: %q %+v", param, req.Extra)
+	if param != "" || req.Output == nil || extraOf(req)["text"] == nil || string(extraOf(req)["text"]) != `{"format":{"type":"json_schema","name":"o","description":"d","schema":{"type":"object"}},"verbosity":"low"}` {
+		t.Fatalf("description: %q %+v", param, extraOf(req))
 	}
 	// A summary without an effort turns reasoning on, and the client asks
 	// for the encrypted content stateless replay needs.
@@ -328,7 +328,7 @@ func TestDecodeRequestFunctions(t *testing.T) {
 
 func TestDecodeRequestNullScalars(t *testing.T) {
 	req, param := decodeErr(t, `{"model":"m","input":"hi","instructions":null,"stream":null,"user":null}`)
-	if param != "" || req.System != nil || len(req.Extra) != 0 {
+	if param != "" || req.System != nil || len(extraOf(req)) != 0 {
 		t.Fatalf("null scalars: %q %+v", param, req)
 	}
 }
@@ -344,7 +344,7 @@ func TestDecodeRequestFixedPointKeepsNames(t *testing.T) {
 		`{"model":"m","input":"go","0":{"a":[1,{"b":2}]}}`,
 		`{"model":"m","input":[{"type":"function_call","call_id":"c","name":"n","arguments":"{}"}],"1e3":1}`,
 	} {
-		req, err := DecodeRequest([]byte(in))
+		req, err := decodeReq([]byte(in))
 		if err != nil {
 			t.Fatalf("%s: %v", in, err)
 		}
@@ -356,12 +356,12 @@ func TestDecodeRequestFixedPointKeepsNames(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", in, err)
 		}
-		again, err := DecodeRequest(once)
+		again, err := decodeReq(once)
 		if err != nil {
 			t.Fatalf("re-decode of own output %s: %v", once, err)
 		}
-		for want := range req.Extra {
-			if _, ok := again.Extra[want]; !ok {
+		for want := range extraOf(req) {
+			if _, ok := extraOf(again)[want]; !ok {
 				t.Errorf("%s: lost member %q on re-decode: %s", in, want, once)
 			}
 		}
@@ -386,7 +386,7 @@ func TestDecodeRequestRejectsRepeatedNames(t *testing.T) {
 		`{"model":"m","input":"go","x":[{"":{},"":false}]}`,
 		`{"model":"m","input":"go","x":{"a":{"b":1,"b":2}}}`,
 	} {
-		_, err := DecodeRequest([]byte(in))
+		_, err := decodeReq([]byte(in))
 		var fe *fantasy.Error
 		if err == nil || !errors.As(err, &fe) || fe.Kind != fantasy.ErrInvalidRequest {
 			t.Errorf("%s: err %v, want invalid_request", in, err)

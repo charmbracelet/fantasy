@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"io"
 	"iter"
 	"net/http"
 
@@ -92,9 +91,10 @@ type Client struct {
 	// e.g. "https://api.openai.com/v1".
 	Transport transport.Client
 	Adapter   Adapter
-	// Options apply to requests that carry no *Options. They are not
-	// merged: a request's own *Options replaces them entirely, not field
-	// by field.
+	// Options are the defaults of every request. A request's own *Options
+	// are laid over them field by field: a non-zero field replaces the
+	// default, Extra merges with the request's keys winning, and a zero
+	// field keeps the default.
 	Options Options
 }
 
@@ -155,18 +155,8 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			s.producer = h.Producer
 		}
 		s.tags = newTagSplitter(opts.ReasoningTags)
-		// Some servers ignore stream:true and send one JSON reply. The
-		// content type decides when it is JSON or an event stream; any other
-		// is read by its first bytes (wire.Framing), so SSE served as
-		// text/plain is a stream, and an HTML page is quoted rather than
-		// misread as an empty stream.
-		var events func(io.Reader) sse.Source
-		if c.Adapter.Events != nil {
-			// The adapter reads resp.Body itself; Framing never peeks when
-			// an adapter supplies the event source.
-			events = func(io.Reader) sse.Source { return c.Adapter.Events(resp) }
-		}
-		src, reply, err := wire.Body(API, resp, events, c.Adapter.Events == nil)
+		// Some servers ignore stream:true and send one JSON reply.
+		src, reply, err := wire.Body(API, resp, c.Adapter.Events, true)
 		if err != nil {
 			s.fail(err)
 			return

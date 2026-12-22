@@ -18,18 +18,18 @@ func main() {
 
 	// The server-direction codec: decode a Responses request and answer
 	// with Responses events.
-	req, err := responses.DecodeRequest([]byte(os.Args[2]))
+	d, err := responses.DecodeRequest([]byte(os.Args[2]))
 	if err != nil {
-		body, status, _ := responses.EncodeError(err)
-		_ = status
+		_, _, body := responses.EncodeError(err)
 		os.Stdout.Write(body)
 		return
 	}
-	_ = req
-	e := responses.NewStreamEncoder(os.Stdout, responses.StreamOptions{Usage: true})
-	_ = e.Start(fantasy.ResponseInfo{Model: os.Args[1]})
+	_ = d
+	opts := responses.EncodeOptions{}
+	e := responses.NewStreamEncoder(os.Stdout, opts)
+	_ = e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: os.Args[1]}})
 	_ = e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Delta: r.Text()})
-	_ = e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
-	resp, _ := responses.EncodeResponse(&fantasy.Response{})
+	_ = e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
+	resp, _ := responses.EncodeResponse(&fantasy.Response{}, opts)
 	os.Stdout.Write(resp)
 }

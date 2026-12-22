@@ -6,11 +6,13 @@ package wire
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
@@ -109,17 +111,17 @@ func NoEventSource(api string) error {
 // non-nil when err is nil.
 //
 // events, when non-nil, is the adapter's own framing (AWS eventstream, a
-// provider's variant); it reads resp.Body, which is what it is given,
-// since sniffing is off whenever an adapter supplies events. A nil result
-// is NoEventSource. With events nil and sniff set, an untrustworthy
-// Content-Type is decided by the body's first bytes (Framing); with sniff
-// unset every reply is read whole, as the non-streaming Converse endpoint
-// needs.
-func Body(api string, resp *http.Response, events func(io.Reader) sse.Source, sniff bool) (src sse.Source, reply []byte, err error) {
-	rbody, stream := Framing(resp.Header, resp.Body, sniff)
+// provider's variant), Adapter.Events: it reads resp.Body itself, so the
+// body is never sniffed ahead of it. A nil result is NoEventSource. With
+// events nil and sniff set, an untrustworthy Content-Type is decided by the
+// body's first bytes (Framing), so SSE served as text/plain is a stream and
+// a gateway's HTML page a reply to quote; with sniff unset every reply is
+// read whole, as the non-streaming Converse endpoint needs.
+func Body(api string, resp *http.Response, events func(*http.Response) sse.Source, sniff bool) (src sse.Source, reply []byte, err error) {
+	rbody, stream := Framing(resp.Header, resp.Body, sniff && events == nil)
 	switch {
 	case events != nil && !IsJSON(resp.Header):
-		if src = events(rbody); src == nil {
+		if src = events(resp); src == nil {
 			return nil, nil, NoEventSource(api)
 		}
 		return src, nil, nil
@@ -131,6 +133,34 @@ func Body(api string, resp *http.Response, events func(io.Reader) sse.Source, sn
 		reply, err = DecodeWhole(api, rbody)
 		return nil, reply, err
 	}
+}
+
+// DecodeReply decodes b, a whole reply Body returned, with decode, which
+// reads the one value it holds. An error that is already a *fantasy.Error
+// stands. A body with no value is Empty and one that ends early a network
+// error, as it usually is one; anything else is the server sending
+// something other than the expected JSON, which NotJSON quotes. Data after
+// the value makes the reply malformed.
+func DecodeReply(api string, b []byte, decode func(*jsontext.Decoder) error) error {
+	d := jsontext.NewDecoder(bytes.NewReader(b), jsontext.AllowDuplicateNames(true))
+	if err := decode(d); err != nil {
+		if fe, ok := err.(*fantasy.Error); ok {
+			return fe
+		}
+		if errors.Is(err, io.EOF) { // no value at all
+			return Empty(api)
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return transport.NetError(api, err)
+		}
+		fe := NotJSON(api, Snippet(b))
+		fe.Cause = err
+		return fe
+	}
+	if _, err := d.ReadToken(); err != io.EOF {
+		return &fantasy.Error{Kind: fantasy.ErrUnknown, API: api, Message: "malformed response", Cause: jsonr.ErrTrailing}
+	}
+	return nil
 }
 
 // DecodeWhole reads the whole body of a non-streamed reply for decoding,

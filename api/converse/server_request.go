@@ -10,16 +10,17 @@ import (
 	"charm.land/fantasy/v2/internal/reqdec"
 )
 
-// DecodeRequest decodes a Converse request whose body carries its modelId.
-// Converse itself carries the model in the URL path, not in the body, so a
-// gateway that reads it there calls DecodeRequestFor; see it for the rules.
-func DecodeRequest(body []byte) (*fantasy.Request, error) {
-	return DecodeRequestFor("", body)
+// Decoded is a decoded request. Whether its client wants a stream is not in
+// the body: the path's method says so (converse or converse-stream).
+type Decoded struct {
+	Request *fantasy.Request
 }
 
-// DecodeRequestFor decodes a Converse request for the model of its URL path
-// (model, which a body modelId names when model is empty). What it accepts
-// re-encodes through NewRequest to a request of the same meaning.
+// DecodeRequest decodes a Converse request for model, the model of its URL
+// path (/model/{model}/converse), which is where the API carries it. A
+// modelId in the body is read only when model is empty and never overrides
+// it. What DecodeRequest accepts re-encodes through NewRequest to a request
+// of the same meaning.
 //
 // messages map to fantasy roles: a toolResult block to a tool result part in
 // the user message carrying it, toolUse to a tool call, reasoningContent to
@@ -61,14 +62,15 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 // with thinking on takes no sampler, as the API rejects it, and thinking
 // needs an inferenceConfig.maxTokens above its budget, since the client
 // would invent one. outputConfig is a JSON schema output when it says so and
-// otherwise stays whole in Request.Extra, where every unmodeled top-level
-// member goes too (guardrailConfig, requestMetadata, ...).
+// otherwise stays whole in *Options.Extra, where every unmodeled top-level
+// member goes too (guardrailConfig, requestMetadata, ...); only a Converse
+// client reads it.
 //
 // Last, NewRequest runs over the result, so what the converter cannot send
 // is rejected with its own error, such as a forced tool choice with Claude
 // thinking on.
-func DecodeRequestFor(model string, body []byte) (*fantasy.Request, error) {
-	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}, pathModel: model}
+func DecodeRequest(model string, body []byte) (*Decoded, error) {
+	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}, model: model}
 	if !d.Open(body, API) {
 		return nil, invalid("", "request body must be a JSON object")
 	}
@@ -83,7 +85,7 @@ func DecodeRequestFor(model string, body []byte) (*fantasy.Request, error) {
 	if _, err := NewRequest(d.req, nil); err != nil {
 		return nil, err
 	}
-	return d.req, nil
+	return &Decoded{Request: d.req}, nil
 }
 
 // requestDecoder reads the body with the shared request-decoder kit.
@@ -91,11 +93,9 @@ type requestDecoder struct {
 	reqdec.Decoder
 	req  *fantasy.Request
 	opts *Options
-	// model is the request's model: a body modelId, else pathModel, the
-	// model of the URL path a gateway decoded.
-	model     string
-	pathModel string
-	fam       family
+	// model is the request's model: the URL path's, else a body modelId.
+	model string
+	fam   family
 	// members that depend on ones that may follow them are kept raw and
 	// decoded in finish: toolChoice needs the tools, additionalModel
 	// request fields need the model's family.
@@ -174,7 +174,7 @@ func (d *requestDecoder) member(name []byte) error {
 		// guardrailConfig, requestMetadata, stream, serviceTier, ...: kept
 		// whole, since a gateway that speaks Converse forwards them as they
 		// are.
-		d.ExtraMember([]byte(n), &d.req.Extra)
+		d.ExtraMember([]byte(n), &d.opts.Extra)
 	}
 	if d.Err != nil {
 		return d.Err // never a typed nil *fantasy.Error: that is a non-nil error
@@ -365,12 +365,9 @@ func (d *requestDecoder) array(where string) bool {
 // finish decodes the members that depended on later ones, marks reasoning as
 // made by this API, and validates the request shape.
 func (d *requestDecoder) finish() {
-	if d.model == "" {
-		d.model = d.pathModel
-	}
 	switch {
 	case d.model == "":
-		d.Fail("modelId", "modelId is required: Converse carries it in the URL path, so a gateway calls DecodeRequestFor with the path's model")
+		d.Fail("modelId", "modelId is required: Converse carries it in the URL path, so a gateway calls DecodeRequest with the path's model")
 	case strings.Contains(d.model, "#"):
 		// fantasy marks reasoning blocks "api:model" and reads "#" there as
 		// the start of an app's own tag.
@@ -407,7 +404,7 @@ func (d *requestDecoder) finish() {
 			markProducer(&d.req.Messages[i].Parts[j], producer)
 		}
 	}
-	if len(d.opts.AdditionalModelRequestFields) > 0 {
+	if len(d.opts.AdditionalModelRequestFields) > 0 || len(d.opts.Extra) > 0 {
 		d.req.Options = []fantasy.Option{d.opts}
 	}
 }

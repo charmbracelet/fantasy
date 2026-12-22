@@ -1,9 +1,11 @@
 package messages
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"net/http"
 	"strings"
 
 	"charm.land/fantasy/v2"
@@ -11,6 +13,17 @@ import (
 	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/internal/wire"
 )
+
+// EncodeOptions configures the server-side encoders, EncodeResponse and
+// NewStreamEncoder. The zero value reports what the response does.
+type EncodeOptions struct {
+	// ID is the reply's id; empty means the response's own, or a generated
+	// one when it has none.
+	ID string
+	// Model is the model the reply names; empty means the response's own.
+	// Set it so a gateway does not leak its upstream's model name.
+	Model string
+}
 
 // EncodeResponse encodes a collected fantasy response as one Messages reply:
 // an assistant message holding text, thinking (with its signature),
@@ -27,20 +40,19 @@ import (
 // JSON, or else as an empty object: a whole reply cannot carry text that
 // is not JSON, so the partial arguments of a cut call are lost here. The
 // stream encoder keeps them.
-func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
+func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
-	r := serverReply(resp)
+	r := serverReply(resp, opts)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 256)}}
 	e.reply(&r)
 	return e.B, e.Err
 }
 
-// serverReply is resp as the wire reply; the id is the response's, or a
-// generated one.
-func serverReply(resp *fantasy.Response) Response {
-	r := Response{ID: servercodec.NewID("msg_", resp.Info.ID, false), Type: "message", Role: "assistant", Model: resp.Info.Model, Usage: serverUsage(resp.Usage)}
+// serverReply is resp as the wire reply.
+func serverReply(resp *fantasy.Response, opts EncodeOptions) Response {
+	r := Response{ID: servercodec.NewID("msg_", cmp.Or(opts.ID, resp.Info.ID), false), Type: "message", Role: "assistant", Model: cmp.Or(opts.Model, resp.Info.Model), Usage: serverUsage(resp.Usage)}
 	r.StopReason = serverStop(resp.Finish, resp.Info.FinishRaw)
 	for i := range resp.Message.Parts {
 		b, ok, cut := replyBlock(&resp.Message.Parts[i])
@@ -192,11 +204,12 @@ func (e *enc) usage(u *Usage, fixed bool) {
 	o.End()
 }
 
-// EncodeError returns an Anthropic error body and the HTTP status implied
-// by fantasy.KindOf. The message of a *fantasy.Error is kept only for a kind
-// about the client's own request (wire.PublicMessage); any other error text
-// (account and upstream details, dial addresses, URLs with credentials)
-// stays inside the gateway. Anthropic's error body has no
+// EncodeError returns an Anthropic error reply: the HTTP status implied by
+// fantasy.KindOf, a header holding Retry-After when err says how long to
+// wait, and the body. The message of a *fantasy.Error is kept only for a
+// kind about the client's own request (wire.PublicMessage); any other error
+// text (account and upstream details, dial addresses, URLs with
+// credentials) stays inside the gateway. Anthropic's error body has no
 // param or code member, so those are not written; the request id is.
 //
 // Statuses the API documents: 400 invalid_request_error (also a prompt too
@@ -211,7 +224,7 @@ func (e *enc) usage(u *Usage, fixed bool) {
 // document, since its client is gone; it carries the timeout's type, the
 // closest one it names, so the client classifies it instead of reading an
 // unknown type.
-func EncodeError(err error) (body []byte, status int, err2 error) {
+func EncodeError(err error) (status int, header http.Header, body []byte) {
 	d, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(d.Message))}}
 	o := e.Object(nil)
@@ -226,7 +239,7 @@ func EncodeError(err error) (body []byte, status int, err2 error) {
 		o.StrAlways("request_id", id)
 	}
 	o.End()
-	return e.B, status, e.Err
+	return status, servercodec.ErrorHeader(err), e.B
 }
 
 // serverError maps err to the wire error and its HTTP status.

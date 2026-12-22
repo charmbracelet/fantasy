@@ -2,8 +2,6 @@ package converse_test
 
 import (
 	"bytes"
-	"encoding/binary"
-	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -55,7 +53,7 @@ func TestServerReencodeCassettes(t *testing.T) {
 				checkStream(t, want, got)
 				whole++
 				resp := gather(t, want)
-				body, err := converse.EncodeResponse(resp)
+				body, err := converse.EncodeResponse(resp, converse.EncodeOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -118,65 +116,17 @@ func readEvents(t *testing.T, body []byte, model string, header http.Header, cty
 	return out
 }
 
-// encodeRecorded writes events back as eventstream frames, under the
-// encoder's own :event-type labels.
+// encodeRecorded writes events back as a converse-stream body.
 func encodeRecorded(t *testing.T, events []fantasy.Event) []byte {
 	t.Helper()
-	e := converse.NewStreamEncoder(converse.StreamOptions{})
-	var body []byte
-	add := func(ps []converse.StreamEvent, err error) {
-		if err != nil {
-			t.Fatalf("encoding: %v", err)
-		}
-		for _, p := range ps {
-			body = append(body, eventFrame(p.Type, p.Payload)...)
-		}
-	}
+	var body bytes.Buffer
+	e := converse.NewStreamEncoder(&body, converse.EncodeOptions{})
 	for _, ev := range events {
-		switch ev.Kind {
-		case fantasy.EventStart:
-			if ev.Info == nil {
-				t.Fatal("start without info")
-			}
-			p, err := e.Start(*ev.Info)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if p.Payload != nil {
-				add([]converse.StreamEvent{p}, nil)
-			}
-		case fantasy.EventFinish:
-			ps, err := e.Finish(ev)
-			add(ps, err)
-		default:
-			ps, err := e.Event(ev)
-			add(ps, err)
+		if err := e.Event(ev); err != nil {
+			t.Fatalf("encoding %v: %v", ev.Kind, err)
 		}
 	}
-	return body
-}
-
-// eventFrame writes one AWS eventstream message.
-func eventFrame(typ string, payload []byte) []byte {
-	headers := appendHeader(nil, ":event-type", typ)
-	headers = appendHeader(headers, ":content-type", "application/json")
-	headers = appendHeader(headers, ":message-type", "event")
-	total := 12 + len(headers) + len(payload) + 4
-	msg := make([]byte, 12, total)
-	binary.BigEndian.PutUint32(msg, uint32(total))
-	binary.BigEndian.PutUint32(msg[4:], uint32(len(headers)))
-	binary.BigEndian.PutUint32(msg[8:], crc32.ChecksumIEEE(msg[:8]))
-	msg = append(msg, headers...)
-	msg = append(msg, payload...)
-	return binary.BigEndian.AppendUint32(msg, crc32.Update(crc32.ChecksumIEEE(msg[:8]), crc32.IEEETable, msg[8:]))
-}
-
-func appendHeader(dst []byte, name, value string) []byte {
-	dst = append(dst, byte(len(name)))
-	dst = append(dst, name...)
-	dst = append(dst, 7) // string
-	dst = binary.BigEndian.AppendUint16(dst, uint16(len(value)))
-	return append(dst, value...)
+	return body.Bytes()
 }
 
 func gather(t *testing.T, events []fantasy.Event) *fantasy.Response {

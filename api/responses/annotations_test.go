@@ -152,7 +152,7 @@ func TestAnnotations(t *testing.T) {
 			var acc fantasy.Accumulator
 			if !tc.cut {
 				reply := `{"id":"resp_1","model":"m-2025","status":"completed","output":[` + tc.item() + `],"usage":{"input_tokens":10,"output_tokens":7}}`
-				whole, err := decodeReply(strings.NewReader(reply), false)
+				whole, err := decodeReply([]byte(reply), false)
 				if err != nil {
 					t.Fatal(err)
 				}

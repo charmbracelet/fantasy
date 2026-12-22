@@ -17,7 +17,7 @@ import (
 // checkInvalid reports the *fantasy.Error DecodeRequest must return for body.
 func checkInvalid(t *testing.T, body, param string) *fantasy.Error {
 	t.Helper()
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq([]byte(body))
 	if err == nil {
 		t.Fatalf("accepted %s:\nrequest %+v", body, req)
 	}
@@ -53,7 +53,7 @@ func TestDecodeRequest(t *testing.T) {
 		{"system blocks with cache_control", `{"model":"m","max_tokens":1,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"hi"}]}`,
 			`{"model":"m","max_tokens":1,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`},
 		{"samplers", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"temperature":0.5,"top_p":0.9,"top_k":3,"stop_sequences":["a"],"stream":true}`,
-			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"temperature":0.5,"top_p":0.9,"top_k":3,"stop_sequences":["a"],"stream":true}`},
+			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"temperature":0.5,"top_p":0.9,"top_k":3,"stop_sequences":["a"]}`},
 		{"image base64", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}},{"type":"document","title":"t","source":{"type":"base64","media_type":"application/pdf","data":"YQ=="}},{"type":"document","source":{"type":"text","media_type":"text/plain","data":"a"}}]}]}`,
 			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}},{"type":"document","title":"t","source":{"type":"base64","media_type":"application/pdf","data":"YQ=="}},{"type":"document","source":{"type":"text","media_type":"text/plain","data":"a"}}]}]}`},
 		// A fetched file has no media type on the wire; see DecodeRequest.
@@ -78,10 +78,10 @@ func TestDecodeRequest(t *testing.T) {
 		{"metadata user", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"u"}}`,
 			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"metadata":{"user_id":"u"}}`},
 		{"unknown members", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"u","team":"x"},"output_config":{"effort":"high"},"x":[1],"stream":false}`,
-			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"metadata":{"user_id":"u","team":"x"},"output_config":{"effort":"high"},"x":[1],"stream":false}`},
+			`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"metadata":{"user_id":"u","team":"x"},"output_config":{"effort":"high"},"x":[1]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req, err := DecodeRequest([]byte(tc.body))
+			req, err := decodeReq([]byte(tc.body))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,7 +93,7 @@ func TestDecodeRequest(t *testing.T) {
 			}
 		})
 	}
-	req, err := DecodeRequest([]byte(`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"tool_choice":{"type":"any","disable_parallel_tool_use":true}}`))
+	req, err := decodeReq([]byte(`{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}],"tool_choice":{"type":"any","disable_parallel_tool_use":true}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,11 +104,11 @@ func TestDecodeRequest(t *testing.T) {
 
 func TestDecodeRequestFields(t *testing.T) {
 	body := `{"model":"claude-x","max_tokens":7,"system":"s","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x/a.png"}},{"type":"document","title":"t","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]},{"type":"tool_result","tool_use_id":"c","content":"done","is_error":true}]}],"temperature":0.5,"top_p":0.25,"top_k":9,"stop_sequences":["x"],"unknown":1}`
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Model != "claude-x" || req.MaxTokens != 7 || *req.Temperature != 0.5 || *req.TopP != 0.25 || *req.TopK != 9 || len(req.Stop) != 1 || string(req.Extra["unknown"]) != "1" {
+	if req.Model != "claude-x" || req.MaxTokens != 7 || *req.Temperature != 0.5 || *req.TopP != 0.25 || *req.TopK != 9 || len(req.Stop) != 1 || string(extraOf(req)["unknown"]) != "1" {
 		t.Errorf("scalars wrong: %+v", req)
 	}
 	if len(req.System) != 1 || req.System[0].Text != "s" {
@@ -130,7 +130,7 @@ func TestDecodeRequestFields(t *testing.T) {
 	if res == nil || res.CallID != "c" || !res.IsError || len(res.Parts) != 1 || res.Parts[0].Text != "done" {
 		t.Errorf("tool result: %+v", parts[2])
 	}
-	req, err = DecodeRequest([]byte(`{"model":"m","max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"c2ln"},{"type":"redacted_thinking","data":"ZGF0YQ=="},{"type":"server_tool_use","id":"b","name":"w","input":{}}]}]}`))
+	req, err = decodeReq([]byte(`{"model":"m","max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"c2ln"},{"type":"redacted_thinking","data":"ZGF0YQ=="},{"type":"server_tool_use","id":"b","name":"w","input":{}}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestDecodeRequestRejects(t *testing.T) {
 		`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"tool_choice":{"type":"auto"}}`,
 		`{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"temperature":null}`,
 	} {
-		if _, err := DecodeRequest([]byte(body)); err != nil {
+		if _, err := decodeReq([]byte(body)); err != nil {
 			t.Errorf("%s rejected: %v", body, err)
 		}
 	}
@@ -315,12 +315,12 @@ func TestServerRequestCassettes(t *testing.T) {
 			}
 			total++
 			name := fmt.Sprintf("%s interaction %d", file, i)
-			req, err := DecodeRequest([]byte(in.Request.Body))
+			req, body, err := forwarded(t, in.Request.Body)
 			if err != nil {
 				t.Errorf("%s: DecodeRequest: %v", name, err)
 				continue
 			}
-			for _, diff := range cassette.BodyDiff(encodeRequest(t, req), []byte(in.Request.Body)) {
+			for _, diff := range cassette.BodyDiff(encodeRequest(t, req), body) {
 				if why := serverRequestLoss(diff); why != "" {
 					losses[why]++
 				} else {
@@ -360,7 +360,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		if !jsontext.Value(body).IsValid() {
 			return // duplicate names: the input is not strict JSON
 		}
-		req, err := DecodeRequest(body)
+		req, err := decodeReq(body)
 		if err != nil {
 			if _, ok := err.(*fantasy.Error); !ok {
 				t.Fatalf("error is not a *fantasy.Error: %v", err)
@@ -371,7 +371,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		if !jsontext.Value(once).IsValid(jsontext.AllowDuplicateNames(true)) {
 			t.Fatalf("invalid JSON %q from %q", once, body)
 		}
-		again, err := DecodeRequest(once)
+		again, err := decodeReq(once)
 		if err != nil {
 			t.Fatalf("gateway cannot re-decode its own output: %v\ninput %q\noutput %q", err, body, once)
 		}
@@ -400,7 +400,7 @@ func TestDecodeRequestKeepsUnknownMembers(t *testing.T) {
 	} {
 		body := base + member + `}`
 		t.Run(member, func(t *testing.T) {
-			req, err := DecodeRequest([]byte(body))
+			req, err := decodeReq([]byte(body))
 			if err != nil {
 				t.Fatalf("rejected: %v", err)
 			}
@@ -430,7 +430,7 @@ func TestDecodeRequestNullIsAbsent(t *testing.T) {
 		{`,"system":[{"type":"text","text":"a","cache_control":{"type":"ephemeral","ttl":null}}]`, `,"system":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}}]`},
 	} {
 		t.Run(tc.null, func(t *testing.T) {
-			req, err := DecodeRequest([]byte(base + tc.null + `}`))
+			req, err := decodeReq([]byte(base + tc.null + `}`))
 			if err != nil {
 				t.Fatalf("null member rejected: %v", err)
 			}
@@ -476,7 +476,7 @@ func TestDecodeRequestSamplersWithThinking(t *testing.T) {
 	base := `{"model":"m","max_tokens":5000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]`
 	for _, thinking := range []string{`,"thinking":{"type":"enabled","budget_tokens":1000}`, `,"thinking":{"type":"adaptive"}`} {
 		for _, ok := range []string{`,"temperature":1`, `,"top_p":1`, `,"temperature":1,"top_p":1`} {
-			req, err := DecodeRequest([]byte(base + thinking + ok + `}`))
+			req, err := decodeReq([]byte(base + thinking + ok + `}`))
 			if err != nil {
 				t.Fatalf("default sampler %s with thinking rejected: %v", ok, err)
 			}
@@ -486,7 +486,7 @@ func TestDecodeRequestSamplersWithThinking(t *testing.T) {
 			}
 		}
 		// Without thinking a sampler stays.
-		req, err := DecodeRequest([]byte(base + `,"temperature":0.2,"top_p":0.9,"top_k":3}`))
+		req, err := decodeReq([]byte(base + `,"temperature":0.2,"top_p":0.9,"top_k":3}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -495,7 +495,7 @@ func TestDecodeRequestSamplersWithThinking(t *testing.T) {
 		}
 	}
 	// Disabled thinking is no thinking.
-	if _, err := DecodeRequest([]byte(base + `,"thinking":{"type":"disabled"},"temperature":0.2}`)); err != nil {
+	if _, err := decodeReq([]byte(base + `,"thinking":{"type":"disabled"},"temperature":0.2}`)); err != nil {
 		t.Errorf("sampler with thinking disabled rejected: %v", err)
 	}
 }
@@ -535,7 +535,7 @@ func TestDecodeRequestMediaTypeDecidesBlock(t *testing.T) {
 		{`{"type":"document","source":{"type":"base64","media_type":"image/png","data":"YQ=="}}`, `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}}`},
 	} {
 		body := `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[` + tc.body + `]}]}`
-		req, err := DecodeRequest([]byte(body))
+		req, err := decodeReq([]byte(body))
 		if err != nil {
 			t.Fatalf("rejected: %v", err)
 		}

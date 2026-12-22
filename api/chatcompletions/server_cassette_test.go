@@ -57,7 +57,7 @@ func TestServerRequestCassettes(t *testing.T) {
 				continue
 			}
 			total++
-			req, err := DecodeRequest([]byte(in.Request.Body))
+			req, body, err := forwarded(t, in.Request.Body)
 			if err != nil {
 				t.Errorf("%s interaction %d: DecodeRequest: %v", file, i, err)
 				continue
@@ -72,7 +72,7 @@ func TestServerRequestCassettes(t *testing.T) {
 				t.Errorf("%s interaction %d: encode: %v", file, i, err)
 				continue
 			}
-			for _, diff := range cassette.BodyDiff(got, []byte(in.Request.Body)) {
+			for _, diff := range cassette.BodyDiff(got, body) {
 				if why := serverRequestLoss(diff); why != "" {
 					losses[why]++
 				} else {
@@ -117,7 +117,7 @@ func TestServerResponseCassettes(t *testing.T) {
 			if !strings.HasSuffix(in.Request.URL, DefaultPath) || in.Response.Code < 200 || in.Response.Code >= 300 {
 				continue
 			}
-			req, err := DecodeRequest([]byte(in.Request.Body))
+			req, err := decodeReq([]byte(in.Request.Body))
 			if err != nil {
 				t.Fatalf("%s interaction %d: %v", file, i, err)
 			}
@@ -132,7 +132,7 @@ func TestServerResponseCassettes(t *testing.T) {
 					return
 				}
 				plain++
-				encoded, err := EncodeResponse(want)
+				encoded, err := EncodeResponse(want, EncodeOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}

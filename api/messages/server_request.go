@@ -10,10 +10,19 @@ import (
 	"charm.land/fantasy/v2/internal/reqdec"
 )
 
-// DecodeRequest decodes an Anthropic Messages request. Unknown top-level
-// members are retained in Request.Extra; unknown members of a client tool
-// travel in ToolSpec.Extra. stream stays in Extra too: fantasy.Request has
-// no such field, and a gateway reads it there.
+// Decoded is a decoded request and how its client wants the answer sent,
+// which is the server's to act on and never part of the request forwarded.
+type Decoded struct {
+	Request *fantasy.Request
+	// Stream is the stream member: answer with NewStreamEncoder when true
+	// and EncodeResponse otherwise.
+	Stream bool
+}
+
+// DecodeRequest decodes an Anthropic Messages request. stream goes in the
+// Decoded result. Every other top-level member this package does not model
+// is retained in the Extra of the request's *Options, which only a Messages
+// client reads; unknown members of a client tool travel in ToolSpec.Extra.
 //
 // Content is read by the package's own wire decoder, then mapped: system
 // is hoisted to Request.System; user and assistant messages map to fantasy
@@ -69,7 +78,7 @@ import (
 // such as forced tool choice with thinking on or a budget above max_tokens,
 // is rejected here with the converter's own error. Everything DecodeRequest
 // accepts therefore re-encodes.
-func DecodeRequest(body []byte) (*fantasy.Request, error) {
+func DecodeRequest(body []byte) (*Decoded, error) {
 	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}}
 	if !d.Open(body, API) {
 		return nil, invalid("", "request body must be a JSON object")
@@ -85,7 +94,7 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	if _, err := NewRequest(d.req, nil); err != nil {
 		return nil, err
 	}
-	return d.req, nil
+	return &Decoded{Request: d.req, Stream: d.stream}, nil
 }
 
 // requestDecoder reads the body with the shared request-decoder kit.
@@ -93,6 +102,8 @@ type requestDecoder struct {
 	reqdec.Decoder
 	req  *fantasy.Request
 	opts *Options
+	// stream is the stream member.
+	stream bool
 	// hasMaxTokens tells an absent max_tokens from a zero one.
 	hasMaxTokens bool
 	// rawTools is the wire tools array; foreignTools marks a tool that is
@@ -178,9 +189,12 @@ func (d *requestDecoder) member(name []byte) error {
 		if v := d.Raw(); v.Kind() != 'n' {
 			d.metadata(v)
 		}
+	case "stream":
+		if v := d.Boolean("stream"); v != nil {
+			d.stream = *v
+		}
 	default:
-		// stream included: the client sets it, a gateway reads it here.
-		d.ExtraMember(name, &d.req.Extra)
+		d.ExtraMember(name, &d.opts.Extra)
 	}
 	if d.Err != nil {
 		return d.Err // never a typed nil *fantasy.Error: that is a non-nil error
@@ -244,7 +258,7 @@ func (d *requestDecoder) metadata(v jsontext.Value) {
 	if members == 1 && user != "" {
 		d.opts.User = user
 	} else {
-		d.Extra("metadata", v, &d.req.Extra)
+		d.Extra("metadata", v, &d.opts.Extra)
 	}
 }
 
@@ -405,7 +419,7 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 	}
 	if d.foreignTools && len(d.req.Tools) == 0 {
 		// The converter sends auto only with tools it models itself.
-		d.Extra("tool_choice", v, &d.req.Extra)
+		d.Extra("tool_choice", v, &d.opts.Extra)
 	}
 }
 
@@ -461,7 +475,7 @@ func (d *requestDecoder) outputConfig(v jsontext.Value) {
 		modeled++
 	}
 	if members > modeled {
-		d.Extra("output_config", v, &d.req.Extra)
+		d.Extra("output_config", v, &d.opts.Extra)
 	}
 }
 
@@ -523,7 +537,7 @@ func (d *requestDecoder) finish() {
 		return
 	}
 	if d.rawTools != nil && d.foreignTools {
-		d.Extra("tools", d.rawTools, &d.req.Extra)
+		d.Extra("tools", d.rawTools, &d.opts.Extra)
 	}
 	d.rawTools = nil
 	if d.rawToolChoice != nil {

@@ -184,14 +184,14 @@ func TestServerRequestCassettes(t *testing.T) {
 				continue
 			}
 			total++
-			req, err := DecodeRequest([]byte(in.Request.Body))
+			req, body, err := forwarded(t, in.Request.Body)
 			if err != nil {
 				t.Errorf("%s interaction %d: DecodeRequest: %v\n%s", c.file, i, err, in.Request.Body)
 				continue
 			}
 			got := encodeWire(t, req)
 			var want map[string]any
-			if err := json.Unmarshal([]byte(in.Request.Body), &want); err != nil {
+			if err := json.Unmarshal(body, &want); err != nil {
 				t.Fatalf("%s: %v", c.file, err)
 			}
 			for _, name := range slices.Sorted(maps.Keys(serverRequestLosses)) {
@@ -228,7 +228,7 @@ func TestServerResponseCassettes(t *testing.T) {
 			if !strings.HasSuffix(in.Request.URL, DefaultPath) || in.Response.Code < 200 || in.Response.Code >= 300 {
 				continue
 			}
-			req, err := DecodeRequest([]byte(in.Request.Body))
+			req, err := decodeReq([]byte(in.Request.Body))
 			if err != nil {
 				t.Fatalf("%s interaction %d: %v", c.file, i, err)
 			}
@@ -244,13 +244,13 @@ func TestServerResponseCassettes(t *testing.T) {
 				}
 				if streamedBody {
 					streamed++
-					_, got := encodeEvents(t, want, StreamOptions{ID: id, Model: req.Model})
+					_, got := encodeEvents(t, want, EncodeOptions{ID: id, Model: req.Model})
 					// delta by delta: a stream's deltas are the encoder's input
 					checkEvents(t, want, got, true)
 					return
 				}
 				whole++
-				encoded, err := EncodeResponse(gather(t, want))
+				encoded, err := EncodeResponse(gather(t, want), EncodeOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}

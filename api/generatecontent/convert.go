@@ -1,6 +1,7 @@
 package generatecontent
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"maps"
 	"slices"
@@ -10,7 +11,7 @@ import (
 )
 
 // Options are generateContent settings. Put one in fantasy.Request.Options,
-// or set Client.Options as the default.
+// or set Client.Options as the defaults it is laid over.
 type Options struct {
 	// ThinkingLevel (MINIMAL, LOW, MEDIUM, HIGH) replaces the level
 	// Request.Reasoning derives; at most one of it and ThinkingBudget may
@@ -30,26 +31,41 @@ type Options struct {
 	// Tools are sent verbatim after the function declarations: built-in
 	// tools such as {"googleSearch":{}} or {"codeExecution":{}}.
 	Tools []Tool
+	// Extra holds top-level body members this package does not model, by
+	// name. A member here replaces a modeled one of the same name, "contents"
+	// included.
+	Extra map[string]jsontext.Value
 }
 
 func (*Options) API() string { return API }
 
-// options returns the request's own *Options, else defaults, else zero
-// Options.
+// options returns defaults with the request's own *Options laid over them
+// (wire.Options). ThinkingLevel and ThinkingBudget are one setting, since
+// the API refuses both: a request that gives either replaces both.
 func options(r *fantasy.Request, defaults *Options) *Options {
-	return wire.Options(r, defaults)
+	return wire.Options(r, defaults, func(own, defaults *Options) {
+		if own.ThinkingLevel == "" && own.ThinkingBudget == nil {
+			own.ThinkingLevel, own.ThinkingBudget = defaults.ThinkingLevel, defaults.ThinkingBudget
+		}
+		own.HideThoughts = own.HideThoughts || defaults.HideThoughts
+		own.CachedContent = cmp.Or(own.CachedContent, defaults.CachedContent)
+		if own.Tools == nil {
+			own.Tools = defaults.Tools
+		}
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
+	})
 }
 
-// NewRequest converts r to a wire request, with r's own *Options or, when
-// it has none, opts (which may be nil). Messages of the zero Role and
-// parts of the zero PartKind (names this version could not decode) are
-// skipped.
+// NewRequest converts r to a wire request, with r's own *Options laid over
+// opts (which may be nil), as over Client.Options. Messages of the zero
+// Role and parts of the zero PartKind (names this version could not decode)
+// are skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	opts = options(r, opts)
 	if err := wire.CheckReasoning(API, r); err != nil {
 		return nil, err
 	}
-	w := &Request{Model: r.Model, CachedContent: opts.CachedContent, Extra: maps.Clone(r.Extra)}
+	w := &Request{Model: r.Model, CachedContent: opts.CachedContent, Extra: maps.Clone(opts.Extra)}
 	for i := range r.System {
 		p := &r.System[i]
 		if p.Kind == 0 {

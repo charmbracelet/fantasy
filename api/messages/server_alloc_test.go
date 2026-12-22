@@ -15,8 +15,8 @@ import (
 // the encoder keeps from one event to the next.
 func TestServerStreamDeltaAllocs(t *testing.T) {
 	for _, size := range []int{40, 500} {
-		e := NewStreamEncoder(io.Discard, StreamOptions{Model: "m"})
-		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		e := NewStreamEncoder(io.Discard, EncodeOptions{Model: "m"})
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 			t.Fatal(err)
 		}
 		delta := fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: strings.Repeat("x", size)}
@@ -28,8 +28,8 @@ func TestServerStreamDeltaAllocs(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got := testing.AllocsPerRun(200, func() { _ = e.Event(delta) }); got > 1 {
-			t.Errorf("%d-byte delta: %.1f allocs, want at most 1", size, got)
+		if got := testing.AllocsPerRun(200, func() { _ = e.Event(delta) }); got != 0 {
+			t.Errorf("%d-byte delta: %.1f allocs, want 0", size, got)
 		}
 	}
 }

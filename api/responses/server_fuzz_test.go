@@ -31,7 +31,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, body []byte) {
-		req, err := DecodeRequest(body)
+		req, err := decodeReq(body)
 		if err != nil {
 			return
 		}
@@ -69,7 +69,7 @@ func FuzzRequestReencode(f *testing.F) {
 		if !jsontext.Value(body).IsValid() {
 			return // duplicate names: the input is not strict JSON
 		}
-		req, err := DecodeRequest(body)
+		req, err := decodeReq(body)
 		if err != nil {
 			return
 		}
@@ -77,7 +77,7 @@ func FuzzRequestReencode(f *testing.F) {
 		if !jsontext.Value(once).IsValid() {
 			t.Fatalf("invalid JSON %q from %q", once, body)
 		}
-		again, err := DecodeRequest(once)
+		again, err := decodeReq(once)
 		if err != nil {
 			t.Fatalf("gateway cannot re-decode its own output: %v\ninput %q\noutput %q", err, body, once)
 		}

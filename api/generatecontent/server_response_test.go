@@ -41,9 +41,9 @@ func TestServerEncodeError(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: `bad "thing"`, Param: "model"})
-			body, status, encErr := EncodeError(err)
-			if encErr != nil || status != tc.status {
-				t.Fatalf("EncodeError = status %d, error %v", status, encErr)
+			status, _, body := EncodeError(err)
+			if status != tc.status {
+				t.Fatalf("EncodeError = status %d", status)
 			}
 			st := parseError(body)
 			if st.Code != tc.status || st.Status != tc.name || st.Message != tc.msg {
@@ -63,9 +63,9 @@ func TestServerEncodeError(t *testing.T) {
 		{fantasy.ErrContentFilter, "The request was blocked by safety filters"},
 		{fantasy.ErrReasoningRejected, "Function call is missing a thought_signature"},
 	} {
-		body, _, err := EncodeError(&fantasy.Error{Kind: tc.kind, Message: tc.msg})
-		if err != nil || parseError(body).Message != tc.msg {
-			t.Errorf("%v: message changed: %s (%v)", tc.kind, body, err)
+		_, _, body := EncodeError(&fantasy.Error{Kind: tc.kind, Message: tc.msg})
+		if parseError(body).Message != tc.msg {
+			t.Errorf("%v: message changed: %s", tc.kind, body)
 		}
 	}
 }
@@ -87,10 +87,7 @@ func TestServerErrorRoundTrip(t *testing.T) {
 			case fantasy.ErrQuota:
 				sent.RetryAfter = time.Hour
 			}
-			body, status, err := EncodeError(fmt.Errorf("gateway: %w", sent))
-			if err != nil {
-				t.Fatalf("%v: %v", kind, err)
-			}
+			status, _, body := EncodeError(fmt.Errorf("gateway: %w", sent))
 			got := modelError(t, client(t, &server{status: status, ctype: "application/json", body: string(body)}))
 			want := kind
 			if kind == fantasy.ErrUnknown {
@@ -145,9 +142,9 @@ func TestServerEncodeErrorRedacts(t *testing.T) {
 		"html":       {&fantasy.Error{Kind: fantasy.ErrUnknown, Message: "<html>secret proxy</html>"}, 500, "upstream request failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			body, status, err := EncodeError(tc.err)
-			if err != nil || status != tc.status {
-				t.Fatalf("EncodeError = status %d, error %v", status, err)
+			status, _, body := EncodeError(tc.err)
+			if status != tc.status {
+				t.Fatalf("EncodeError = status %d", status)
 			}
 			st := parseError(body)
 			if st.Message != tc.msg || strings.Contains(string(body), "10.1.2.3") || strings.Contains(string(body), "secret") || strings.Contains(string(body), "AKIA") || strings.Contains(string(body), "arn:aws") {
@@ -176,7 +173,7 @@ func TestServerStreamText(t *testing.T) {
 			{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 5, OutputTokens: 2}},
 			{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 		}
-		wire, got := encodeEvents(t, events, StreamOptions{AltSSE: alt})
+		wire, got := encodeEvents(t, events, EncodeOptions{JSONArray: !alt})
 		r := gather(t, got)
 		if r.Text() != "Hello" || r.Finish != fantasy.FinishStop || r.Info.ID != "r1" || r.Info.Model != "gemini-3-flash" || r.Usage.InputTokens != 5 || r.Usage.OutputTokens != 2 {
 			t.Fatalf("alt=%v: reply %+v\n%s", alt, r, wire)
@@ -228,7 +225,7 @@ func TestServerStreamParts(t *testing.T) {
 			{Kind: fantasy.EventPartEnd, Index: 8, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: "openai:gpt", Type: "web_search_call", Data: jsonValue(`{"web_search_call":{}}`)}}},
 			{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls, Info: &fantasy.ResponseInfo{FinishRaw: "STOP"}},
 		}
-		wire, got := encodeEvents(t, events, StreamOptions{AltSSE: alt})
+		wire, got := encodeEvents(t, events, EncodeOptions{JSONArray: !alt})
 		r := gather(t, got)
 		want := []string{
 			"reasoning:thinking|",
@@ -276,7 +273,7 @@ func TestServerStreamTruncated(t *testing.T) {
 			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "f", Input: jsonValue(`"{\"a\":1"`), Invalid: true}}},
 			{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 		}
-		wire, got := encodeEvents(t, events, StreamOptions{AltSSE: alt})
+		wire, got := encodeEvents(t, events, EncodeOptions{JSONArray: !alt})
 		r := gather(t, got)
 		if len(r.Message.Parts) != 1 || r.Message.Parts[0].ToolCall == nil || !r.Message.Parts[0].ToolCall.Invalid || !equalJSON(string(r.Message.Parts[0].ToolCall.Input), `"{\"a\":1"`) {
 			t.Fatalf("alt=%v: call %+v\n%s", alt, r.Message.Parts, wire)
@@ -293,7 +290,7 @@ func TestServerStreamTruncated(t *testing.T) {
 // TestServerStreamEmpty checks a reply with no output: the client reads an
 // empty model turn and the finish.
 func TestServerStreamEmpty(t *testing.T) {
-	wire, got := encodeEvents(t, []fantasy.Event{startEvent("m"), {Kind: fantasy.EventFinish, Finish: fantasy.FinishContentFilter}}, StreamOptions{})
+	wire, got := encodeEvents(t, []fantasy.Event{startEvent("m"), {Kind: fantasy.EventFinish, Finish: fantasy.FinishContentFilter}}, EncodeOptions{})
 	r := gather(t, got)
 	if r.Finish != fantasy.FinishContentFilter || len(r.Message.Parts) != 0 || !strings.Contains(wire, "SAFETY") {
 		t.Fatalf("reply %+v\n%s", r, wire)
@@ -328,7 +325,7 @@ func TestServerStreamUnicode(t *testing.T) {
 				fantasy.Event{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: tc.full}},
 				fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 			)
-			wire, got := encodeEvents(t, events, StreamOptions{AltSSE: true})
+			wire, got := encodeEvents(t, events, EncodeOptions{})
 			if r := gather(t, got); r.Text() != tc.want {
 				t.Fatalf("text %q, want %q\n%s", r.Text(), tc.want, wire)
 			}
@@ -365,7 +362,7 @@ func TestServerStreamInterleavedUnicode(t *testing.T) {
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
 	for _, alt := range []bool{true, false} {
-		wire, got := encodeEvents(t, events, StreamOptions{AltSSE: alt})
+		wire, got := encodeEvents(t, events, EncodeOptions{JSONArray: !alt})
 		if strings.Contains(wire, "\uFFFD") || strings.Contains(wire, `\ufffd`) {
 			t.Fatalf("alt=%v: an interleaved split rune was replaced:\n%s", alt, wire)
 		}
@@ -392,8 +389,8 @@ func jsonValue(v string) jsontext.Value { return jsontext.Value(v) }
 func TestServerStreamFail(t *testing.T) {
 	for _, alt := range []bool{true, false} {
 		var out strings.Builder
-		e := NewStreamEncoder(&out, StreamOptions{AltSSE: alt})
-		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		e := NewStreamEncoder(&out, EncodeOptions{JSONArray: !alt})
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}}); err != nil {
@@ -409,7 +406,7 @@ func TestServerStreamFail(t *testing.T) {
 		if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "more"}); err == nil {
 			t.Fatal("a failed stream wrote more")
 		}
-		if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish}); err == nil {
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish}); err == nil {
 			t.Fatal("a failed stream finished")
 		}
 		if out.String() != before {
@@ -432,15 +429,15 @@ func TestServerStreamFail(t *testing.T) {
 // TestServerStreamSticky checks that a finished stream stays finished.
 func TestServerStreamSticky(t *testing.T) {
 	var out strings.Builder
-	e := NewStreamEncoder(&out, StreamOptions{})
-	e.Start(fantasy.ResponseInfo{})
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{})
+	e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{}})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 		t.Fatal(err)
 	}
 	for name, f := range map[string]func() error{
-		"start":  func() error { return e.Start(fantasy.ResponseInfo{}) },
+		"start":  func() error { return e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{}}) },
 		"event":  func() error { return e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}) },
-		"finish": func() error { return e.Finish(fantasy.Event{Kind: fantasy.EventFinish}) },
+		"finish": func() error { return e.Event(fantasy.Event{Kind: fantasy.EventFinish}) },
 		"fail":   func() error { return e.Fail(errors.New("x")) },
 	} {
 		if err := f(); err == nil {
@@ -467,14 +464,14 @@ func (w *errWriter) Write(b []byte) (int, error) {
 // as an error from the encoder and fails the stream.
 func TestServerStreamDisconnect(t *testing.T) {
 	for _, alt := range []bool{true, false} {
-		e := NewStreamEncoder(&errWriter{0}, StreamOptions{AltSSE: alt})
-		e.Start(fantasy.ResponseInfo{})
+		e := NewStreamEncoder(&errWriter{0}, EncodeOptions{JSONArray: !alt})
+		e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{}})
 		err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}})
 		if err == nil {
 			err = e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"})
 		}
 		if err == nil {
-			err = e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
+			err = e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
 		}
 		if err == nil {
 			t.Fatalf("alt=%v: a dead client surfaced no error", alt)
@@ -500,7 +497,7 @@ func TestServerEncodeResponse(t *testing.T) {
 		Usage:  fantasy.Usage{InputTokens: 3, OutputTokens: 5, ReasoningTokens: 2},
 		Info:   fantasy.ResponseInfo{ID: "r1", Model: "m"},
 	}
-	body, err := EncodeResponse(resp)
+	body, err := EncodeResponse(resp, EncodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +511,7 @@ func TestServerEncodeResponse(t *testing.T) {
 	}
 	// A cut-off call stops the reply on MAX_TOKENS.
 	cut := &fantasy.Response{Message: fantasy.Message{Parts: []fantasy.Part{{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c", Name: "f", Input: jsonValue(`"{}"`), Invalid: true}}}}, Finish: fantasy.FinishStop}
-	body, err = EncodeResponse(cut)
+	body, err = EncodeResponse(cut, EncodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +520,7 @@ func TestServerEncodeResponse(t *testing.T) {
 		t.Fatalf("cut reply %+v\n%s", r, body)
 	}
 	// A call without a name cannot be written.
-	_, err = EncodeResponse(&fantasy.Response{Message: fantasy.Message{Parts: []fantasy.Part{{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{}}}}})
+	_, err = EncodeResponse(&fantasy.Response{Message: fantasy.Message{Parts: []fantasy.Part{{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{}}}}}, EncodeOptions{})
 	if err == nil {
 		t.Fatal("a nameless tool call encoded")
 	}

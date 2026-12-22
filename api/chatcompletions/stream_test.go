@@ -496,7 +496,7 @@ func TestClientRequest(t *testing.T) {
 		}},
 	}
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi <b>&</b>")}, Header: http.Header{"X-Custom": {"1"}},
-		Extra: map[string]jsontext.Value{"seed": jsontext.Value("7")}}
+		Options: []fantasy.Option{&Options{Extra: map[string]jsontext.Value{"seed": jsontext.Value("7")}}}}
 	resp, err := fantasy.Generate(t.Context(), c, req)
 	if err != nil {
 		t.Fatal(err)

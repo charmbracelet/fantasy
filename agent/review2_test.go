@@ -63,7 +63,6 @@ func TestRequestIsFullyPerRun(t *testing.T) {
 		System:      []fantasy.Part{fantasy.TextPart("sys")},
 		Tools:       []fantasy.ToolSpec{{Name: "rt", Schema: jsontext.Value(`{"type":"object"}`), Extra: map[string]jsontext.Value{"k": jsontext.Value(`1`)}, Cache: &fantasy.CacheHint{TTL: time.Hour}}},
 		Header:      map[string][]string{"X-Test": {"base"}},
-		Extra:       map[string]jsontext.Value{"k": jsontext.Value(`1`)},
 		Options:     []fantasy.Option{testOption{N: 1}},
 		Stop:        []string{"stop"},
 		Temperature: &temp,
@@ -77,8 +76,6 @@ func TestRequestIsFullyPerRun(t *testing.T) {
 	model := fantasy.ModelFunc(func(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 		// Mutate everything the request isolation promises to copy.
 		req.Header.Set("X-Test", "mutated")
-		req.Extra["k"][0] = '9'
-		req.Extra["added"] = jsontext.Value(`9`)
 		req.Stop[0] = "mutated"
 		*req.Temperature = 9
 		*req.TopP = 9
@@ -121,7 +118,6 @@ func TestRequestIsFullyPerRun(t *testing.T) {
 	nr.Output.Schema[0] = 'Y'
 	nr.Tools[len(nr.Tools)-1].Schema[0] = 'Y'
 	nr.Tools[len(nr.Tools)-1].Cache.TTL = 0
-	nr.Extra["k"][0] = '8'
 	if err := s.Apply(runTools(t, a, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +127,6 @@ func TestRequestIsFullyPerRun(t *testing.T) {
 
 	if a.Request.Model != "m" || a.Request.System[0].Text != "sys" ||
 		a.Request.Header.Get("X-Test") != "base" || len(a.Request.Header) != 1 ||
-		string(a.Request.Extra["k"]) != `1` || len(a.Request.Extra) != 1 ||
 		a.Request.Stop[0] != "stop" ||
 		*a.Request.Temperature != 0.5 || *a.Request.TopP != 0.7 || *a.Request.TopK != 3 ||
 		a.Request.Reasoning.Budget != 100 || a.Request.Reasoning.Effort != fantasy.EffortLow ||

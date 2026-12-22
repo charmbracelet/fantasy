@@ -8,19 +8,26 @@ import (
 	"charm.land/fantasy/v2/internal/reqdec"
 )
 
-// DecodeRequest decodes a generateContent request body. The model is not
-// in the body (it is in the URL path) and is left empty: a gateway sets
-// Request.Model from the path before NewRequest, which decides the
-// thinking budget and signature rules from it. Every other member is
-// decoded without regard to the model: what depends on the model family
-// is kept raw (see generationConfig), so what is accepted here re-encodes
-// to the same body under any model, with one exception. A Gemini 3 model
-// signs its function calls, and NewRequest applies the client's policy for
-// one: when the current (last) turn carries no Gemini signature, its first
-// function call is sent with the placeholder thoughtSignature
-// (SkipSignature). For such a request the re-encoded body is the original
-// one plus that member under a Gemini 3 model, and the original body under
-// every other model.
+// Decoded is a decoded request. Whether its client wants a stream is not in
+// the body: the path's method says so (generateContent or
+// streamGenerateContent), and its alt=sse query the framing
+// (EncodeOptions.JSONArray without it).
+type Decoded struct {
+	Request *fantasy.Request
+}
+
+// DecodeRequest decodes a generateContent request for model, which the API
+// carries in the URL path (/v1beta/models/{model}:generateContent) and not
+// in the body. A model the client could not put back in a path is refused
+// with ErrInvalidRequest naming model. Every member of the body is decoded
+// without regard to the model: what depends on the model family is kept raw
+// (see generationConfig), so what is accepted here re-encodes to the same
+// body under any model, with one exception. A Gemini 3 model signs its
+// function calls, and NewRequest applies the client's policy for one: when
+// the current (last) turn carries no Gemini signature, its first function
+// call is sent with the placeholder thoughtSignature (SkipSignature). For
+// such a request the re-encoded body is the original one plus that member
+// under a Gemini 3 model, and the original body under every other model.
 //
 // contents become one message per Content: role user, or model as
 // assistant; NewRequest merges consecutive messages of one role back into
@@ -83,13 +90,17 @@ import (
 // fields included. Out-of-range numbers and values of the wrong type are
 // refused.
 //
-// Unknown top-level members (safetySettings, labels, ...) are kept in
-// Request.Extra. A top-level member that appears twice is refused, and so
-// is any kept raw value that repeats an object member name at any depth
-// (a schema, call arguments, a provider part, an unknown member), since
-// the encoder cannot write one back.
-func DecodeRequest(body []byte) (*fantasy.Request, error) {
-	d := requestDecoder{req: &fantasy.Request{}, opts: &Options{}}
+// Unknown top-level members (safetySettings, labels, ...) are kept in the
+// Extra of the request's *Options, which only a generateContent client
+// reads. A top-level member that appears twice is refused, and so is any
+// kept raw value that repeats an object member name at any depth (a schema,
+// call arguments, a provider part, an unknown member), since the encoder
+// cannot write one back.
+func DecodeRequest(model string, body []byte) (*Decoded, error) {
+	if err := checkModel(model); err != nil {
+		return nil, err
+	}
+	d := requestDecoder{req: &fantasy.Request{Model: model}, opts: &Options{}, producer: fantasy.ProducerOf(API, model)}
 	if !d.Open(body, API) {
 		return nil, invalid("", "request body must be a JSON object")
 	}
@@ -104,7 +115,7 @@ func DecodeRequest(body []byte) (*fantasy.Request, error) {
 	if _, err := NewRequest(d.req, nil); err != nil {
 		return nil, err
 	}
-	return d.req, nil
+	return &Decoded{Request: d.req}, nil
 }
 
 // requestDecoder reads the body with the shared request-decoder kit.
@@ -112,6 +123,9 @@ type requestDecoder struct {
 	reqdec.Decoder
 	req  *fantasy.Request
 	opts *Options
+	// producer marks the reasoning and provider parts decoded as made by
+	// this API and the request's model.
+	producer string
 	// contents says a contents member was read.
 	contents bool
 	// raw members a gateway must get back whole: see DecodeRequest.
@@ -123,10 +137,6 @@ type requestDecoder struct {
 	functionTools int
 }
 
-// decodedProducer is the Producer of reasoning and provider parts decoded
-// from a request: this API, with no model, since the body names none.
-const decodedProducer = API + ":"
-
 // finish applies the rules that depend on the whole body.
 func (d *requestDecoder) finish() {
 	if d.Err != nil {
@@ -137,13 +147,13 @@ func (d *requestDecoder) finish() {
 		return
 	}
 	if d.toolsRaw {
-		d.Extra("tools", d.rawTools, &d.req.Extra)
+		d.Extra("tools", d.rawTools, &d.opts.Extra)
 	}
 	if d.generationRaw {
-		d.Extra("generationConfig", d.rawGeneration, &d.req.Extra)
+		d.Extra("generationConfig", d.rawGeneration, &d.opts.Extra)
 	}
 	if d.toolConfigRaw {
-		d.Extra("toolConfig", d.rawToolConfig, &d.req.Extra)
+		d.Extra("toolConfig", d.rawToolConfig, &d.opts.Extra)
 	}
 	d.req.Options = []fantasy.Option{d.opts}
 }
@@ -192,6 +202,6 @@ func (d *requestDecoder) member(name []byte) error {
 // carries nothing and is left out.
 func (d *requestDecoder) unknown(key string) {
 	if v := d.Raw(); v.Kind() != 'n' {
-		d.Extra(key, v, &d.req.Extra)
+		d.Extra(key, v, &d.opts.Extra)
 	}
 }

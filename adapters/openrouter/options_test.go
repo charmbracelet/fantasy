@@ -11,6 +11,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/adapters/openrouter"
+	"charm.land/fantasy/v2/api/chatcompletions"
 )
 
 type capture struct {
@@ -67,8 +68,8 @@ func TestOptions(t *testing.T) {
 			"provider":  `{"order":["anthropic","amazon-bedrock"],"allow_fallbacks":false,"only":["anthropic"],"sort":"latency"}`,
 			"usage":     "",
 		}},
-		{"extra wins", fantasy.Request{Options: []fantasy.Option{&openrouter.Options{Provider: &openrouter.Provider{Sort: "price"}}},
-			Extra: map[string]jsontext.Value{"provider": jsontext.Value(`{"sort":"throughput"}`), "usage": jsontext.Value(`{"include":false}`)}},
+		{"extra wins", fantasy.Request{Options: []fantasy.Option{&openrouter.Options{Provider: &openrouter.Provider{Sort: "price"}},
+			&chatcompletions.Options{Extra: map[string]jsontext.Value{"provider": jsontext.Value(`{"sort":"throughput"}`), "usage": jsontext.Value(`{"include":false}`)}}}},
 			map[string]string{"provider": `{"sort":"throughput"}`, "usage": `{"include":false}`}},
 	}
 	for _, tt := range tests {

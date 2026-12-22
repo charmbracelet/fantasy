@@ -42,7 +42,7 @@ func TestDecodeRequestRejectsAmbiguousPassthrough(t *testing.T) {
 		`,"output_config":{"effort":"high","x":1}`,
 		`,"output_config":{"format":{"type":"json_schema","schema":{"a":1,"b":2}}}`,
 	} {
-		req, err := DecodeRequest([]byte(base + tail + `}`))
+		req, err := decodeReq([]byte(base + tail + `}`))
 		if err != nil {
 			t.Errorf("%s: rejected: %v", tail, err)
 			continue

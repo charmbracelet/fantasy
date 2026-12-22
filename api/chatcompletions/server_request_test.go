@@ -31,15 +31,15 @@ func TestDecodeRequest(t *testing.T) {
 		"stream":true,"stream_options":{"include_usage":true},
 		"response_format":{"type":"json_schema","json_schema":{"name":"out","schema":{"type":"object"},"strict":true}}
 	}`)
-	r, err := DecodeRequest(body)
+	r, err := decodeReq(body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r.Model != "gpt-test" || r.MaxTokens != 123 || r.Stop[0] != "END" {
 		t.Fatalf("scalars: %+v", r)
 	}
-	if len(r.Extra) != 3 || string(r.Extra["unknown"]) != `{"keep":true}` {
-		t.Errorf("Extra = %v", r.Extra)
+	if len(extraOf(r)) != 1 || string(extraOf(r)["unknown"]) != `{"keep":true}` {
+		t.Errorf("Extra = %v", extraOf(r))
 	}
 	o, ok := fantasy.OptionFor[*Options](r)
 	if !ok || !o.MaxCompletionTokens || r.ParallelToolCalls == nil || *r.ParallelToolCalls || o.StrictTools == nil || !*o.StrictTools {
@@ -79,7 +79,7 @@ func TestDecodeRequest(t *testing.T) {
 }
 
 func TestDecodeRequestReasoningAlias(t *testing.T) {
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning":"thought"}]}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning":"thought"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestDecodeRequestReasoningAlias(t *testing.T) {
 	}
 
 	// Both fields present: reasoning_content wins cleanly.
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning":"alias","reasoning_content":"primary"}]}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning":"alias","reasoning_content":"primary"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestDecodeRequestReasoningAlias(t *testing.T) {
 }
 
 func TestDecodeRequestReasoningDetails(t *testing.T) {
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning_details":[{"type":"reasoning.text","text":"think","id":"r1"},{"type":"reasoning.encrypted","data":"c2ln","id":"r2"}]}]}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[{"role":"assistant","reasoning_details":[{"type":"reasoning.text","text":"think","id":"r1"},{"type":"reasoning.encrypted","data":"c2ln","id":"r2"}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestDecodeRequestRejects(t *testing.T) {
 		{"image-media", `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:0/0;base64,"}}]}]}`, "messages[0].content[0]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := DecodeRequest([]byte(tc.body))
+			_, err := decodeReq([]byte(tc.body))
 			var fe *fantasy.Error
 			if !errors.As(err, &fe) || fe.Kind != fantasy.ErrInvalidRequest {
 				t.Fatalf("error %T %v", err, err)
@@ -146,7 +146,7 @@ func TestDecodeRequestRejects(t *testing.T) {
 func TestDecodeRequestOrphanToolResult(t *testing.T) {
 	// A tool result whose call never appeared is history the gateway must
 	// still forward; fantasy does not validate call/result pairing.
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"tool","tool_call_id":"ghost","content":"late"}]}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[{"role":"tool","tool_call_id":"ghost","content":"late"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestDecodeRequestOrphanToolResult(t *testing.T) {
 }
 
 func TestDecodeRequestDuplicateCallIDs(t *testing.T) {
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"a","arguments":"{}"}},{"id":"c","type":"function","function":{"name":"b","arguments":"{}"}}]}]}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"a","arguments":"{}"}},{"id":"c","type":"function","function":{"name":"b","arguments":"{}"}}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestDecodeRequestProviderPartsReplay(t *testing.T) {
 		`{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"YQ==","format":"wav"}},{"type":"text","text":"hi"}]},` +
 		`{"role":"assistant","tool_calls":[{"id":"c","type":"web_search","web_search":{"q":"x"}}]}` +
 		`]}`)
-	r, err := DecodeRequest(body)
+	r, err := decodeReq(body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,12 +205,12 @@ func TestDecodeRequestProviderPartsReplay(t *testing.T) {
 }
 
 func TestDecodeRequestUnknownToolType(t *testing.T) {
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"web_search"}],"x":1}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"web_search"}],"x":1}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(r.Extra["tools"]) != `[{"type":"web_search"}]` {
-		t.Fatalf("tools passthrough: %s", r.Extra["tools"])
+	if string(extraOf(r)["tools"]) != `[{"type":"web_search"}]` {
+		t.Fatalf("tools passthrough: %s", extraOf(r)["tools"])
 	}
 }
 
@@ -218,7 +218,7 @@ func TestDecodeRequestUnknownToolType(t *testing.T) {
 // ErrInvalidRequest whose Param equals param.
 func checkInvalidRequest(t *testing.T, body, param string) *fantasy.Error {
 	t.Helper()
-	_, err := DecodeRequest([]byte(body))
+	_, err := decodeReq([]byte(body))
 	var fe *fantasy.Error
 	if !errors.As(err, &fe) || fe.Kind != fantasy.ErrInvalidRequest {
 		t.Fatalf("DecodeRequest(%s) error = %T %v, want *fantasy.Error{Kind: ErrInvalidRequest}", body, err, err)
@@ -230,7 +230,7 @@ func checkInvalidRequest(t *testing.T, body, param string) *fantasy.Error {
 }
 
 func TestDecodeRequestNullAndBadScalars(t *testing.T) {
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":null,"top_p":null,"max_tokens":null,"max_completion_tokens":null,"parallel_tool_calls":null}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":null,"top_p":null,"max_tokens":null,"max_completion_tokens":null,"parallel_tool_calls":null}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestDecodeRequestNullAndBadScalars(t *testing.T) {
 	}
 	// A null max_completion_tokens must not erase a max_tokens or flip the
 	// max_completion_tokens option.
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":5,"max_completion_tokens":null}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":5,"max_completion_tokens":null}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestDecodeRequestNullAndBadScalars(t *testing.T) {
 
 func TestDecodeRequestStrictSeparation(t *testing.T) {
 	body := `{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"},"strict":true}}],"response_format":{"type":"json_schema","json_schema":{"name":"o","schema":{"type":"object"},"strict":false}}}`
-	r, err := DecodeRequest([]byte(body))
+	r, err := decodeReq([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestDecodeRequestStrictSeparation(t *testing.T) {
 	}
 
 	// response_format strict does not leak to tools, and back.
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{}}}],"response_format":{"type":"json_schema","json_schema":{"name":"o","schema":{},"strict":true}}}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{}}}],"response_format":{"type":"json_schema","json_schema":{"name":"o","schema":{},"strict":true}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestDecodeRequestStrictSeparation(t *testing.T) {
 	}
 
 	// null strict leaves the option unset.
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{},"strict":null}}],"response_format":{"type":"json_schema","json_schema":{"name":"o","schema":{},"strict":null}}}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{},"strict":null}}],"response_format":{"type":"json_schema","json_schema":{"name":"o","schema":{},"strict":null}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,12 +335,12 @@ func TestDecodeRequestStrictSeparation(t *testing.T) {
 		`[{"type":"function","function":{"name":"a","parameters":{},"strict":null}},{"type":"function","function":{"name":"b","parameters":{}}}]`,
 	} {
 		body := `{"model":"m","messages":[],"tools":` + tools + `}`
-		r, err := DecodeRequest([]byte(body))
+		r, err := decodeReq([]byte(body))
 		if err != nil {
 			t.Fatalf("mixed strict rejected: %v", err)
 		}
-		if string(r.Extra["tools"]) != tools {
-			t.Fatalf("raw tools = %s, want %s", r.Extra["tools"], tools)
+		if string(extraOf(r)["tools"]) != tools {
+			t.Fatalf("raw tools = %s, want %s", extraOf(r)["tools"], tools)
 		}
 		if len(r.Tools) != 2 {
 			t.Fatalf("modeled tools = %d, want 2 for introspection", len(r.Tools))
@@ -385,24 +385,24 @@ func TestDecodeRequestToolChoice(t *testing.T) {
 		checkInvalidRequest(t, tc.body, tc.param)
 	}
 	// null leaves the choice unset.
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[],"tool_choice":null}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[],"tool_choice":null}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.ToolChoice != (fantasy.ToolChoice{}) || r.Extra["tool_choice"] != nil {
-		t.Fatalf("null tool_choice: %+v %v", r.ToolChoice, r.Extra)
+	if r.ToolChoice != (fantasy.ToolChoice{}) || extraOf(r)["tool_choice"] != nil {
+		t.Fatalf("null tool_choice: %+v %v", r.ToolChoice, extraOf(r))
 	}
 
 	// required/auto with only non-function tools stays in Extra so the
 	// converter does not drop it.
 	for _, mode := range []string{"required", "auto"} {
 		body := `{"model":"m","messages":[],"tools":[{"type":"web_search_preview"}],"tool_choice":"` + mode + `"}`
-		r, err := DecodeRequest([]byte(body))
+		r, err := decodeReq([]byte(body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(r.Tools) != 0 || !sameJSON(string(r.Extra["tool_choice"]), `"`+mode+`"`) {
-			t.Fatalf("%s builtin: tools=%d extra=%v", mode, len(r.Tools), r.Extra)
+		if len(r.Tools) != 0 || !sameJSON(string(extraOf(r)["tool_choice"]), `"`+mode+`"`) {
+			t.Fatalf("%s builtin: tools=%d extra=%v", mode, len(r.Tools), extraOf(r))
 		}
 		wire, err := NewRequest(r, nil)
 		if err != nil {
@@ -414,24 +414,24 @@ func TestDecodeRequestToolChoice(t *testing.T) {
 		}
 	}
 	// With a function tool the modeled choice is kept and no Extra shadows it.
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{}}}],"tool_choice":"required"}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{}}}],"tool_choice":"required"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Extra["tool_choice"] != nil {
-		t.Fatalf("modeled choice duplicated in Extra: %v", r.Extra)
+	if extraOf(r)["tool_choice"] != nil {
+		t.Fatalf("modeled choice duplicated in Extra: %v", extraOf(r))
 	}
 	wire, _ := NewRequest(r, nil)
 	if got := encodeString(t, wire); !strings.Contains(got, `"tool_choice":"required"`) {
 		t.Errorf("modeled required dropped: %s", got)
 	}
 	// A named choice without function tools also survives via Extra.
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[],"tool_choice":{"type":"function","function":{"name":"x"}}}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[],"tool_choice":{"type":"function","function":{"name":"x"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.ToolChoice.Mode != fantasy.ToolNamed || r.ToolChoice.Name != "x" || r.Extra["tool_choice"] == nil {
-		t.Fatalf("named without tools: %+v %v", r.ToolChoice, r.Extra)
+	if r.ToolChoice.Mode != fantasy.ToolNamed || r.ToolChoice.Name != "x" || extraOf(r)["tool_choice"] == nil {
+		t.Fatalf("named without tools: %+v %v", r.ToolChoice, extraOf(r))
 	}
 	wire, _ = NewRequest(r, nil)
 	if got := encodeString(t, wire); !strings.Contains(got, `"tool_choice":{"type":"function","function":{"name":"x"}}`) {
@@ -441,7 +441,7 @@ func TestDecodeRequestToolChoice(t *testing.T) {
 
 func TestDecodeRequestImageDetail(t *testing.T) {
 	body := `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x/a.png","detail":"high"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ==","detail":"low"}}]}]}`
-	r, err := DecodeRequest([]byte(body))
+	r, err := decodeReq([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestDecodeRequestRejectsLossyMessages(t *testing.T) {
 }
 
 func TestDecodeRequestHoistsSystem(t *testing.T) {
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"developer","content":"dev"},{"role":"system","content":"sys"},{"role":"user","content":"u"},{"role":"system","content":"late"}]}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[{"role":"developer","content":"dev"},{"role":"system","content":"sys"},{"role":"user","content":"u"},{"role":"system","content":"late"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +540,7 @@ func TestDecodeRequestToolValidation(t *testing.T) {
 		`{"name":"f"}`,
 		`{"name":"f","parameters":null}`,
 	} {
-		r, err := DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":` + function + `}]}`))
+		r, err := decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":` + function + `}]}`))
 		if err != nil {
 			t.Fatalf("%s: %v", function, err)
 		}
@@ -560,12 +560,12 @@ func TestDecodeRequestToolValidation(t *testing.T) {
 func TestDecodeRequestToolsPassthrough(t *testing.T) {
 	// Inner function extras have no carrier and are dropped; they must not
 	// force raw tools passthrough that would shadow Request.Tools.
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{},"x":1}}]}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{},"x":1}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Extra["tools"] != nil || len(r.Tools) != 1 {
-		t.Fatalf("inner extra: tools=%d extra=%v", len(r.Tools), r.Extra)
+	if extraOf(r)["tools"] != nil || len(r.Tools) != 1 {
+		t.Fatalf("inner extra: tools=%d extra=%v", len(r.Tools), extraOf(r))
 	}
 	r.Tools = nil
 	wire, err := NewRequest(r, nil)
@@ -577,12 +577,12 @@ func TestDecodeRequestToolsPassthrough(t *testing.T) {
 	}
 
 	// Outer tool members travel per tool in ToolSpec.Extra.
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{}},"x_outer":1}]}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{}},"x_outer":1}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Extra["tools"] != nil || len(r.Tools) != 1 || r.Tools[0].Extra["x_outer"] == nil {
-		t.Fatalf("outer extra: tools=%+v extra=%v", r.Tools, r.Extra)
+	if extraOf(r)["tools"] != nil || len(r.Tools) != 1 || r.Tools[0].Extra["x_outer"] == nil {
+		t.Fatalf("outer extra: tools=%+v extra=%v", r.Tools, extraOf(r))
 	}
 	wire, _ = NewRequest(r, nil)
 	if got := encodeString(t, wire); !strings.Contains(got, `"x_outer":1`) {
@@ -590,19 +590,19 @@ func TestDecodeRequestToolsPassthrough(t *testing.T) {
 	}
 
 	// A non-function tool keeps the raw list in Extra; mixed lists too.
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"web_search"}]}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"web_search"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Tools) != 0 || r.Extra["tools"] == nil {
-		t.Fatalf("foreign tool: tools=%d extra=%v", len(r.Tools), r.Extra)
+	if len(r.Tools) != 0 || extraOf(r)["tools"] == nil {
+		t.Fatalf("foreign tool: tools=%d extra=%v", len(r.Tools), extraOf(r))
 	}
-	r, err = DecodeRequest([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{}}},{"type":"web_search"}]}`))
+	r, err = decodeReq([]byte(`{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{}}},{"type":"web_search"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Tools) != 1 || r.Extra["tools"] == nil {
-		t.Fatalf("mixed tools: tools=%d extra=%v", len(r.Tools), r.Extra)
+	if len(r.Tools) != 1 || extraOf(r)["tools"] == nil {
+		t.Fatalf("mixed tools: tools=%d extra=%v", len(r.Tools), extraOf(r))
 	}
 }
 
@@ -622,7 +622,7 @@ func TestDecodeRequestRejectsEmptyContent(t *testing.T) {
 		checkInvalidRequest(t, body, "messages[0].content")
 	}
 	// Assistant content:null is valid when tool calls carry the message.
-	r, err := DecodeRequest([]byte(`{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}]}`))
+	r, err := decodeReq([]byte(`{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,10 +35,10 @@ func TestServerStreamInvalidEvents(t *testing.T) {
 		for _, alt := range []bool{false, true} {
 			t.Run(name+"/"+map[bool]string{false: "array", true: "sse"}[alt], func(t *testing.T) {
 				var out strings.Builder
-				e := NewStreamEncoder(&out, StreamOptions{AltSSE: alt})
+				e := NewStreamEncoder(&out, EncodeOptions{JSONArray: !alt})
 				errs := make([]error, len(tc.events))
 				for i, ev := range tc.events {
-					errs[i] = streamEvent(e, ev)
+					errs[i] = e.Event(ev)
 				}
 				if errs[tc.at] == nil {
 					t.Fatalf("the invalid event was accepted:\n%s", out.String())
@@ -56,7 +56,7 @@ func TestServerStreamInvalidEvents(t *testing.T) {
 				if out.String() != wire {
 					t.Errorf("something was written after the invalid event:\n%s", out.String())
 				}
-				if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish}); err == nil {
+				if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish}); err == nil {
 					t.Error("Finish after an invalid event returned nil")
 				}
 				if out.String() != wire {
@@ -70,7 +70,7 @@ func TestServerStreamInvalidEvents(t *testing.T) {
 	}
 	// One tool call is one functionCall on the wire, both framings.
 	for _, alt := range []bool{false, true} {
-		wire, got := encodeEvents(t, []fantasy.Event{startEvent("m"), psEvent(0, call), pendEvent(0, call), finEvent()}, StreamOptions{AltSSE: alt})
+		wire, got := encodeEvents(t, []fantasy.Event{startEvent("m"), psEvent(0, call), pendEvent(0, call), finEvent()}, EncodeOptions{JSONArray: !alt})
 		if n := strings.Count(wire, "functionCall"); n != 1 || len(gather(t, got).Message.ToolCalls()) != 1 {
 			t.Errorf("alt=%v: %d functionCall on the wire\n%s", alt, n, wire)
 		}
@@ -114,8 +114,8 @@ func TestServerStreamFailKinds(t *testing.T) {
 		} {
 			t.Run(name+"/"+map[bool]string{false: "array", true: "sse"}[alt], func(t *testing.T) {
 				var out strings.Builder
-				e := NewStreamEncoder(&out, StreamOptions{AltSSE: alt})
-				e.Start(fantasy.ResponseInfo{Model: "m"})
+				e := NewStreamEncoder(&out, EncodeOptions{JSONArray: !alt})
+				e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}})
 				e.Event(psEvent(0, fantasy.Part{Kind: fantasy.PartText}))
 				e.Event(tdEvent(0, "partial"))
 				if err := e.Fail(&fantasy.Error{Kind: tc.kind, Message: "busy", RetryAfter: 3 * time.Second}); err != nil {
@@ -136,14 +136,14 @@ func TestServerStreamFailKinds(t *testing.T) {
 // chunk; once Start has been called it is written as an SSE comment.
 func TestServerStreamKeepaliveBeforeStart(t *testing.T) {
 	var out strings.Builder
-	e := NewStreamEncoder(&out, StreamOptions{AltSSE: true})
+	e := NewStreamEncoder(&out, EncodeOptions{})
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("keepalive before Start wrote:\n%s", out.String())
 	}
-	if err := e.Start(fantasy.ResponseInfo{ID: "r1", Model: "m"}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "r1", Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); err != nil {
@@ -190,8 +190,8 @@ func TestServerStreamFlushesChunks(t *testing.T) {
 			"Flush() error": {failing, &failing.flushes},
 			"Unwrap()":      {unwrapper{inner}, &inner.flushes},
 		} {
-			e := NewStreamEncoder(tc.w, StreamOptions{AltSSE: alt})
-			e.Start(fantasy.ResponseInfo{Model: "m"})
+			e := NewStreamEncoder(tc.w, EncodeOptions{JSONArray: !alt})
+			e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}})
 			e.Event(psEvent(0, fantasy.Part{Kind: fantasy.PartText}))
 			for i := 1; i <= 3; i++ {
 				if err := e.Event(tdEvent(0, "x")); err != nil {
@@ -204,8 +204,8 @@ func TestServerStreamFlushesChunks(t *testing.T) {
 		}
 		// A flush that fails is a write that failed.
 		w := &errFlusher{err: io.ErrClosedPipe}
-		e := NewStreamEncoder(w, StreamOptions{AltSSE: alt})
-		e.Start(fantasy.ResponseInfo{Model: "m"})
+		e := NewStreamEncoder(w, EncodeOptions{JSONArray: !alt})
+		e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}})
 		e.Event(psEvent(0, fantasy.Part{Kind: fantasy.PartText}))
 		if err := e.Event(tdEvent(0, "x")); !errors.Is(err, io.ErrClosedPipe) {
 			t.Errorf("alt=%v: failed flush gave %v", alt, err)

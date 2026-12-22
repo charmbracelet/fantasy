@@ -49,11 +49,13 @@ type Request struct {
 	// A request holds at most one option per Go type: use SetOption to add
 	// or replace one, and OptionFor to read it. An Option value, often a
 	// pointer, is shared by clones: treat it as read-only or replace it.
+	//
+	// Body members an API's Options do not model go in that Options' own
+	// Extra, never on the Request: a member of one wire format means
+	// something else, or nothing, in another.
 	Options []Option
 	// Header is sent with the HTTP request.
 	Header http.Header
-	// Extra holds top-level body fields the target API does not model.
-	Extra map[string]jsontext.Value
 
 	// CaptureExtra copies response-level members that no typed field
 	// carries into ResponseInfo.Extra. It is off by default because every
@@ -68,8 +70,8 @@ type Request struct {
 
 // Clone returns a copy of r that middleware can edit without touching
 // r. Everything r holds is copied, however deep: the slices and the values
-// they point to (Parts, tool schemas, Extra values, Header), so editing a
-// Part, a schema byte or an Extra value of the copy leaves r alone.
+// they point to (Parts, tool schemas, ToolSpec.Extra values, Header), so
+// editing a Part or a schema byte of the copy leaves r alone.
 //
 // Two things are shared and must be treated as read-only, or replaced
 // rather than edited in place: each Option value (which may be a pointer)
@@ -101,7 +103,6 @@ func (r *Request) Clone() *Request {
 	c.Stop = slices.Clone(r.Stop)
 	c.Options = slices.Clone(r.Options)
 	c.Header = r.Header.Clone()
-	c.Extra = cloneValues(r.Extra)
 	c.Temperature = clonePtr(r.Temperature)
 	c.TopP = clonePtr(r.TopP)
 	c.TopK = clonePtr(r.TopK)

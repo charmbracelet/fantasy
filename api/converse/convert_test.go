@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 func mustEncode(t *testing.T, w *Request) string {
@@ -72,8 +73,9 @@ func TestConvert(t *testing.T) {
 		{"deepseek reasons unasked", fantasy.Request{Model: "us.deepseek.r1-v1:0", TopK: ptr(3), Reasoning: &fantasy.ReasoningConfig{}, Messages: []fantasy.Message{fantasy.User("hi")}},
 			`{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`},
 		{"options and extra", fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")},
-			Extra:   map[string]jsontext.Value{"serviceTier": []byte(`{"type":"priority"}`)},
-			Options: []fantasy.Option{&Options{AdditionalModelRequestFields: map[string]jsontext.Value{"x": []byte(`1`)}}}},
+			Options: []fantasy.Option{&Options{
+				AdditionalModelRequestFields: map[string]jsontext.Value{"x": []byte(`1`)},
+				Extra:                        map[string]jsontext.Value{"serviceTier": []byte(`{"type":"priority"}`)}}}},
 			`{"messages":[{"role":"user","content":[{"text":"hi"}]}],"additionalModelRequestFields":{"x":1},"serviceTier":{"type":"priority"}}`},
 		{"output schema", fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}, Output: &fantasy.OutputSchema{Name: "p", Schema: []byte(`{"type":"object"}`)}},
 			`{"messages":[{"role":"user","content":[{"text":"hi"}]}],"outputConfig":{"textFormat":{"type":"json_schema","structure":{"jsonSchema":{"schema":"{\"type\":\"object\"}","name":"p"}}}}}`},
@@ -368,7 +370,7 @@ func TestEffortScale(t *testing.T) {
 		if !ok {
 			t.Fatalf("effort %d has no expectation", e)
 		}
-		if got := strconv.Itoa(effortBudget(e)) + " " + effortLevel(e); got != w {
+		if got := strconv.Itoa(wire.AnthropicBudget(e)) + " " + effortLevel(e); got != w {
 			t.Errorf("effort %d: %v, want %v", e, got, w)
 		}
 	}

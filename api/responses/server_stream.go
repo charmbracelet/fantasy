@@ -14,27 +14,6 @@ import (
 	"charm.land/fantasy/v2/sse"
 )
 
-// StreamOptions configures a server-side stream encoder.
-type StreamOptions struct {
-	// Usage writes a usage object in the final response even when no
-	// usage event reported one, as zero counts: the API always reports
-	// usage, and clients that read it without a check find it. Off, a
-	// response with no usage reported carries none.
-	Usage bool
-	// ID is the response id. It overrides the id of Start's info and the
-	// generated one.
-	ID string
-	// Model is the model the reply reports. It overrides the model of
-	// Start's info.
-	Model string
-	// SkipForeignProvider skips a provider part another API made instead
-	// of failing the stream on it. Off, such a part is refused with
-	// ErrInvalidRequest when it starts; on, a gateway serving a
-	// non-Responses upstream through /v1/responses can skip the foreign
-	// items and finish the stream.
-	SkipForeignProvider bool
-}
-
 // StreamEncoder turns fantasy events into Responses events, the shape a
 // gateway answers a streaming request with:
 //
@@ -70,29 +49,28 @@ type StreamOptions struct {
 // A rune split across two deltas of one part is held until the rest
 // arrives, so it is not replaced on the wire; each part carries its own
 // tail, so interleaved parts complete their own runes. EventKeepalive is
-// written as an SSE comment once the stream has started; before Start
+// written as an SSE comment once the stream has started; before EventStart
 // (response.created) it is dropped, so a pre-output keepalive cannot commit
 // the response ahead of a failover. A delta whose kind contradicts its
 // part's kind, or an annotation whose raw JSON is not JSON, is refused with
 // ErrInvalidRequest naming the event; an invalid annotation fails the
-// stream, so Finish cannot complete a response without the item. Finish
+// stream, so it cannot complete a response without the item. EventFinish
 // writes the terminal event and ends the stream: after it, as after Fail,
-// Start, Event, Finish and Fail return an error without writing. Flush still
-// flushes.
+// Event and Fail return an error without writing. Flush still flushes.
 type StreamEncoder struct {
-	opts      StreamOptions
+	opts      EncodeOptions
 	sse       *sse.Writer
 	id        string
 	model     string
 	createdAt int64
 	usage     fantasy.Usage
 	started   bool
-	// state is the stream's terminal state, once Finish or Fail ended it.
+	// state is the stream's terminal state, once EventFinish or Fail ended it.
 	state servercodec.State
 	seq   int
 	// items maps a fantasy part index to its output item; output indexes
 	// are dense in the order parts start. order lists the part indexes in
-	// part-start order, for flushing held runes at Finish.
+	// part-start order, for flushing held runes at the finish.
 	items map[int]*serverItem
 	order []int
 	next  int
@@ -135,36 +113,11 @@ type serverItem struct {
 	carry servercodec.Carry
 }
 
-const (
-	pendingText byte = iota + 1
-	pendingReasoning
-	pendingArguments
-)
-
-// NewStreamEncoder returns a server-side SSE encoder over w. A nil ID is
-// taken from Start's info, or generated.
-func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
+// NewStreamEncoder returns a server-side SSE encoder writing to w.
+func NewStreamEncoder(w io.Writer, opts EncodeOptions) *StreamEncoder {
 	e := &StreamEncoder{opts: opts, id: opts.ID, model: opts.Model, sse: sse.NewWriter(w), items: make(map[int]*serverItem), buf: make([]byte, 0, 256), createdAt: time.Now().Unix(), flush: servercodec.NewFlusher(w)}
 	e.id = servercodec.NewID("resp_", e.id, false)
 	return e
-}
-
-// Start records the response's id and model and writes response.created
-// and response.in_progress. Only the first Start counts: response.created
-// has already announced the id and model.
-func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
-	if err := e.ended(); err != nil {
-		return err
-	}
-	if !e.started {
-		if e.opts.ID == "" && info.ID != "" {
-			e.id = info.ID
-		}
-		if e.opts.Model == "" && info.Model != "" {
-			e.model = info.Model
-		}
-	}
-	return e.start()
 }
 
 // ended reports a stream that already ended, by an error or the terminal
@@ -190,7 +143,7 @@ func (e *StreamEncoder) start() error {
 	return nil
 }
 
-// Event writes one fantasy event, or records usage for Finish.
+// Event writes one fantasy event, or records usage for the finish.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	if err := e.ended(); err != nil {
 		return err
@@ -200,17 +153,27 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		if ev.Info == nil {
 			return invalid("events", "start event has no response info")
 		}
-		return e.Start(*ev.Info)
+		// Only the first start counts: response.created has already
+		// announced the id and model.
+		if !e.started {
+			if e.opts.ID == "" && ev.Info.ID != "" {
+				e.id = ev.Info.ID
+			}
+			if e.opts.Model == "" && ev.Info.Model != "" {
+				e.model = ev.Info.Model
+			}
+		}
+		return e.start()
 	case fantasy.EventPartStart:
 		return e.partStart(ev)
 	case fantasy.EventPartEnd:
 		return e.partEnd(ev)
 	case fantasy.EventTextDelta:
-		return e.delta(ev.Index, pendingText, ev.Delta)
+		return e.delta(ev.Index, fantasy.PartText, ev.Delta)
 	case fantasy.EventReasoningDelta:
-		return e.delta(ev.Index, pendingReasoning, ev.Delta)
+		return e.delta(ev.Index, fantasy.PartReasoning, ev.Delta)
 	case fantasy.EventToolInputDelta:
-		return e.delta(ev.Index, pendingArguments, ev.Delta)
+		return e.delta(ev.Index, fantasy.PartToolCall, ev.Delta)
 	case fantasy.EventUsage:
 		if ev.Usage != nil {
 			e.usage = e.usage.Merge(*ev.Usage)
@@ -224,7 +187,7 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		}
 		return e.flush.AfterEvent()
 	case fantasy.EventFinish:
-		return e.Finish(ev)
+		return e.finish(ev)
 	}
 	return nil
 }
@@ -356,7 +319,7 @@ func wireAnnotations(as []fantasy.Annotation) []fantasy.Annotation {
 // the part's own carry for its next delta to complete, so interleaved parts
 // never mix their runes. A delta kind that does not match the part's kind is
 // refused.
-func (e *StreamEncoder) delta(part int, kind byte, s string) error {
+func (e *StreamEncoder) delta(part int, kind fantasy.PartKind, s string) error {
 	it := e.items[part]
 	if it == nil {
 		return invalid("events", "delta before its part start")
@@ -364,7 +327,7 @@ func (e *StreamEncoder) delta(part int, kind byte, s string) error {
 	if it.skip {
 		return nil
 	}
-	if kind != deltaKind(it.kind) {
+	if kind != it.kind {
 		return invalid("events", "delta kind does not match the "+it.kind.String()+" part")
 	}
 	if s == "" {
@@ -385,7 +348,7 @@ func (e *StreamEncoder) flushFrom(part int, full string) error {
 			return err
 		}
 	}
-	return e.emitDelta(part, full[clampSent(it.sent, len(full)):])
+	return e.emitDelta(part, full[min(it.sent, len(full)):])
 }
 
 // flushHeld writes part's held rune tail as it is: the boundary cannot
@@ -400,19 +363,6 @@ func (e *StreamEncoder) flushHeld(part int) error {
 		return nil
 	}
 	return e.emitDelta(part, held)
-}
-
-// deltaKind is the pending kind of a part's deltas.
-func deltaKind(k fantasy.PartKind) byte {
-	switch k {
-	case fantasy.PartReasoning:
-		return pendingReasoning
-	case fantasy.PartToolCall:
-		return pendingArguments
-	case fantasy.PartText:
-		return pendingText
-	}
-	return 0
 }
 
 // emitDelta writes one delta, with the item and part it belongs to. The
@@ -517,7 +467,7 @@ func (e *StreamEncoder) itemDone(part int) error {
 		for i, a := range it.annots {
 			if !jsontext.Value(a.Raw).IsValid() {
 				// The item cannot be written; fail the stream rather than
-				// leave the item open for Finish to complete without it.
+				// leave the item open for a finish to complete without it.
 				e.state = servercodec.Failed
 				return invalid("events", "annotation for "+EventAnnotationAdded+" is not JSON")
 			}
@@ -577,14 +527,11 @@ func (e *StreamEncoder) partDone(it *serverItem, textDone, partDone, index strin
 	})
 }
 
-// Finish writes response.completed, or response.incomplete when the reply
+// finish writes response.completed, or response.incomplete when the reply
 // was cut off. A tool call cut off forces max_output_tokens, whatever the
 // finish says. The stream is finished from here: later calls fail without
 // writing.
-func (e *StreamEncoder) Finish(ev fantasy.Event) error {
-	if err := e.ended(); err != nil {
-		return err
-	}
+func (e *StreamEncoder) finish(ev fantasy.Event) error {
 	for _, part := range e.order {
 		if err := e.flushHeld(part); err != nil {
 			return err
@@ -604,7 +551,7 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 		typ, status, reason = EventIncomplete, "incomplete", "content_filter"
 	}
 	var u *Usage
-	if e.opts.Usage || !e.usage.IsZero() {
+	if !e.usage.IsZero() {
 		w := serverUsage(e.usage)
 		u = &w
 	}
@@ -789,15 +736,6 @@ func rawID(raw jsontext.Value) string {
 		return d.SkipValue()
 	})
 	return id
-}
-
-// clampSent keeps a remainder inside full when a part's final text is
-// shorter than what was streamed.
-func clampSent(sent, n int) int {
-	if sent < n {
-		return sent
-	}
-	return n
 }
 
 func boolInt(b bool) int {

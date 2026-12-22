@@ -1,9 +1,11 @@
 package generatecontent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -11,6 +13,23 @@ import (
 	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/internal/wire"
 )
+
+// EncodeOptions configures the server-side encoders, EncodeResponse and
+// NewStreamEncoder. The zero value reports what the response does.
+type EncodeOptions struct {
+	// ID is the reply's responseId; empty means the response's own, or a generated
+	// one when it has none.
+	ID string
+	// Model is the reply's modelVersion; empty means the response's own.
+	// Set it so a gateway does not leak its upstream's model name.
+	Model string
+	// JSONArray frames a stream as the JSON array streamGenerateContent
+	// answers without alt=sse: `[`, then `{...}` chunks separated by commas,
+	// written as they come, then `]`. Off, each chunk is an SSE `data: {...}`
+	// event, the shape of ?alt=sse, which is what this package's client asks
+	// for. A whole reply is the same either way.
+	JSONArray bool
+}
 
 // EncodeResponse encodes a collected fantasy response as one
 // GenerateContentResponse: candidates[0].content holds the reply's parts
@@ -21,7 +40,7 @@ import (
 // another API produced, that fantasy cannot write here, is left out),
 // finishReason is the finish (MAX_TOKENS when a tool call was cut off),
 // and usageMetadata, modelVersion and responseId are the response's.
-func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
+func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
@@ -30,7 +49,7 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 	if !resp.Usage.IsZero() {
 		usage = serverUsage(resp.Usage)
 	}
-	e.reply(func() { e.replyParts(resp.Message.Parts) }, replyFinish(resp.Finish, resp.Info.FinishRaw, cutOff(resp.Message.Parts)), resp.Info.FinishMessage, usage, servercodec.NewID("", resp.Info.ID, true), resp.Info.Model)
+	e.reply(func() { e.replyParts(resp.Message.Parts) }, replyFinish(resp.Finish, resp.Info.FinishRaw, cutOff(resp.Message.Parts)), resp.Info.FinishMessage, usage, servercodec.NewID("", cmp.Or(opts.ID, resp.Info.ID), true), cmp.Or(opts.Model, resp.Info.Model))
 	return e.B, e.Err
 }
 
@@ -278,16 +297,18 @@ func isFinishName(s string) bool {
 	return false
 }
 
-// EncodeError returns a google.rpc.Status error body (the API's error
-// envelope) and the HTTP status implied by fantasy.KindOf. The message of
-// a *fantasy.Error is the provider's own text and is kept only for a kind
-// about the client's own request (wire.PublicMessage); every other kind
-// gets the API's own wording. For a kind the client's classification reads
-// from the words of the message alone (a context overflow, a content filter,
-// a rejected thought signature), a kept message without those words gets the
-// API's wording for the kind in front of it, so the kind is not lost on the
-// way. Any other error text (account and upstream details, dial addresses,
-// URLs with credentials, causes) stays inside the gateway.
+// EncodeError returns the API's error reply: the HTTP status implied by
+// fantasy.KindOf, a header holding Retry-After when err says how long to
+// wait, and a google.rpc.Status body (the API's error envelope). The
+// message of a *fantasy.Error is the provider's own text and is kept only
+// for a kind about the client's own request (wire.PublicMessage); every
+// other kind gets the API's own wording. For a kind the client's
+// classification reads from the words of the message alone (a context
+// overflow, a content filter, a rejected thought signature), a kept message
+// without those words gets the API's wording for the kind in front of it,
+// so the kind is not lost on the way. Any other error text (account and
+// upstream details, dial addresses, URLs with credentials, causes) stays
+// inside the gateway.
 //
 // The envelope is shaped so that this package's client reads the error
 // back as it went in, using what a client of the real API is given too:
@@ -308,11 +329,11 @@ func isFinishName(s string) bool {
 //     context.DeadlineExceeded as ErrCanceled, but it is the upstream
 //     request that timed out, so it goes out as DEADLINE_EXCEEDED (504),
 //     the kind of a timeout for the caller.
-func EncodeError(err error) (body []byte, status int, err2 error) {
+func EncodeError(err error) (status int, header http.Header, body []byte) {
 	st := serverStatus(err)
 	var e enc
 	writeStatus(&e, st)
-	return e.B, st.Code, e.Err
+	return st.Code, servercodec.ErrorHeader(err), e.B
 }
 
 // writeStatus appends the API's error envelope: a google.rpc.Status under
@@ -371,7 +392,7 @@ func serverStatus(err error) Status {
 	}
 	// RetryAfter is read off the error that carries the kind, as the retry
 	// policy reads it, whatever wraps that error.
-	if ke := kindError(err); ke != nil && ke.RetryAfter > 0 {
+	if ke := servercodec.KindError(err); ke != nil && ke.RetryAfter > 0 {
 		st.Details = append(st.Details, retryInfoDetail(ke.RetryAfter))
 	}
 	// The message is the provider's own text, from the outermost *Error,
@@ -422,37 +443,6 @@ func namesKind(kind fantasy.ErrorKind, msg string) bool {
 	}
 	return true
 }
-
-// kindError is the first *fantasy.Error in err's chain that names a kind,
-// as KindOf reads the kind; when every *Error in it is unknown, the first
-// one. It stops after maxChain errors, like KindOf, so a chain that loops
-// back on itself cannot hang it.
-func kindError(err error) *fantasy.Error {
-	var first *fantasy.Error
-	queue := []error{err}
-	for n := 0; len(queue) > 0 && n < maxChain; n++ {
-		e := queue[0]
-		queue = queue[1:]
-		switch x := e.(type) {
-		case *fantasy.Error:
-			if x.Kind != fantasy.ErrUnknown {
-				return x
-			}
-			if first == nil {
-				first = x
-			}
-		case interface{ Unwrap() error }:
-			queue = append(queue, x.Unwrap())
-		case interface{ Unwrap() []error }:
-			queue = append(queue, x.Unwrap()...)
-		}
-	}
-	return first
-}
-
-// maxChain bounds how far kindError walks an error chain; a real one is a
-// handful of links.
-const maxChain = 64
 
 // statusMessage is the message of an error that carries none, in the
 // words the API's own errors use where it has them.

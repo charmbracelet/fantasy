@@ -8,22 +8,6 @@ import (
 	"charm.land/fantasy/v2/sse"
 )
 
-// StreamOptions configures a server-side stream encoder.
-type StreamOptions struct {
-	// AltSSE frames each chunk as an SSE `data: {...}` event, the wire
-	// shape of streamGenerateContent?alt=sse. Off, the chunks are the
-	// elements of the JSON array streamGenerateContent answers without
-	// alt=sse, written as they come: `[`, then `{...}` chunks separated by
-	// commas, then `]`.
-	AltSSE bool
-	// ID is the responseId every chunk reports. It overrides the id of
-	// Start's info and the generated one.
-	ID string
-	// Model is the modelVersion every chunk reports. It overrides the
-	// model of Start's info.
-	Model string
-}
-
 // StreamEncoder turns fantasy events into GenerateContentResponse chunks,
 // the shape a gateway answers a streaming request with: one chunk per
 // event that says something.
@@ -43,22 +27,22 @@ type StreamOptions struct {
 // writes nothing. Usage goes in the first chunk written after it is
 // reported and in the last one.
 //
-// Finish writes the last chunk: finishReason on an empty model turn
+// EventFinish writes the last chunk: finishReason on an empty model turn
 // (MAX_TOKENS for a cut-off reply, the API's own reason when the finish
 // carries one), usageMetadata, modelVersion and responseId. EventKeepalive
 // is an SSE comment (in SSE mode; the array framing has no room for one),
-// written once Start has been called: before it the comment is dropped, so a
-// pre-output keepalive cannot commit the stream ahead of a failover.
-// Fail writes the API's error envelope, {"error": {...}}, as one more
-// chunk of the stream's framing, and closes it. An event that breaks the
-// stream contract (Start twice, a part started or ended twice, a delta
-// before its part's start or after its end, a delta of another kind than
-// its part) is an invalid event: it fails the stream. Finish and Fail end
-// the stream too, and after any of them Start, Event, Finish and Fail
-// return an error without writing. A write that fails (a client gone) is
-// returned and fails the stream.
+// written once EventStart has come: before it the comment is dropped, so a
+// pre-output keepalive cannot commit the stream ahead of a failover. Fail
+// writes the API's error envelope, {"error": {...}}, as one more chunk of
+// the stream's framing, and closes it. An event that breaks the stream
+// contract (EventStart twice, a part started or ended twice, a delta before
+// its part's start or after its end, a delta of another kind than its part)
+// is an invalid event: it fails the stream. EventFinish and Fail end the
+// stream too, and after any of them Event and Fail return an error without
+// writing. A write that fails (a client gone) is returned and fails the
+// stream.
 type StreamEncoder struct {
-	opts  StreamOptions
+	opts  EncodeOptions
 	w     io.Writer
 	sse   *sse.Writer
 	id    string
@@ -66,17 +50,17 @@ type StreamEncoder struct {
 	usage fantasy.Usage
 	parts map[int]*streamPart
 	// order lists the parts in part-start order, for flushing their held
-	// runes at Finish.
+	// runes at the finish.
 	order []int
 	// truncated marks a tool call cut off by max tokens.
 	truncated bool
-	// started marks Start called: EventStart comes first and once.
+	// started marks EventStart seen: it comes first and once.
 	started bool
-	// state is the stream's terminal state, once Finish or Fail ended it.
+	// state is the stream's terminal state, once EventFinish or Fail ended it.
 	// An invalid event also ends it (see invalid): the stream contract
 	// ends the stream on an error, so nothing more is written.
 	state servercodec.State
-	// array framing, when not AltSSE.
+	// arrayOpen marks the array's bracket written, with JSONArray.
 	arrayOpen bool
 	// chunkEnc builds every chunk's JSON: the encoder is kept, not made
 	// per chunk, so its buffer and scratch are reused without allocating.
@@ -96,21 +80,17 @@ type streamPart struct {
 	carry servercodec.Carry
 }
 
-// NewStreamEncoder returns a server-side stream encoder over w. A nil ID
-// is taken from Start's info, or generated.
-func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
+// NewStreamEncoder returns a server-side stream encoder writing to w.
+func NewStreamEncoder(w io.Writer, opts EncodeOptions) *StreamEncoder {
 	e := &StreamEncoder{opts: opts, w: w, sse: sse.NewWriter(w), id: opts.ID, model: opts.Model, flush: servercodec.NewFlusher(w)}
 	e.chunkEnc.B = make([]byte, 0, 256)
 	e.id = servercodec.NewID("", e.id, true)
 	return e
 }
 
-// Start records the response's id and model. Nothing is written: the
+// start records the response's id and model. Nothing is written: the
 // first chunk carries them, with a responseId generated when none was given.
-func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
-	if err := e.ended(); err != nil {
-		return err
-	}
+func (e *StreamEncoder) start(info *fantasy.ResponseInfo) error {
 	if e.started {
 		return e.invalid("start event sent twice")
 	}
@@ -144,7 +124,7 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		if ev.Info == nil {
 			return e.invalid("start event has no response info")
 		}
-		return e.Start(*ev.Info)
+		return e.start(ev.Info)
 	case fantasy.EventPartStart:
 		return e.partStart(ev)
 	case fantasy.EventPartEnd:
@@ -164,11 +144,11 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 			e.usage = e.usage.Merge(*ev.Usage)
 		}
 	case fantasy.EventKeepalive:
-		if e.opts.AltSSE && e.started {
+		if !e.opts.JSONArray && e.started {
 			return e.wrote(e.sse.Comment("keepalive"))
 		}
 	case fantasy.EventFinish:
-		return e.Finish(ev)
+		return e.finish(ev)
 	}
 	return nil
 }
@@ -335,12 +315,9 @@ func (e *StreamEncoder) textChunk(s string) error {
 	return e.chunk(s, nil, "", "")
 }
 
-// Finish writes the last chunk and closes the framing. A tool call cut
+// finish writes the last chunk and closes the framing. A tool call cut
 // off forces MAX_TOKENS, whatever the finish says.
-func (e *StreamEncoder) Finish(ev fantasy.Event) error {
-	if err := e.ended(); err != nil {
-		return err
-	}
+func (e *StreamEncoder) finish(ev fantasy.Event) error {
 	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
 	for _, i := range e.order {
 		if err := e.flushHeld(e.parts[i]); err != nil {
@@ -357,7 +334,7 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	if err := e.chunk("", nil, replyFinish(ev.Finish, raw, e.truncated), message); err != nil {
 		return err
 	}
-	if e.opts.AltSSE {
+	if !e.opts.JSONArray {
 		return nil
 	}
 	return e.closeArray()
@@ -377,7 +354,7 @@ func (e *StreamEncoder) Fail(err error) error {
 	writeStatus(&e.chunkEnc, st)
 	werr := e.wrote(e.writeChunk(e.chunkEnc.B))
 	e.chunkEnc.B = e.chunkEnc.B[:0]
-	if werr == nil && !e.opts.AltSSE {
+	if werr == nil && e.opts.JSONArray {
 		werr = e.closeArray()
 	}
 	return werr
@@ -438,7 +415,7 @@ func (e *StreamEncoder) chunk(text string, part []byte, finish, finishMessage st
 // the framing is written by the sse.Writer.
 func (e *StreamEncoder) chunkBuf() []byte {
 	b := e.chunkEnc.B[:0]
-	if e.opts.AltSSE {
+	if !e.opts.JSONArray {
 		return b
 	}
 	if e.arrayOpen {
@@ -449,7 +426,7 @@ func (e *StreamEncoder) chunkBuf() []byte {
 
 // writeChunk writes one encoded chunk b in the stream's framing.
 func (e *StreamEncoder) writeChunk(b []byte) error {
-	if e.opts.AltSSE {
+	if !e.opts.JSONArray {
 		return e.sse.Event("", b)
 	}
 	err := writeBytes(e.w, b)
@@ -466,7 +443,7 @@ func (e *StreamEncoder) writeChunk(b []byte) error {
 func (e *StreamEncoder) wrote(err error) error {
 	switch {
 	case err != nil:
-	case e.opts.AltSSE:
+	case !e.opts.JSONArray:
 		err = e.flush.AfterEvent()
 	default:
 		err = e.flush.Flush()

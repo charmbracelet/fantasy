@@ -27,7 +27,7 @@ func TestDecodeRequestDeepSchema(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq([]byte(body))
 	runtime.ReadMemStats(&after)
 	if req != nil || err == nil {
 		t.Fatalf("deep schema accepted: %+v %v", req, err)
@@ -44,7 +44,7 @@ func TestDecodeRequestDeepSchema(t *testing.T) {
 // TestDecodeRequestShallowSchema: a schema well under the depth cap still
 // converts to JSON Schema.
 func TestDecodeRequestShallowSchema(t *testing.T) {
-	req, err := DecodeRequest([]byte(deepParametersBody(deepSchema(10))))
+	req, err := decodeReq([]byte(deepParametersBody(deepSchema(10))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestDecodeRequestShallowSchema(t *testing.T) {
 func TestLegacySchemaKeepsOrder(t *testing.T) {
 	const in = `{"type":"OBJECT","description":"d","properties":{"a":{"nullable":true,"type":"STRING","format":"f"},"b":{"type":"ARRAY","items":{"type":"INTEGER","nullable":true},"nullable":true}},"required":["a"]}`
 	const want = `{"type":"object","description":"d","properties":{"a":{"type":["string","null"],"format":"f"},"b":{"type":["array","null"],"items":{"type":["integer","null"]}}},"required":["a"]}`
-	req, err := DecodeRequest([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":` + in + `}]}]}`))
+	req, err := decodeReq([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":` + in + `}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

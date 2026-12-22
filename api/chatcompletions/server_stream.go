@@ -14,23 +14,24 @@ import (
 )
 
 // StreamEncoder turns fantasy events into OpenAI chat.completion.chunk SSE.
-// Start writes the required initial assistant-role delta, once. EventUsage
-// is held until Finish, and Finish or Fail ends the wire stream with
-// data: [DONE]. From then on the stream is finished or failed: Start, Event,
-// Finish and Fail return an error without writing.
+// Pass every event to Event: EventStart writes the required initial
+// assistant-role delta, once, EventUsage is held until EventFinish, and
+// EventFinish or Fail ends the wire stream with data: [DONE]. From then on
+// the stream is finished or failed: Event and Fail return an error without
+// writing.
 //
-// EventKeepalive is written as an SSE comment once Start has written the
-// initial role delta; before that it is dropped, so a pre-output keepalive
-// cannot commit the response ahead of a failover.
+// EventKeepalive is written as an SSE comment once EventStart has written
+// the initial role delta; before that it is dropped, so a pre-output
+// keepalive cannot commit the response ahead of a failover.
 //
 // A rune split across two deltas of one part is held until that part's next
 // delta completes it; each part holds its own, so interleaved parts never
 // mix their runes. When a tool call's end brings its whole input, the input
 // completes the rune and the held bytes are dropped. At any other boundary
-// (the end of a text or reasoning part, or Finish) the held bytes go out as
+// (the end of a text or reasoning part, or the finish) the held bytes go out as
 // they are.
 type StreamEncoder struct {
-	opts    StreamOptions
+	opts    EncodeOptions
 	sse     *sse.Writer
 	id      string
 	created int64
@@ -41,7 +42,7 @@ type StreamEncoder struct {
 	nextTool  int
 	truncated bool
 	buf       []byte // reused for each chunk's JSON
-	// state is the stream's terminal state, once Finish or Fail ended it.
+	// state is the stream's terminal state, once EventFinish or Fail ended it.
 	state servercodec.State
 	// parts holds the state of each part the stream has written for, by
 	// fantasy part index, in first-use order.
@@ -56,7 +57,7 @@ type StreamEncoder struct {
 // dense and independent of fantasy part indexes, so duplicate server IDs
 // cannot merge two parallel calls.
 type partState struct {
-	kind byte // pendingText, pendingReasoning or pendingToolInput
+	kind fantasy.PartKind // the kind of its deltas; 0 until it has one
 	// index is a tool call's wire index; started marks its opening delta
 	// written; sent counts the argument bytes written, as the client
 	// decodes them.
@@ -68,19 +69,8 @@ type partState struct {
 	carry servercodec.Carry
 }
 
-const (
-	pendingText byte = iota + 1
-	pendingReasoning
-	pendingToolInput
-)
-
-// NewStreamEncoder returns a server-side SSE encoder. ID overrides both a
-// generated ID and the later Start info ID; Model overrides the model of
-// Start's info on every chunk. Usage appends the final usage chunk with
-// choices:[] after the finish chunk; UsageOnFinish with Usage off puts the
-// usage on the finish chunk instead. UsageExtraFunc, when set, computes the
-// usage object's extra members from the final usage at Finish.
-func NewStreamEncoder(w io.Writer, opts StreamOptions) *StreamEncoder {
+// NewStreamEncoder returns a server-side SSE encoder writing to w.
+func NewStreamEncoder(w io.Writer, opts EncodeOptions) *StreamEncoder {
 	e := &StreamEncoder{opts: opts, id: opts.ID, model: opts.Model, created: serverCreated(opts.Created), sse: sse.NewWriter(w), parts: make(map[int]*partState), buf: make([]byte, 0, 256), flush: servercodec.NewFlusher(w)}
 	e.id = servercodec.NewID("chatcmpl-", e.id, false)
 	return e
@@ -97,12 +87,9 @@ func (e *StreamEncoder) part(index int) *partState {
 	return p
 }
 
-// Start writes the required initial assistant-role delta, the first time
-// only: a second Start would repeat the role mid-stream.
-func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
-	if err := e.state.Err(API); err != nil {
-		return err
-	}
+// start writes the required initial assistant-role delta, the first time
+// only: a second one would repeat the role mid-stream.
+func (e *StreamEncoder) start(info *fantasy.ResponseInfo) error {
 	if e.opts.ID == "" && info.ID != "" {
 		e.id = info.ID
 	}
@@ -116,8 +103,9 @@ func (e *StreamEncoder) Start(info fantasy.ResponseInfo) error {
 	return e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{Role: RoleAssistant}})
 }
 
-// Event writes a delta, opens a tool call, or records usage for Finish.
-// Part boundaries and events with no OpenAI representation do not otherwise
+// Event writes one fantasy event: a delta, a tool call's opening, the
+// stream's start or its finish. Usage is recorded for the finish. Part
+// boundaries and events with no OpenAI representation do not otherwise
 // produce empty chunks.
 func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	if err := e.state.Err(API); err != nil {
@@ -125,22 +113,22 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 	}
 	switch ev.Kind {
 	case fantasy.EventTextDelta:
-		return e.textDelta(pendingText, ev.Index, ev.Delta)
+		return e.textDelta(fantasy.PartText, ev.Index, ev.Delta)
 	case fantasy.EventReasoningDelta:
-		return e.textDelta(pendingReasoning, ev.Index, ev.Delta)
+		return e.textDelta(fantasy.PartReasoning, ev.Index, ev.Delta)
 	case fantasy.EventToolInputDelta:
 		p := e.parts[ev.Index]
 		if p == nil || !p.started {
 			return invalid("events", "tool input delta before its tool call start")
 		}
-		return e.textDelta(pendingToolInput, ev.Index, ev.Delta)
+		return e.textDelta(fantasy.PartToolCall, ev.Index, ev.Delta)
 	}
 	switch ev.Kind {
 	case fantasy.EventStart:
 		if ev.Info == nil {
 			return invalid("events", "start event has no response info")
 		}
-		return e.Start(*ev.Info)
+		return e.start(ev.Info)
 	case fantasy.EventPartStart:
 		if ev.Part != nil && ev.Part.Kind == fantasy.PartToolCall {
 			return e.openTool(ev.Index, ev.Part.ToolCall, false)
@@ -177,7 +165,7 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		}
 		return e.write(e.sse.Comment("keepalive"))
 	case fantasy.EventFinish:
-		return e.Finish(ev)
+		return e.finish(ev)
 	}
 	return nil
 }
@@ -185,17 +173,17 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 // textDelta streams delta of kind from part. A rune cut at the end of the
 // delta is held on the part for its next delta to complete, so it is not
 // replaced on the wire by U+FFFD.
-func (e *StreamEncoder) textDelta(kind byte, part int, delta string) error {
+func (e *StreamEncoder) textDelta(kind fantasy.PartKind, part int, delta string) error {
 	p := e.part(part)
 	head := p.carry.Push(delta)
 	if head == "" {
 		return nil
 	}
 	p.kind = kind
-	if kind == pendingToolInput {
+	if kind == fantasy.PartToolCall {
 		return e.emitToolArgument(p, head)
 	}
-	return e.emitText(kind == pendingReasoning, head)
+	return e.emitText(kind == fantasy.PartReasoning, head)
 }
 
 // flushHeld writes a part's held rune tail as it is: the part ended before
@@ -209,10 +197,10 @@ func (e *StreamEncoder) flushHeld(p *partState) error {
 	if held == "" {
 		return nil
 	}
-	if p.kind == pendingToolInput {
+	if p.kind == fantasy.PartToolCall {
 		return e.emitToolArgument(p, held)
 	}
-	return e.emitText(p.kind == pendingReasoning, held)
+	return e.emitText(p.kind == fantasy.PartReasoning, held)
 }
 
 func (e *StreamEncoder) emitText(reasoning bool, s string) error {
@@ -228,8 +216,8 @@ func (e *StreamEncoder) openTool(part int, call *fantasy.ToolCall, arguments boo
 		return invalid("events", "tool call part has no tool call")
 	}
 	p := e.part(part)
-	if p.kind != pendingToolInput {
-		p.kind, p.index = pendingToolInput, e.nextTool
+	if p.kind != fantasy.PartToolCall {
+		p.kind, p.index = fantasy.PartToolCall, e.nextTool
 		e.nextTool++
 	}
 	wire := ToolCall{Index: &p.index, ID: call.ID, Type: "function", Function: FunctionCall{Name: call.Name}}
@@ -273,15 +261,11 @@ func (e *StreamEncoder) flushToolArguments(p *partState, call *fantasy.ToolCall)
 	return nil
 }
 
-// Finish writes the finish chunk, the optional usage chunk, and [DONE]. A
-// truncated Invalid tool call always forces finish_reason:length so the
-// receiver retains its partial arguments instead of trying to run them.
-// With UsageOnFinish and Usage off, the usage object rides on the finish
-// chunk itself and no trailing choices:[] chunk is written.
-func (e *StreamEncoder) Finish(ev fantasy.Event) error {
-	if err := e.state.Err(API); err != nil {
-		return err
-	}
+// finish writes the finish chunk, the usage where EncodeOptions.Usage puts
+// it, and [DONE]. A truncated Invalid tool call always forces
+// finish_reason:length so the receiver retains its partial arguments
+// instead of trying to run them.
+func (e *StreamEncoder) finish(ev fantasy.Event) error {
 	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
 	for _, p := range e.order {
 		if err := e.flushHeld(p); err != nil {
@@ -295,22 +279,16 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 	if ev.Usage != nil {
 		e.usage = e.usage.Merge(*ev.Usage)
 	}
-	extra := e.opts.UsageExtra
-	if e.opts.UsageExtraFunc != nil {
-		extra = e.opts.UsageExtraFunc(e.usage)
+	last := &serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{}, finish: finish, hasFinish: true}
+	if e.opts.Usage == UsageOnFinish {
+		u := e.opts.usage(e.usage)
+		last.usage = &u
 	}
-	var usage *Usage
-	if e.opts.UsageOnFinish && !e.opts.Usage {
-		u := serverUsage(e.usage)
-		u.Extra = extra
-		usage = &u
-	}
-	if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, delta: &Delta{}, finish: finish, hasFinish: true, usage: usage}); err != nil {
+	if err := e.chunk(last); err != nil {
 		return err
 	}
-	if e.opts.Usage {
-		u := serverUsage(e.usage)
-		u.Extra = extra
+	if e.opts.Usage == UsageTrailing {
+		u := e.opts.usage(e.usage)
 		if err := e.chunk(&serverChunk{id: e.id, created: e.created, model: e.model, usage: &u, noChoices: true}); err != nil {
 			return err
 		}

@@ -18,18 +18,18 @@ func main() {
 
 	// The server-direction codec: decode an OpenAI-shaped request and
 	// answer with OpenAI-shaped chunks.
-	req, err := chatcompletions.DecodeRequest([]byte(os.Args[3]))
+	d, err := chatcompletions.DecodeRequest([]byte(os.Args[3]))
 	if err != nil {
-		body, status, _ := chatcompletions.EncodeError(err)
-		_ = status
+		_, _, body := chatcompletions.EncodeError(err)
 		os.Stdout.Write(body)
 		return
 	}
-	_ = req
-	e := chatcompletions.NewStreamEncoder(os.Stdout, chatcompletions.StreamOptions{Usage: true})
-	_ = e.Start(fantasy.ResponseInfo{Model: os.Args[2]})
+	_ = d
+	opts := chatcompletions.EncodeOptions{Usage: chatcompletions.UsageTrailing}
+	e := chatcompletions.NewStreamEncoder(os.Stdout, opts)
+	_ = e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: os.Args[2]}})
 	_ = e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Delta: text})
-	_ = e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
-	resp, _ := chatcompletions.EncodeResponse(&fantasy.Response{})
+	_ = e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
+	resp, _ := chatcompletions.EncodeResponse(&fantasy.Response{}, opts)
 	os.Stdout.Write(resp)
 }

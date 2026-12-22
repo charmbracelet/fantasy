@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/chatcompletions"
 )
 
 type capture struct {
@@ -98,7 +99,7 @@ func TestPrepareReasoning(t *testing.T) {
 	}
 	for _, tt := range tests {
 		var c capture
-		if _, err := generate(t, &c, &fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: tt.effort}, Extra: tt.extra}); err != nil {
+		if _, err := generate(t, &c, &fantasy.Request{Reasoning: &fantasy.ReasoningConfig{Effort: tt.effort}, Options: []fantasy.Option{&chatcompletions.Options{Extra: tt.extra}}}); err != nil {
 			t.Fatal(err)
 		}
 		if c.body["reasoning_effort"] != tt.wire || c.body["thinking"] != tt.thinking {

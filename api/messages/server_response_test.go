@@ -188,7 +188,7 @@ func TestEncodeResponse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := gather(t, tc.events)
-			body, err := EncodeResponse(resp)
+			body, err := EncodeResponse(resp, EncodeOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +209,7 @@ func TestEncodeResponse(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "toolu_t", Name: "save", Input: jsontext.Value(`"{"text":"a`), Invalid: true}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	body, err := EncodeResponse(gather(t, events))
+	body, err := EncodeResponse(gather(t, events), EncodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestEncodeResponse(t *testing.T) {
 			t.Errorf("client reads a %v error with the default message as %v", kind, got)
 		}
 	}
-	if _, err := EncodeResponse(nil); err == nil {
+	if _, err := EncodeResponse(nil, EncodeOptions{}); err == nil {
 		t.Fatal("nil response encoded")
 	}
 }
@@ -239,7 +239,7 @@ func TestEncodeResponseUsage(t *testing.T) {
 		Usage:  fantasy.Usage{InputTokens: 100, CacheReadTokens: 60, CacheWriteTokens: 20, OutputTokens: 7},
 		Info:   fantasy.ResponseInfo{ID: "msg_u", Model: "claude-x"},
 	}
-	body, err := EncodeResponse(resp)
+	body, err := EncodeResponse(resp, EncodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestEncodeResponseUsage(t *testing.T) {
 		t.Errorf("usage: got %+v, want %+v", got, resp.Usage)
 	}
 	// A generated id is message-shaped.
-	body, _ = EncodeResponse(&fantasy.Response{Finish: fantasy.FinishStop})
+	body, _ = EncodeResponse(&fantasy.Response{Finish: fantasy.FinishStop}, EncodeOptions{})
 	if !bytes.Contains(body, []byte(`"id":"msg_`)) {
 		t.Errorf("no message id: %s", body)
 	}
@@ -283,9 +283,9 @@ func TestEncodeErrorKinds(t *testing.T) {
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
 			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\"", Param: "model", RequestID: "req_1"})
-			body, status, encErr := EncodeError(err)
-			if encErr != nil || status != tc.status {
-				t.Fatalf("EncodeError = status %d, error %v", status, encErr)
+			status, _, body := EncodeError(err)
+			if status != tc.status {
+				t.Fatalf("EncodeError = status %d", status)
 			}
 			want := tc.msg
 			if want == "" {
@@ -322,9 +322,9 @@ func TestEncodeErrorDefaultsAndRedaction(t *testing.T) {
 		{"canceled", context.Canceled, 499, "timeout_error", "request canceled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body, status, err := EncodeError(tc.err)
-			if err != nil || status != tc.status {
-				t.Fatalf("EncodeError = status %d, error %v", status, err)
+			status, _, body := EncodeError(tc.err)
+			if status != tc.status {
+				t.Fatalf("EncodeError = status %d", status)
 			}
 			wire := parseError(body)
 			if wire.Error.Type != tc.typ || !strings.Contains(wire.Error.Message, tc.msg) {
@@ -335,9 +335,9 @@ func TestEncodeErrorDefaultsAndRedaction(t *testing.T) {
 			}
 		})
 	}
-	body, status, err := EncodeError(nil)
-	if err != nil || status != 500 || !bytes.Contains(body, []byte(`"type":"error"`)) {
-		t.Fatalf("nil: status %d, error %v, body %s", status, err, body)
+	status, _, body := EncodeError(nil)
+	if status != 500 || !bytes.Contains(body, []byte(`"type":"error"`)) {
+		t.Fatalf("nil: status %d, body %s", status, body)
 	}
 }
 
@@ -358,9 +358,9 @@ func TestEncodeErrorUpstreamStatus(t *testing.T) {
 		{"canceled", fmt.Errorf("ctx: %w", context.Canceled), 499, "timeout_error", "request canceled", fantasy.ErrTransient},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body, status, err := EncodeError(tc.err)
-			if err != nil || status != tc.status {
-				t.Fatalf("EncodeError = status %d, error %v", status, err)
+			status, _, body := EncodeError(tc.err)
+			if status != tc.status {
+				t.Fatalf("EncodeError = status %d", status)
 			}
 			// What the client makes of the same body, whole and in a stream.
 			body = bytes.Replace(body, []byte(`"type":"error"`), []byte(`"type":"error","request_id":"req_9"`), 1)
@@ -415,7 +415,7 @@ func TestEncodeResponseSkipsParts(t *testing.T) {
 				Finish:  fantasy.FinishStop,
 				Info:    fantasy.ResponseInfo{ID: "msg_1", Model: "claude-x"},
 				Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: tc.parts},
-			})
+			}, EncodeOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -449,7 +449,7 @@ func TestEncodeResponseSkipsParts(t *testing.T) {
 				Finish:  fantasy.FinishStop,
 				Info:    fantasy.ResponseInfo{ID: "msg_1", Model: "claude-x"},
 				Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{tc.part}},
-			})
+			}, EncodeOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}

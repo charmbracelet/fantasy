@@ -10,11 +10,12 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/converse"
+	"charm.land/fantasy/v2/internal/eventstream"
 	"charm.land/fantasy/v2/transport"
 )
 
 // The review's regressions for the Converse server-direction codec, read
-// back through this adapter's eventstream writer and reader: error kinds
+// back through this adapter's eventstream reader: error kinds
 // survive the wire, labelled events are not guessed from their payload, and
 // interleaved split runes complete per part.
 
@@ -46,49 +47,18 @@ func srvRead(t *testing.T, c *converse.Client) ([]fantasy.Event, error) {
 	return out, got
 }
 
-// srvEncode runs fantasy events through a fresh stream encoder.
-func srvEncode(t *testing.T, events []fantasy.Event) []converse.StreamEvent {
+// srvEncode is the converse-stream body a fresh stream encoder writes for
+// events.
+func srvEncode(t *testing.T, events []fantasy.Event) []byte {
 	t.Helper()
-	e := converse.NewStreamEncoder(converse.StreamOptions{})
-	var out []converse.StreamEvent
+	var out bytes.Buffer
+	e := converse.NewStreamEncoder(&out, converse.EncodeOptions{})
 	for _, ev := range events {
-		var ps []converse.StreamEvent
-		var err error
-		switch ev.Kind {
-		case fantasy.EventStart:
-			var se converse.StreamEvent
-			se, err = e.Start(*ev.Info)
-			if se.Payload != nil {
-				ps = []converse.StreamEvent{se}
-			}
-		case fantasy.EventFinish:
-			ps, err = e.Finish(ev)
-		default:
-			ps, err = e.Event(ev)
-		}
-		if err != nil {
+		if err := e.Event(ev); err != nil {
 			t.Fatalf("encoding %v: %v", ev.Kind, err)
 		}
-		out = append(out, ps...)
 	}
-	return out
-}
-
-// srvFrame writes labelled events as eventstream frames with the writer a
-// gateway uses, each under its own :event-type.
-func srvFrame(t *testing.T, events []converse.StreamEvent) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	w := NewEventStreamWriter(&buf)
-	for _, e := range events {
-		if err := w.Write(e.Type, e.Payload); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
+	return out.Bytes()
 }
 
 func srvGather(t *testing.T, events []fantasy.Event) *fantasy.Response {
@@ -138,10 +108,7 @@ func TestConverseServerErrorRoundTrip(t *testing.T) {
 		{fantasy.ErrUnknown, fantasy.ErrTransient, true}, // pinned loss
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
-			body, status, err := converse.EncodeError(fmt.Errorf("wrap: %w", &fantasy.Error{Kind: tc.kind, Message: "gateway says no"}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			status, _, body := converse.EncodeError(fmt.Errorf("wrap: %w", &fantasy.Error{Kind: tc.kind, Message: "gateway says no"}))
 			_, got := srvRead(t, srvClient(status, "application/json", body))
 			fe, ok := got.(*fantasy.Error)
 			if !ok {
@@ -161,10 +128,7 @@ func TestConverseServerErrorRoundTrip(t *testing.T) {
 		{context.Canceled, fantasy.ErrCanceled, false},
 		{context.DeadlineExceeded, fantasy.ErrTransient, true}, // pinned loss: a timeout, not a cancel
 	} {
-		body, status, err := converse.EncodeError(tc.src)
-		if err != nil {
-			t.Fatal(err)
-		}
+		status, _, body := converse.EncodeError(tc.src)
 		_, got := srvRead(t, srvClient(status, "application/json", body))
 		fe, ok := got.(*fantasy.Error)
 		if !ok || fe.Kind != tc.want || fe.Retryable() != tc.retry {
@@ -187,19 +151,20 @@ func TestConverseStreamFailRoundTrip(t *testing.T) {
 		{fantasy.ErrInvalidRequest, "validationException"},
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
-			e := converse.NewStreamEncoder(converse.StreamOptions{})
-			start, err := e.Start(fantasy.ResponseInfo{Model: "m"})
-			if err != nil {
+			var out bytes.Buffer
+			e := converse.NewStreamEncoder(&out, converse.EncodeOptions{})
+			if err := e.Event(srvStart()); err != nil {
 				t.Fatal(err)
 			}
-			se, err := e.Fail(&fantasy.Error{Kind: tc.kind, Message: "boom"})
-			if err != nil {
+			if err := e.Fail(&fantasy.Error{Kind: tc.kind, Message: "boom"}); err != nil {
 				t.Fatal(err)
 			}
-			if se.Type != tc.typ {
-				t.Errorf("Fail type %q, want %q", se.Type, tc.typ)
+			r := eventstream.Reader{R: bytes.NewReader(out.Bytes())}
+			r.Next() // messageStart
+			if !r.Next() || string(r.Header(":message-type")) != "exception" || string(r.Header(":exception-type")) != tc.typ {
+				t.Errorf("Fail wrote headers %q (%v), want exception %q", r.Headers, r.Err, tc.typ)
 			}
-			body := append(srvFrame(t, []converse.StreamEvent{start}), exceptionFrame(se.Type, string(se.Payload))...)
+			body := out.Bytes()
 			_, got := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", body))
 			fe, ok := got.(*fantasy.Error)
 			if !ok || fe.Kind != tc.kind {
@@ -215,18 +180,18 @@ func TestConverseStreamFailRoundTrip(t *testing.T) {
 // TestConverseStreamLabelledTextRoundTrip: a text delta whose text is "role"
 // or "start" is a contentBlockDelta, not the messageStart or
 // contentBlockStart a payload-substring guess would name. Both round-trip
-// through the eventstream writer and reader.
+// through the eventstream reader.
 func TestConverseStreamLabelledTextRoundTrip(t *testing.T) {
 	for _, txt := range []string{"role", "start"} {
 		events := append([]fantasy.Event{srvStart()}, srvTextPart(0, txt)...)
 		events = append(events, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
 		out := srvEncode(t, events)
-		for _, se := range out {
-			if bytes.Contains(se.Payload, []byte(`"delta"`)) && se.Type != converse.EventContentBlockDelta {
-				t.Errorf("text %q: delta labelled %q", txt, se.Type)
+		for r := (eventstream.Reader{R: bytes.NewReader(out)}); r.Next(); {
+			if typ := string(r.Header(":event-type")); bytes.Contains(r.Payload, []byte(`"delta"`)) && typ != converse.EventContentBlockDelta {
+				t.Errorf("text %q: delta labelled %q", txt, typ)
 			}
 		}
-		got, err := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", srvFrame(t, out)))
+		got, err := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", out))
 		if err != nil {
 			t.Fatalf("text %q: client error %v", txt, err)
 		}
@@ -238,7 +203,7 @@ func TestConverseStreamLabelledTextRoundTrip(t *testing.T) {
 	events := append([]fantasy.Event{srvStart()}, srvTextPart(0, "role")...)
 	events = append(events, srvTextPart(1, "start")...)
 	events = append(events, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop})
-	got, err := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", srvFrame(t, srvEncode(t, events))))
+	got, err := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", srvEncode(t, events)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +230,7 @@ func TestConverseStreamInterleavedSplitRunes(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "b" + emoji + "d"}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	got, err := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", srvFrame(t, srvEncode(t, events))))
+	got, err := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", srvEncode(t, events)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +258,7 @@ func TestConverseStreamInterleavedToolInputRunes(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t1", Name: "g", Input: []byte(in1)}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
 	}
-	got, err := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", srvFrame(t, srvEncode(t, events))))
+	got, err := srvRead(t, srvClient(200, "application/vnd.amazon.eventstream", srvEncode(t, events)))
 	if err != nil {
 		t.Fatalf("client: %v", err)
 	}

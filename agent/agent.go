@@ -22,7 +22,7 @@ type Agent struct {
 	// Request is a read-only template for every model call; do not edit it
 	// during runs. Messages come from State; the specs of Tools are
 	// appended to Request.Tools. Each request (Step's and NextRequest's) is
-	// a deep copy made with Request.Clone, so editing its Header, Extra,
+	// a deep copy made with Request.Clone, so editing its Header,
 	// Stop, Options slice, Temperature/TopP/TopK, Reasoning, Output, System,
 	// ToolChoice or ToolSpecs (Schema, Extra, Cache) leaves the template
 	// and other runs alone. Messages in the copy points at State's history

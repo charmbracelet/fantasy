@@ -254,7 +254,7 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 }
 
 // outputConfig decodes a JSON schema output format. Anything else (another
-// format, a description on the schema) stays whole in Request.Extra.
+// format, a description on the schema) stays whole in Options.Extra.
 func (d *requestDecoder) outputConfig(v jsontext.Value) {
 	var textFormat jsontext.Value
 	d.With("outputConfig", v, func(member string) {
@@ -330,7 +330,7 @@ func (d *requestDecoder) outputConfig(v jsontext.Value) {
 
 // keepOutput leaves an outputConfig this package cannot model whole.
 func (d *requestDecoder) keepOutput(v jsontext.Value) {
-	d.Extra("outputConfig", v, &d.req.Extra)
+	d.Extra("outputConfig", v, &d.opts.Extra)
 }
 
 // fields decodes additionalModelRequestFields. The members the client

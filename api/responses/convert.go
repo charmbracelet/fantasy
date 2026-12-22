@@ -1,6 +1,8 @@
 package responses
 
 import (
+	"cmp"
+	"encoding/json/jsontext"
 	"maps"
 	"strconv"
 	"strings"
@@ -14,7 +16,8 @@ import (
 const minOutputTokens = 16
 
 // Options are Responses API settings for a fantasy.Request. Put one in
-// fantasy.Request.Options, or set Client.Options as the default.
+// fantasy.Request.Options, or set Client.Options as the defaults it is laid
+// over.
 type Options struct {
 	// SystemRole sends Request.System as an input message with this role
 	// ("system" or "developer") instead of the instructions field.
@@ -63,6 +66,10 @@ type Options struct {
 	// Tools are sent verbatim after the request's function tools: built-in
 	// tools such as {Type: "web_search"}.
 	Tools []Tool
+	// Extra holds top-level body members this package does not model, by
+	// name. A member here replaces a modeled one of the same name, "model"
+	// and "messages" included.
+	Extra map[string]jsontext.Value
 }
 
 func (*Options) API() string { return API }
@@ -71,16 +78,38 @@ func (*Options) API() string { return API }
 // call it too.
 func invalid(param, msg string) *fantasy.Error { return wire.Invalid(API, param, msg) }
 
-// options returns the request's own *Options, else defaults, else zero
-// Options.
+// options returns defaults with the request's own *Options laid over them
+// (wire.Options).
 func options(r *fantasy.Request, defaults *Options) *Options {
-	return wire.Options(r, defaults)
+	return wire.Options(r, defaults, func(own, defaults *Options) {
+		own.SystemRole = cmp.Or(own.SystemRole, defaults.SystemRole)
+		own.Store = cmp.Or(own.Store, defaults.Store)
+		own.PreviousResponseID = cmp.Or(own.PreviousResponseID, defaults.PreviousResponseID)
+		if own.Include == nil {
+			own.Include = defaults.Include
+		}
+		own.ReasoningSummary = cmp.Or(own.ReasoningSummary, defaults.ReasoningSummary)
+		own.Effort = cmp.Or(own.Effort, defaults.Effort)
+		own.ReplayReasoning = own.ReplayReasoning || defaults.ReplayReasoning
+		own.Verbosity = cmp.Or(own.Verbosity, defaults.Verbosity)
+		own.StrictTools = cmp.Or(own.StrictTools, defaults.StrictTools)
+		own.StrictOutput = cmp.Or(own.StrictOutput, defaults.StrictOutput)
+		own.MaxToolCalls = cmp.Or(own.MaxToolCalls, defaults.MaxToolCalls)
+		own.User = cmp.Or(own.User, defaults.User)
+		own.SafetyIdentifier = cmp.Or(own.SafetyIdentifier, defaults.SafetyIdentifier)
+		own.PromptCacheKey = cmp.Or(own.PromptCacheKey, defaults.PromptCacheKey)
+		own.ServiceTier = cmp.Or(own.ServiceTier, defaults.ServiceTier)
+		if own.Tools == nil {
+			own.Tools = defaults.Tools
+		}
+		own.Extra = wire.MergeExtra(own.Extra, defaults.Extra)
+	})
 }
 
-// NewRequest converts r to a wire request, with r's own *Options or, when
-// it has none, opts (which may be nil). Stream is left false; Client sets
-// it. Messages of the zero Role and parts of the zero PartKind (names this
-// version could not decode) are skipped.
+// NewRequest converts r to a wire request, with r's own *Options laid over
+// opts (which may be nil), as over Client.Options. Stream is left false;
+// Client sets it. Messages of the zero Role and parts of the zero PartKind
+// (names this version could not decode) are skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	opts = options(r, opts)
 	if err := wire.CheckReasoning(API, r); err != nil {
@@ -96,7 +125,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 		return nil, invalid("max_output_tokens", "max_output_tokens must be at least "+strconv.Itoa(minOutputTokens)+", the API's minimum")
 	}
 	store := opts.Store != nil && *opts.Store
-	if v, ok := r.Extra["store"]; ok {
+	if v, ok := opts.Extra["store"]; ok {
 		// An Extra override decides the replay policy too, so body and history agree.
 		store = strings.TrimSpace(string(v)) == "true"
 	}
@@ -114,7 +143,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 		PromptCacheKey:     opts.PromptCacheKey,
 		ServiceTier:        opts.ServiceTier,
 		Include:            append([]string(nil), opts.Include...),
-		Extra:              maps.Clone(r.Extra),
+		Extra:              maps.Clone(opts.Extra),
 	}
 	if w.PreviousResponseID != "" {
 		// The parent holds the history; replaying assistant turns would

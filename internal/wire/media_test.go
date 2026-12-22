@@ -1,15 +1,12 @@
 package wire
 
 import (
-	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
-
-	"charm.land/fantasy/v2"
 )
 
 func TestIsEventStream(t *testing.T) {
@@ -97,27 +94,6 @@ func TestSnippet(t *testing.T) {
 	}
 }
 
-func TestHeadError(t *testing.T) {
-	h := &Head{R: strings.NewReader("<html>502</html>")}
-	io.ReadAll(h)
-	fe := h.Error("x", errors.New("jsontext: invalid character '<'"))
-	if fe.Kind != fantasy.ErrUnknown || !strings.Contains(fe.Error(), "<html>502") || string(fe.Body) != "<html>502</html>" {
-		t.Errorf("not JSON: %v (kind %v)", fe, fe.Kind)
-	}
-	// A body that ended early is a network error, whatever the decoder says.
-	h = &Head{R: strings.NewReader(`{"a":`)}
-	io.ReadAll(h)
-	if fe := h.Error("x", io.ErrUnexpectedEOF); fe.Kind != fantasy.ErrTransient {
-		t.Errorf("truncated: %v", fe.Kind)
-	}
-	// So is a read error.
-	h = &Head{R: iotest.ErrReader(io.ErrClosedPipe)}
-	io.ReadAll(h)
-	if fe := h.Error("x", errors.New("decode failed")); fe.Kind != fantasy.ErrTransient {
-		t.Errorf("read error: %v", fe.Kind)
-	}
-}
-
 // TestFramingDoesNotWaitForTheBody: the sniff reads only what decides, so
 // the first event of a live stream is not held until 512 bytes arrive.
 func TestFramingDoesNotWaitForTheBody(t *testing.T) {
@@ -132,17 +108,6 @@ func TestFramingDoesNotWaitForTheBody(t *testing.T) {
 			t.Errorf("%q: Framing waits for more of the body", first)
 		}
 		pw.Close()
-	}
-}
-
-func TestHeadErrorEmpty(t *testing.T) {
-	for _, body := range []string{"", " \n"} {
-		h := &Head{R: strings.NewReader(body)}
-		io.ReadAll(h)
-		fe := h.Error("x", io.EOF)
-		if fe.Kind != fantasy.ErrTransient || !strings.Contains(fe.Error(), "empty") {
-			t.Errorf("%q: %v (kind %v)", body, fe, fe.Kind)
-		}
 	}
 }
 

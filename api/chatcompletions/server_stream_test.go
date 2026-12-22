@@ -48,19 +48,14 @@ func serverReencode(t *testing.T, events []fantasy.Event, usage bool) ([]byte, [
 			id = ev.Info.ID
 		}
 	}
+	mode := UsageOmit
+	if usage {
+		mode = UsageTrailing
+	}
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{Usage: usage, ID: id})
+	e := NewStreamEncoder(&out, EncodeOptions{Usage: mode, ID: id})
 	for _, ev := range events {
-		var err error
-		switch ev.Kind {
-		case fantasy.EventStart:
-			err = e.Start(*ev.Info)
-		case fantasy.EventFinish:
-			err = e.Finish(ev)
-		default:
-			err = e.Event(ev)
-		}
-		if err != nil {
+		if err := e.Event(ev); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -163,7 +158,7 @@ func TestServerNonStreamResponse(t *testing.T) {
 	body := []byte(`{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"a","reasoning_content":"r","tool_calls":[{"id":"one","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`)
 	events := serverEvents(t, body, false, "m")
 	resp := collectServerEvents(t, events)
-	encoded, err := EncodeResponse(resp)
+	encoded, err := EncodeResponse(resp, EncodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +173,8 @@ func TestServerStreamDuplicateCallIDs(t *testing.T) {
 	// Two parallel calls sharing one server ID stay separate because wire
 	// tool indexes are dense per fantasy part index.
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	for i, name := range []string{"a", "b"} {
@@ -191,7 +186,7 @@ func TestServerStreamDuplicateCallIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls}); err != nil {
 		t.Fatal(err)
 	}
 	got := collectServerEvents(t, serverEvents(t, out.Bytes(), true, "m"))
@@ -203,8 +198,8 @@ func TestServerStreamDuplicateCallIDs(t *testing.T) {
 
 func TestServerStreamFail(t *testing.T) {
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Fail(&fantasy.Error{Kind: fantasy.ErrRateLimit, Message: "slow down", Param: "model", Code: "rate_limit_exceeded"}); err != nil {
@@ -229,7 +224,7 @@ func TestServerStreamToolInputAtPartEnd(t *testing.T) {
 	runTool := func(t *testing.T, events []fantasy.Event) *fantasy.Response {
 		t.Helper()
 		var out bytes.Buffer
-		e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+		e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
 		for _, ev := range events {
 			if err := e.Event(ev); err != nil {
 				t.Fatal(err)
@@ -262,8 +257,8 @@ func TestServerStreamToolInputAtPartEnd(t *testing.T) {
 
 func TestServerStreamSplitUTF8(t *testing.T) {
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, ev := range []fantasy.Event{
@@ -299,8 +294,8 @@ func TestServerStreamSplitUTF8(t *testing.T) {
 
 func TestServerStreamFailedSticky(t *testing.T) {
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "partial"}); err != nil {
@@ -315,8 +310,10 @@ func TestServerStreamFailedSticky(t *testing.T) {
 	}
 	for _, call := range []func() error{
 		func() error { return e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "late"}) },
-		func() error { return e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}) },
-		func() error { return e.Start(fantasy.ResponseInfo{Model: "m"}) },
+		func() error { return e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}) },
+		func() error {
+			return e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}})
+		},
 		func() error { return e.Fail(errors.New("again")) },
 	} {
 		if err := call(); !errors.Is(err, servercodec.ErrStreamFailed) {
@@ -342,7 +339,7 @@ func encodeToolStream(t *testing.T, deltas []string, call *fantasy.ToolCall, fin
 	evs = append(evs, fantasy.Event{Kind: fantasy.EventPartEnd, Index: 0, Part: end})
 	evs = append(evs, fantasy.Event{Kind: fantasy.EventFinish, Finish: finish})
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
 	for _, ev := range evs {
 		if err := e.Event(ev); err != nil {
 			t.Fatal(err)
@@ -398,13 +395,13 @@ func TestServerStreamToolInputSplitUTF8(t *testing.T) {
 
 func TestServerStreamLifecycle(t *testing.T) {
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	// A second Start writes nothing: the assistant role is written once.
 	afterStart := out.String()
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatalf("second Start: %v", err)
 	}
 	if out.String() != afterStart || strings.Count(afterStart, `"role":"assistant"`) != 1 {
@@ -413,11 +410,11 @@ func TestServerStreamLifecycle(t *testing.T) {
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "hel"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 		t.Fatal(err)
 	}
 	finished := out.String()
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); !errors.Is(err, servercodec.ErrStreamFinished) {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); !errors.Is(err, servercodec.ErrStreamFinished) {
 		t.Fatalf("second Finish = %v, want ErrStreamFinished", err)
 	}
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "lo"}); !errors.Is(err, servercodec.ErrStreamFinished) {
@@ -437,8 +434,8 @@ func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
 	const euro = "€"  // E2 82 AC
 	t.Run("text and reasoning", func(t *testing.T) {
 		var out bytes.Buffer
-		e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
-		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 			t.Fatal(err)
 		}
 		for _, ev := range []fantasy.Event{
@@ -478,8 +475,8 @@ func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
 			return &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: "f", Input: jsontext.Value(in)}}
 		}
 		var out bytes.Buffer
-		e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
-		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 			t.Fatal(err)
 		}
 		for _, ev := range []fantasy.Event{
@@ -509,17 +506,17 @@ func TestServerStreamInterleavedSplitUTF8(t *testing.T) {
 }
 
 func TestServerStreamCreated(t *testing.T) {
-	run := func(t *testing.T, opts StreamOptions) []int64 {
+	run := func(t *testing.T, opts EncodeOptions) []int64 {
 		t.Helper()
 		var out bytes.Buffer
 		e := NewStreamEncoder(&out, opts)
-		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "hi"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 			t.Fatal(err)
 		}
 		var created []int64
@@ -545,7 +542,7 @@ func TestServerStreamCreated(t *testing.T) {
 		return created
 	}
 
-	stamped := run(t, StreamOptions{ID: "x", Usage: true})
+	stamped := run(t, EncodeOptions{ID: "x", Usage: UsageTrailing})
 	for _, c := range stamped[1:] {
 		if stamped[0] <= 0 {
 			t.Fatalf("created = %d, want > 0", stamped[0])
@@ -554,7 +551,7 @@ func TestServerStreamCreated(t *testing.T) {
 			t.Fatalf("created changed across chunks: %v", stamped)
 		}
 	}
-	explicit := run(t, StreamOptions{ID: "x", Usage: true, Created: 1700000000})
+	explicit := run(t, EncodeOptions{ID: "x", Usage: UsageTrailing, Created: 1700000000})
 	for _, c := range explicit {
 		if c != 1700000000 {
 			t.Fatalf("created = %d, want the explicit 1700000000 (%v)", c, explicit)
@@ -568,14 +565,14 @@ func TestServerStreamUsageExtra(t *testing.T) {
 		"cost":      jsontext.Value(`{"usd":0.01,"hypercredits":2}`),
 		"remaining": jsontext.Value(`{"hypercredits":100}`),
 	}
-	e := NewStreamEncoder(&out, StreamOptions{ID: "x", Usage: true, Created: 1700000000, UsageExtra: extra})
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "x", Usage: UsageTrailing, Created: 1700000000, UsageExtra: usageExtra(extra)})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 3, OutputTokens: 4, CostUSD: 0.01}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 		t.Fatal(err)
 	}
 	var usageChunk []byte
@@ -609,20 +606,24 @@ func TestServerStreamUsageExtra(t *testing.T) {
 	}
 }
 
-// TestServerStreamUsageOnFinish: with UsageOnFinish and Usage off, the usage
+// usageExtra is an EncodeOptions.UsageExtra that ignores the usage.
+func usageExtra(m map[string]jsontext.Value) func(fantasy.Usage) map[string]jsontext.Value {
+	return func(fantasy.Usage) map[string]jsontext.Value { return m }
+}
+
+// TestServerStreamUsageOnFinish: with UsageOnFinish the usage
 // object (UsageExtra included) rides on the finish chunk and no trailing
-// choices:[] chunk is written; with Usage on, the standard trailing chunk is
-// kept.
+// choices:[] chunk is written; with UsageTrailing it is on that chunk.
 func TestServerStreamUsageOnFinish(t *testing.T) {
 	extra := map[string]jsontext.Value{
 		"cost":      jsontext.Value(`{"usd":0.01,"hypercredits":2}`),
 		"remaining": jsontext.Value(`{"hypercredits":100}`),
 	}
-	encode := func(opts StreamOptions) (chunks []string, wire []byte) {
+	encode := func(opts EncodeOptions) (chunks []string, wire []byte) {
 		var out bytes.Buffer
 		opts.ID = "x"
 		e := NewStreamEncoder(&out, opts)
-		if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}}); err != nil {
@@ -634,7 +635,7 @@ func TestServerStreamUsageOnFinish(t *testing.T) {
 		if err := e.Event(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 3, OutputTokens: 4, CostUSD: 0.01}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+		if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 			t.Fatal(err)
 		}
 		for _, frame := range strings.Split(out.String(), "\n\n") {
@@ -644,8 +645,8 @@ func TestServerStreamUsageOnFinish(t *testing.T) {
 		}
 		return chunks, out.Bytes()
 	}
-	// UsageOnFinish, Usage off: usage is on the finish chunk, no trailing one.
-	chunks, wire := encode(StreamOptions{UsageOnFinish: true, UsageExtra: extra})
+	// UsageOnFinish: usage is on the finish chunk, no trailing one.
+	chunks, wire := encode(EncodeOptions{Usage: UsageOnFinish, UsageExtra: usageExtra(extra)})
 	if !strings.HasSuffix(string(wire), "data: [DONE]\n\n") {
 		t.Fatalf("stream does not end in DONE: %q", wire)
 	}
@@ -696,8 +697,8 @@ func TestServerStreamUsageOnFinish(t *testing.T) {
 	if r := collectServerEvents(t, serverEvents(t, wire, true, "m")); r.Usage.InputTokens != 3 || r.Usage.OutputTokens != 4 {
 		t.Fatalf("client read usage %+v", r.Usage)
 	}
-	// Usage on keeps the standard trailing choices:[] usage chunk.
-	chunks, wire = encode(StreamOptions{Usage: true, UsageOnFinish: true, UsageExtra: extra})
+	// UsageTrailing writes the standard trailing choices:[] usage chunk.
+	chunks, wire = encode(EncodeOptions{Usage: UsageTrailing, UsageExtra: usageExtra(extra)})
 	if len(chunks) != 4 {
 		t.Fatalf("chunks = %d, want 4 (role, delta, finish, usage):\n%s", len(chunks), wire)
 	}
@@ -712,14 +713,14 @@ func TestServerStreamUsageOnFinish(t *testing.T) {
 // comment.
 func TestServerStreamKeepaliveBeforeStart(t *testing.T) {
 	var out bytes.Buffer
-	e := NewStreamEncoder(&out, StreamOptions{ID: "x"})
+	e := NewStreamEncoder(&out, EncodeOptions{ID: "x"})
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("keepalive before Start wrote:\n%s", out.String())
 	}
-	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	before := out.Len()
@@ -731,19 +732,17 @@ func TestServerStreamKeepaliveBeforeStart(t *testing.T) {
 	}
 }
 
-// TestServerStreamModelOverrideAndUsageExtraFunc: Model replaces the
-// upstream model of Start's info on every chunk; UsageExtraFunc computes the
-// usage object's extra members from the final usage at Finish, taking
-// precedence over the static UsageExtra.
-func TestServerStreamModelOverrideAndUsageExtraFunc(t *testing.T) {
+// TestServerStreamModelOverrideAndUsageExtra: Model replaces the
+// upstream model of Start's info on every chunk; UsageExtra computes
+// the usage object's extra members from the final usage at the finish.
+func TestServerStreamModelOverrideAndUsageExtra(t *testing.T) {
 	var out bytes.Buffer
 	var got fantasy.Usage
-	e := NewStreamEncoder(&out, StreamOptions{
-		ID:         "x",
-		Model:      "gateway-model",
-		Usage:      true,
-		UsageExtra: map[string]jsontext.Value{"remaining": jsontext.Value(`{"hypercredits":100}`)},
-		UsageExtraFunc: func(u fantasy.Usage) map[string]jsontext.Value {
+	e := NewStreamEncoder(&out, EncodeOptions{
+		ID:    "x",
+		Model: "gateway-model",
+		Usage: UsageTrailing,
+		UsageExtra: func(u fantasy.Usage) map[string]jsontext.Value {
 			got = u
 			return map[string]jsontext.Value{
 				"cost":      jsontext.Value(`{"usd":0.02}`),
@@ -751,7 +750,7 @@ func TestServerStreamModelOverrideAndUsageExtraFunc(t *testing.T) {
 			}
 		},
 	})
-	if err := e.Start(fantasy.ResponseInfo{Model: "upstream-secret"}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "upstream-secret"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "hi"}); err != nil {
@@ -760,7 +759,7 @@ func TestServerStreamModelOverrideAndUsageExtraFunc(t *testing.T) {
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 3, OutputTokens: 4, CostUSD: 0.02}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err != nil {
 		t.Fatal(err)
 	}
 	wire := out.String()
@@ -772,12 +771,9 @@ func TestServerStreamModelOverrideAndUsageExtraFunc(t *testing.T) {
 %s`, n, wire)
 	}
 	if got.InputTokens != 3 || got.OutputTokens != 4 || got.CostUSD != 0.02 {
-		t.Errorf("UsageExtraFunc got %+v, want the final merged usage", got)
+		t.Errorf("UsageExtra got %+v, want the final merged usage", got)
 	}
 	if !bytes.Contains([]byte(wire), []byte(`"cost":{"usd":0.02}`)) || !bytes.Contains([]byte(wire), []byte(`"remaining":{"hypercredits":99}`)) {
-		t.Errorf("UsageExtraFunc members missing from the usage chunk:\n%s", wire)
-	}
-	if bytes.Contains([]byte(wire), []byte(`"hypercredits":100`)) {
-		t.Errorf("static UsageExtra was written over UsageExtraFunc:\n%s", wire)
+		t.Errorf("UsageExtra members missing from the usage chunk:\n%s", wire)
 	}
 }

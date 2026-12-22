@@ -3,8 +3,8 @@
 // its agent code. Only LanguageModel is bridged, never the v1 agent or its
 // callbacks. It is a separate module: v2 never imports it or v1.
 //
-// Not bridged: v1 ProviderOptions (use WithPrepare to set v2 Reasoning,
-// Options and Extra from the v1 Call); response provider metadata other
+// Not bridged: v1 ProviderOptions (use WithPrepare to set v2 Reasoning
+// and Options from the v1 Call); response provider metadata other
 // than reasoning (logprobs; the id, headers and cost go to WithMetadata);
 // penalties and ProviderDefinedTools (CallWarnings instead); system
 // message position (all hoisted into Request.System); generated files in
@@ -45,7 +45,7 @@ func WithHeader(key, value string) Option {
 }
 
 // WithPrepare edits each v2 request after conversion, with the v1 Call it
-// came from: the place to set Reasoning, Options and Extra, since v1
+// came from: the place to set Reasoning and Options, since v1
 // ProviderOptions are not bridged. Changing Request.Model also moves the
 // reasoning rebuilt from v1 metadata to that model. The callback runs on
 // every call, and calls may overlap, so it must be safe for concurrent use.

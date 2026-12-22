@@ -243,12 +243,7 @@ func Extra(d *jsontext.Decoder, m *map[string]jsontext.Value, name []byte) error
 	return nil
 }
 
-// ExtraValue stores a copy of v under name in *m, however large.
-func ExtraValue(m *map[string]jsontext.Value, name []byte, v jsontext.Value) {
-	put(m, string(name), v, false, false)
-}
-
-// ExtraValueKey is ExtraValue for a key already copied.
+// ExtraValueKey stores a copy of v under key in *m, however large.
 func ExtraValueKey(m *map[string]jsontext.Value, key string, v jsontext.Value) {
 	put(m, key, v, false, false)
 }

@@ -1,16 +1,13 @@
 package generatecontent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"io"
 	"iter"
 	"net/http"
 	"strings"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
@@ -62,8 +59,10 @@ type Client struct {
 	// Transport posts requests: base URL, auth, HTTP client and headers.
 	Transport transport.Client
 	Adapter   Adapter
-	// Options apply when a request carries no *Options of its own. A request's own Options replace
-	// the client's whole, not field by field.
+	// Options are the defaults of every request. A request's own *Options
+	// are laid over them field by field: a non-zero field replaces the
+	// default, Extra merges with the request's keys winning, and a zero
+	// field keeps the default.
 	Options Options
 }
 
@@ -132,16 +131,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 		}
 		defer resp.Body.Close()
 		s := newStream(req.Model, resp, req.CaptureExtra)
-		// Only an event stream, or a body that opens like one (wire.Framing),
-		// is read as SSE; any other is one JSON reply, so a text/plain or
-		// text/html answer is quoted, not misread as an empty stream.
-		var events func(io.Reader) sse.Source
-		if c.Adapter.Events != nil {
-			// The adapter reads resp.Body itself; wire.Framing never peeks
-			// when an adapter supplies the event source.
-			events = func(io.Reader) sse.Source { return c.Adapter.Events(resp) }
-		}
-		src, reply, err := wire.Body(API, resp, events, c.Adapter.Events == nil)
+		src, reply, err := wire.Body(API, resp, c.Adapter.Events, true)
 		if err != nil {
 			yield(fantasy.Event{}, s.fail(err))
 			return
@@ -150,7 +140,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			s.run(src, yield)
 			return
 		}
-		rs, err := decodeReplies(bytes.NewReader(reply), s.capture)
+		rs, err := decodeReplies(reply, s.capture)
 		if err != nil {
 			yield(fantasy.Event{}, s.fail(err))
 			return
@@ -193,30 +183,23 @@ func (c *Client) httpError(err error) error {
 // decodeReplies reads a JSON body: one Response, or an array of them.
 // capture is Request.CaptureExtra: it adds ResponseInfo.Extra capture to
 // each reply.
-func decodeReplies(body io.Reader, capture bool) ([]Response, error) {
-	h := &wire.Head{R: body}
-	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))
+func decodeReplies(reply []byte, capture bool) ([]Response, error) {
 	var rs []Response
-	var err error
-	if d.PeekKind() == '[' {
-		err = array(d, func() error {
+	err := wire.DecodeReply(API, reply, func(d *jsontext.Decoder) error {
+		one := func() error {
 			var r Response
 			var s []byte
 			err := r.decode(d, &s, true, capture)
 			rs = append(rs, r)
 			return err
-		})
-	} else {
-		var r Response
-		var s []byte
-		err = r.decode(d, &s, true, capture)
-		rs = append(rs, r)
-	}
+		}
+		if d.PeekKind() == '[' {
+			return array(d, one)
+		}
+		return one()
+	})
 	if err != nil {
-		return nil, h.Error(API, err)
-	}
-	if _, err := d.ReadToken(); err != io.EOF {
-		return nil, &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed response", Cause: jsonr.ErrTrailing}
+		return nil, err
 	}
 	return rs, nil
 }

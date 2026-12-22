@@ -2,6 +2,8 @@ package chatcompletions
 
 import (
 	"cmp"
+	"encoding/json/jsontext"
+	"net/http"
 	"strings"
 	"time"
 
@@ -18,20 +20,57 @@ func serverCreated(created int64) int64 {
 	return created
 }
 
-// EncodeResponse encodes a collected fantasy response as one OpenAI
-// chat.completion JSON object, with created set to the current Unix time.
-// Provider-only parts have no portable response representation and are
-// omitted. An Invalid tool call retains its partial arguments and forces
-// finish_reason:length.
-func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
-	return EncodeResponseWith(resp, StreamOptions{})
+// EncodeOptions configures the server-side encoders, EncodeResponse and
+// NewStreamEncoder. The zero value reports what the response does.
+type EncodeOptions struct {
+	// ID is the reply's id; empty means the response's own, or a generated
+	// one when it has none.
+	ID string
+	// Model is the model the reply names; empty means the response's own.
+	// Set it so a gateway does not leak its upstream's model name.
+	Model string
+	// Created is the unix-second created timestamp; 0 means now. A stream
+	// stamps it once and repeats it on every chunk.
+	Created int64
+	// Usage says where a stream reports usage. A whole reply always carries
+	// what usage the response has.
+	Usage UsageMode
+	// UsageExtra, when set, returns extra members for the usage object,
+	// computed from the final usage: a cost, a remaining balance. A key
+	// replaces the modeled member of the same name (cost included); a nil or
+	// empty value deletes it.
+	UsageExtra func(fantasy.Usage) map[string]jsontext.Value
 }
 
-// EncodeResponseWith is EncodeResponse with server options, which mean what
-// they do for a stream: ID and Model replace the response's own, Created sets
-// its created timestamp (zero means now), and UsageExtra, or the result of
-// UsageExtraFunc when set, writes extra members into the usage object.
-func EncodeResponseWith(resp *fantasy.Response, opts StreamOptions) ([]byte, error) {
+// UsageMode says where a stream reports usage.
+type UsageMode uint8
+
+const (
+	// UsageOmit reports none, as OpenAI does unless the request asks
+	// (Decoded.IncludeUsage).
+	UsageOmit UsageMode = iota
+	// UsageTrailing writes OpenAI's trailing chunk, with choices:[], after
+	// the finish chunk.
+	UsageTrailing
+	// UsageOnFinish puts the usage on the finish chunk itself, with no
+	// trailing chunk.
+	UsageOnFinish
+)
+
+// usage is u on the wire, with the extra members opts computes from it.
+func (o *EncodeOptions) usage(u fantasy.Usage) Usage {
+	w := serverUsage(u)
+	if o.UsageExtra != nil {
+		w.Extra = o.UsageExtra(u)
+	}
+	return w
+}
+
+// EncodeResponse encodes a collected fantasy response as one OpenAI
+// chat.completion JSON object. Provider-only parts have no portable response
+// representation and are omitted. An Invalid tool call retains its partial
+// arguments and forces finish_reason:length.
+func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
@@ -79,25 +118,20 @@ func EncodeResponseWith(resp *fantasy.Response, opts StreamOptions) ([]byte, err
 			co.End()
 		})
 	}
-	extra := opts.UsageExtra
-	if opts.UsageExtraFunc != nil {
-		extra = opts.UsageExtraFunc(resp.Usage)
-	}
-	if (!resp.Usage.IsZero() || len(extra) > 0) && o.Name("usage") {
-		u := serverUsage(resp.Usage)
-		u.Extra = extra
+	if u := opts.usage(resp.Usage); (!resp.Usage.IsZero() || len(u.Extra) > 0) && o.Name("usage") {
 		e.serverUsage(&u)
 	}
 	o.End()
 	return e.B, e.Err
 }
 
-// EncodeError returns an OpenAI error response and the HTTP status implied by
-// fantasy.KindOf. It preserves code and param from a fantasy.Error, and its
-// message only for a kind about the client's own request
+// EncodeError returns an OpenAI error response: the HTTP status implied by
+// fantasy.KindOf, a header holding Retry-After when err says how long to
+// wait, and the body. It preserves code and param from a fantasy.Error, and
+// its message only for a kind about the client's own request
 // (wire.PublicMessage); other messages may name the gateway's account or
 // upstream and are replaced by a generic one.
-func EncodeError(err error) (body []byte, status int, err2 error) {
+func EncodeError(err error) (status int, header http.Header, body []byte) {
 	wire, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(wire.Message))}}
 	o := e.Object(nil)
@@ -105,5 +139,5 @@ func EncodeError(err error) (body []byte, status int, err2 error) {
 		e.serverError(wire)
 	}
 	o.End()
-	return e.B, status, e.Err
+	return status, servercodec.ErrorHeader(err), e.B
 }

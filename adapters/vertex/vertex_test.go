@@ -97,7 +97,8 @@ func TestGeminiRequest(t *testing.T) {
 		f := &fake{status: 200, body: geminiOK}
 		c := vertex.NewGenerateContent("p", tc.location, static("tok"))
 		c.Transport.HTTP = &http.Client{Transport: f}
-		req := fantasy.Request{Model: tc.model, Messages: history(), Extra: map[string]jsontext.Value{"labels": jsontext.Value(`{"team":"x"}`)}}
+		req := fantasy.Request{Model: tc.model, Messages: history(),
+			Options: []fantasy.Option{&generatecontent.Options{Extra: map[string]jsontext.Value{"labels": jsontext.Value(`{"team":"x"}`)}}}}
 		r, err := fantasy.Generate(t.Context(), c, &req)
 		if err != nil {
 			t.Fatal(err)
@@ -137,8 +138,8 @@ func TestAnthropicRequest(t *testing.T) {
 	c := vertex.NewMessages("p", "us-east5", static("tok"))
 	c.Transport.HTTP = &http.Client{Transport: f}
 	extra := map[string]jsontext.Value{"metadata": jsontext.Value(`{"user_id":"u"}`)}
-	req := fantasy.Request{Model: "claude-sonnet-4-5@20250929", MaxTokens: 10, Messages: history(), Extra: extra,
-		Options: []fantasy.Option{&messages.Options{Betas: []string{"context-1m-2025-08-07"}}}}
+	req := fantasy.Request{Model: "claude-sonnet-4-5@20250929", MaxTokens: 10, Messages: history(),
+		Options: []fantasy.Option{&messages.Options{Betas: []string{"context-1m-2025-08-07"}, Extra: extra}}}
 	r, err := fantasy.Generate(t.Context(), c, &req)
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +168,7 @@ func TestAnthropicRequest(t *testing.T) {
 
 	// model never reaches the body, from Extra either.
 	extra = map[string]jsontext.Value{"model": jsontext.Value(`"claude-x"`)}
-	req.Extra = extra
+	req.SetOption(&messages.Options{Extra: extra})
 	if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func TestAnthropicRequest(t *testing.T) {
 	}
 
 	// A caller's anthropic_version wins.
-	req.Extra = map[string]jsontext.Value{"anthropic_version": jsontext.Value(`"vertex-2099-01-01"`)}
+	req.SetOption(&messages.Options{Extra: map[string]jsontext.Value{"anthropic_version": jsontext.Value(`"vertex-2099-01-01"`)}})
 	if _, err := fantasy.Generate(t.Context(), c, &req); err != nil {
 		t.Fatal(err)
 	}

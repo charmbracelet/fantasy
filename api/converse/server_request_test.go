@@ -25,18 +25,18 @@ const (
 // decode is body decoded for model.
 func decode(t *testing.T, model, body string) *fantasy.Request {
 	t.Helper()
-	req, err := DecodeRequestFor(model, []byte(body))
+	req, err := decodeReq(model, []byte(body))
 	if err != nil {
-		t.Fatalf("DecodeRequestFor(%s) rejected: %v\n%s", model, err, body)
+		t.Fatalf("decodeReq(%s) rejected: %v\n%s", model, err, body)
 	}
 	return req
 }
 
-// checkInvalid fails unless DecodeRequestFor rejects body with
+// checkInvalid fails unless DecodeRequest rejects body with
 // ErrInvalidRequest naming param.
 func checkInvalid(t *testing.T, body, param string) *fantasy.Error {
 	t.Helper()
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq("", []byte(body))
 	if err == nil {
 		t.Fatalf("accepted %s:\nrequest %+v", body, req)
 	}
@@ -49,7 +49,7 @@ func checkInvalid(t *testing.T, body, param string) *fantasy.Error {
 
 func checkInvalidFor(t *testing.T, model, body, param string) *fantasy.Error {
 	t.Helper()
-	req, err := DecodeRequestFor(model, []byte(body))
+	req, err := decodeReq(model, []byte(body))
 	if err == nil {
 		t.Fatalf("accepted %s:\nrequest %+v", body, req)
 	}
@@ -121,8 +121,8 @@ func TestDecodeRequest(t *testing.T) {
 		t.Errorf("options: %+v", o)
 	}
 	for _, k := range []string{"guardrailConfig", "requestMetadata", "stream"} {
-		if len(req.Extra[k]) == 0 {
-			t.Errorf("Extra[%s] missing: %v", k, req.Extra)
+		if len(extraOf(req)[k]) == 0 {
+			t.Errorf("Extra[%s] missing: %v", k, extraOf(req))
 		}
 	}
 	// maxTokens above the budget; a null sampler is an unset one.
@@ -188,15 +188,15 @@ func TestDecodeRequestFamilyFields(t *testing.T) {
 		{gptOSS, `"additionalModelRequestFields":{"reasoning_effort":"low"}`, &fantasy.ReasoningConfig{Effort: fantasy.EffortLow}, 0},
 		{mistral, `"additionalModelRequestFields":{"top_k":5}`, nil, 5},
 	} {
-		body := `{"modelId":"` + c.model + `","messages":[{"role":"user","content":[{"text":"hi"}]}],"inferenceConfig":{"maxTokens":4096},` + c.fields + `}`
-		req := decode(t, claude, body)
+		body := `{"messages":[{"role":"user","content":[{"text":"hi"}]}],"inferenceConfig":{"maxTokens":4096},` + c.fields + `}`
+		req := decode(t, c.model, body)
 		if req.Reasoning != c.reasoning && (req.Reasoning == nil || c.reasoning == nil || *req.Reasoning != *c.reasoning) {
 			t.Errorf("%s reasoning: got %+v, want %+v", c.model, req.Reasoning, c.reasoning)
 		}
 		if req.TopK == nil && c.topK != 0 || req.TopK != nil && *req.TopK != c.topK {
 			t.Errorf("%s topK: got %v, want %d", c.model, req.TopK, c.topK)
 		}
-		fixedPoint(t, claude, body)
+		fixedPoint(t, c.model, body)
 	}
 	// Elsewhere the same members are the caller's own and travel as they are.
 	req := decode(t, gptOSS, `{"messages":[{"role":"user","content":[{"text":"hi"}]}],"additionalModelRequestFields":{"thinking":{"type":"enabled","budget_tokens":1024},"top_k":5}}`)
@@ -245,8 +245,8 @@ func TestDecodeRequestOutputConfig(t *testing.T) {
 	} {
 		body := `{"modelId":"` + claude + `","messages":[{"role":"user","content":[{"text":"hi"}]}],"outputConfig":` + config + `}`
 		req := decode(t, claude, body)
-		if req.Output != nil || len(req.Extra["outputConfig"]) == 0 {
-			t.Errorf("outputConfig %s: output %+v extra %v", config, req.Output, req.Extra)
+		if req.Output != nil || len(extraOf(req)["outputConfig"]) == 0 {
+			t.Errorf("outputConfig %s: output %+v extra %v", config, req.Output, extraOf(req))
 		}
 		fixedPoint(t, claude, body)
 	}
@@ -414,8 +414,8 @@ func TestDecodeRequestToolExtra(t *testing.T) {
 		t.Fatalf("tools: %+v", req.Tools)
 	}
 	equalJSON(t, string(fixedPoint(t, claude, body)), `{"messages":[{"role":"user","content":[{"text":"hi"}]}],"toolConfig":{"tools":[{"toolSpec":{"name":"f","inputSchema":{"json":{"type":"object"}},"strict":true}}]}}`)
-	if keys := slices.Sorted(maps.Keys(req.Extra)); len(keys) != 0 {
-		t.Errorf("unexpected Extra: %v", req.Extra)
+	if keys := slices.Sorted(maps.Keys(extraOf(req))); len(keys) != 0 {
+		t.Errorf("unexpected Extra: %v", extraOf(req))
 	}
 }
 
@@ -443,7 +443,7 @@ func TestDecodeRequestDeepNesting(t *testing.T) {
 
 func deepNesting(t *testing.T, n int) {
 	body := `{"modelId":"` + claude + `","messages":[{"role":"user","content":[` + strings.Repeat("[", n) + `]}]}`
-	req, err := DecodeRequest([]byte(body))
+	req, err := decodeReq("", []byte(body))
 	if req != nil || err == nil {
 		t.Fatalf("deep nesting accepted: %+v %v", req, err)
 	}

@@ -1,9 +1,12 @@
 package wire
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"errors"
+	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -119,29 +122,73 @@ func TestToolArguments(t *testing.T) {
 	}
 }
 
-func TestOptions(t *testing.T) {
-	type opts struct{ v int }
-	// fakeOption is the Option marker; the real types live in the api
-	// packages, and Options is generic over them.
-	req := &fantasy.Request{}
-	own := &optionType{v: 1}
-	req.SetOption(own)
-	if got := Options(req, &optionType{v: 2}); got != own {
-		t.Errorf("request's own: %+v", got)
-	}
-	req = &fantasy.Request{}
-	if got := Options(req, &optionType{v: 2}); got.v != 2 {
-		t.Errorf("defaults: %+v", got)
-	}
-	req = &fantasy.Request{}
-	if got := Options(req, (*optionType)(nil)); got == nil || got.v != 0 {
-		t.Errorf("zero: %+v", got)
-	}
+// optionType is the Option marker; the real types live in the api packages,
+// and Options is generic over them.
+type optionType struct {
+	Flag  bool
+	Name  string
+	Ptr   *int
+	List  []string
+	Extra map[string]jsontext.Value
 }
 
-type optionType struct{ v int }
-
 func (*optionType) API() string { return "x" }
+
+func fillOption(own, defaults *optionType) {
+	own.Flag = own.Flag || defaults.Flag
+	own.Name = cmp.Or(own.Name, defaults.Name)
+	own.Ptr = cmp.Or(own.Ptr, defaults.Ptr)
+	if own.List == nil {
+		own.List = defaults.List
+	}
+	own.Extra = MergeExtra(own.Extra, defaults.Extra)
+}
+
+// TestOptions: a request's own option is laid over the client's field by
+// field, and neither is written to.
+func TestOptions(t *testing.T) {
+	one, two := 1, 2
+	client := func() *optionType {
+		return &optionType{Flag: true, Name: "client", Ptr: &one, List: []string{"a"},
+			Extra: map[string]jsontext.Value{"k": jsontext.Value("1"), "c": jsontext.Value("1")}}
+	}
+	for _, c := range []struct {
+		name           string
+		own, def, want *optionType
+	}{
+		{"neither", nil, nil, &optionType{}},
+		{"defaults alone", nil, client(), client()},
+		{"own alone", &optionType{Name: "own"}, nil, &optionType{Name: "own"}},
+		{"own over zero defaults", &optionType{Name: "own"}, &optionType{}, &optionType{Name: "own"}},
+		{"zero own keeps defaults", &optionType{}, client(), client()},
+		{"one field", &optionType{Name: "own"}, client(), func() *optionType { o := client(); o.Name = "own"; return o }()},
+		{"every field", &optionType{Flag: true, Name: "own", Ptr: &two, List: []string{"b"}, Extra: map[string]jsontext.Value{"k": jsontext.Value("2"), "r": jsontext.Value("2")}}, client(),
+			&optionType{Flag: true, Name: "own", Ptr: &two, List: []string{"b"}, Extra: map[string]jsontext.Value{"k": jsontext.Value("2"), "r": jsontext.Value("2"), "c": jsontext.Value("1")}}},
+		{"empty list replaces", &optionType{List: []string{}}, client(), func() *optionType { o := client(); o.List = []string{}; return o }()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			req := &fantasy.Request{}
+			if c.own != nil {
+				req.SetOption(c.own)
+			}
+			var own, def optionType
+			if c.own != nil {
+				own = *c.own
+				own.Extra = maps.Clone(own.Extra)
+			}
+			if c.def != nil {
+				def = *c.def
+				def.Extra = maps.Clone(def.Extra)
+			}
+			if got := Options(req, c.def, fillOption); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+			if c.own != nil && !reflect.DeepEqual(c.own, &own) || c.def != nil && !reflect.DeepEqual(c.def, &def) {
+				t.Errorf("an input was written to: own %+v, defaults %+v", c.own, c.def)
+			}
+		})
+	}
+}
 
 func TestOpenAIEffort(t *testing.T) {
 	for e, w := range map[fantasy.Effort]string{

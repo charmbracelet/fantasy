@@ -3,13 +3,11 @@ package wire
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/transport"
 )
 
 // IsJSON reports whether h's Content-Type is application/json, parameters
@@ -35,40 +33,15 @@ func IsEventStream(contentType string) bool {
 	return len(mt) > len("+event-stream") && strings.EqualFold(mt[len(mt)-len("+event-stream"):], "+event-stream")
 }
 
-// headMax is how much of a reply Head keeps.
-const headMax = 200
-
-// Head wraps a reply body and remembers its first bytes, so a reply that
-// fails to decode can be quoted in the error: a gateway's HTML page is
-// diagnosable only if the error shows it.
-type Head struct {
-	R    io.Reader
-	b    [headMax]byte
-	n    int
-	rerr error // the first read error other than EOF
-}
-
-func (h *Head) Read(p []byte) (int, error) {
-	n, err := h.R.Read(p)
-	if err != nil && err != io.EOF && h.rerr == nil {
-		h.rerr = err
-	}
-	if h.n < headMax {
-		h.n += copy(h.b[h.n:], p[:n])
-	}
-	return n, err
-}
-
-// Snippet returns what Head saw of the body, as text safe to put in an
-// error message.
-func (h *Head) Snippet() string { return Snippet(h.b[:h.n]) }
+// snippetMax is how much of a reply Snippet quotes.
+const snippetMax = 200
 
 // Snippet returns the first ~200 bytes of body with control bytes masked,
 // and an ellipsis when it was cut.
 func Snippet(body []byte) string {
-	cut := len(body) >= headMax
+	cut := len(body) >= snippetMax
 	if cut {
-		body = body[:headMax]
+		body = body[:snippetMax]
 	}
 	b := bytes.TrimSpace(body)
 	out := make([]byte, 0, len(b)+3)
@@ -96,22 +69,6 @@ func NotJSON(api, body string) *fantasy.Error {
 // before its first event is. It is the same whatever the Content-Type.
 func Empty(api string) *fantasy.Error {
 	return &fantasy.Error{Kind: fantasy.ErrTransient, API: api, Message: "empty response body", Cause: io.ErrUnexpectedEOF}
-}
-
-// Error reports a reply that failed to decode. An empty body is Empty, a
-// read error or a body that ends early is a network error, as it usually
-// is one; anything else is the server sending something other than the
-// expected JSON, which NotJSON quotes.
-func (h *Head) Error(api string, err error) *fantasy.Error {
-	if h.rerr == nil && errors.Is(err, io.EOF) { // io.EOF is no value at all
-		return Empty(api)
-	}
-	if h.rerr != nil || errors.Is(err, io.ErrUnexpectedEOF) {
-		return transport.NetError(api, err)
-	}
-	fe := NotJSON(api, h.Snippet())
-	fe.Cause = err
-	return fe
 }
 
 // Framing says how to read a 200 body: as SSE (true) or as one JSON reply.

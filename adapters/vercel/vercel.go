@@ -8,12 +8,14 @@
 package vercel
 
 import (
+	"cmp"
 	"context"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
 	"charm.land/fantasy/v2/internal/gateway"
 	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -56,21 +58,14 @@ const (
 // Producer.
 func Producer(format, model string) string { return gateway.Producer(Name, format, model) }
 
-// Adapter returns the gateway hooks, for clients built by hand. defaults
-// apply to requests that carry no *Options; it may be nil. A request's own
-// Options replace them whole, not field by field.
+// Adapter returns the gateway hooks, for clients built by hand. defaults,
+// which may be nil, apply to every request; a request's own *Options are laid
+// over them as chatcompletions.Client.Options describes.
 func Adapter(defaults *Options) chatcompletions.Adapter {
 	return chatcompletions.Adapter{
 		Name: Name,
 		Prepare: func(_ context.Context, c *chatcompletions.Call) error {
-			o, ok := fantasy.OptionFor[*Options](c.Src)
-			if !ok {
-				o = defaults
-			}
-			if o == nil {
-				o = &Options{}
-			}
-			o.apply(c.Request, c.Src.Reasoning)
+			options(c.Src, defaults).apply(c.Request, c.Src.Reasoning)
 			gateway.Prepare(c.Src, c.Request)
 			return nil
 		},
@@ -78,9 +73,10 @@ func Adapter(defaults *Options) chatcompletions.Adapter {
 	}
 }
 
-// Options are AI Gateway request settings; put one in
-// fantasy.Request.Options; a request's own Options replace the client's
-// defaults whole, not field by field. Members set in Request.Extra win.
+// Options are AI Gateway request settings: put one in fantasy.Request.Options,
+// or pass Adapter the defaults it is laid over. They ride beside a
+// *chatcompletions.Options, whose Extra holds any other body member and wins
+// over one these set.
 type Options struct {
 	// Gateway is providerOptions.gateway: routing and fallbacks.
 	Gateway *Gateway
@@ -106,6 +102,15 @@ type Reasoning struct {
 	MaxTokens int
 	Exclude   bool // think, but leave reasoning out of the response
 	Enabled   *bool
+}
+
+// options returns defaults with the request's own *Options laid over them
+// (wire.Options).
+func options(r *fantasy.Request, defaults *Options) *Options {
+	return wire.Options(r, defaults, func(own, defaults *Options) {
+		own.Gateway = cmp.Or(own.Gateway, defaults.Gateway)
+		own.Reasoning = cmp.Or(own.Reasoning, defaults.Reasoning)
+	})
 }
 
 func (o *Options) apply(w *chatcompletions.Request, rc *fantasy.ReasoningConfig) {

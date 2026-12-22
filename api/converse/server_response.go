@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"net/http"
 	"strings"
 
 	"charm.land/fantasy/v2"
@@ -11,6 +12,15 @@ import (
 	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/internal/wire"
 )
+
+// EncodeOptions configures the server-side encoders, EncodeResponse and
+// NewStreamEncoder, as in every api package. A Converse reply names neither
+// its id nor its model (the id is AWS's X-Amzn-Requestid header, the
+// server's to set), so both are ignored here.
+type EncodeOptions struct {
+	ID    string
+	Model string
+}
 
 // EncodeResponse encodes a collected fantasy response as one Converse reply:
 // an output message holding text, signed or redacted reasoning and tool
@@ -24,7 +34,7 @@ import (
 // empty object: a whole reply cannot carry text that is not JSON, so the
 // partial arguments of a cut call are lost here. The stream encoder keeps
 // them.
-func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
+func EncodeResponse(resp *fantasy.Response, _ EncodeOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
@@ -97,12 +107,14 @@ type serverErr struct {
 	Type    string
 }
 
-// EncodeError returns a Converse error body and the HTTP status implied by
-// fantasy.KindOf. The message of a *fantasy.Error is kept only for a kind
-// about the client's own request (wire.PublicMessage); any other error text
-// (ARNs, account and upstream details, dial addresses, URLs with
-// credentials, causes) stays inside the gateway. The AWS exception in __type is the one
-// the Bedrock adapter classifies back to the same kind where one exists.
+// EncodeError returns a Converse error reply: the HTTP status implied by
+// fantasy.KindOf, a header holding Retry-After when err says how long to
+// wait, and the body. The message of a *fantasy.Error is kept only for a
+// kind about the client's own request (wire.PublicMessage); any other error
+// text (ARNs, account and upstream details, dial addresses, URLs with
+// credentials, causes) stays inside the gateway. The AWS exception in
+// __type is the one the Bedrock adapter classifies back to the same kind
+// where one exists.
 //
 // The envelope is shaped so that the Bedrock client reads the error back as
 // it went in where the wire has a name for it:
@@ -122,14 +134,14 @@ type serverErr struct {
 //     ValidationException (400) and reads back as ErrInvalidRequest: Bedrock
 //     names no exception for them. A context overflow reads back as itself
 //     only when the message carries the API's own words for it.
-func EncodeError(err error) (body []byte, status int, err2 error) {
+func EncodeError(err error) (status int, header http.Header, body []byte) {
 	d, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(d.Message))}}
 	o := e.Object(nil)
 	o.StrAlways("message", d.Message)
 	o.StrAlways("__type", d.Type)
 	o.End()
-	return e.B, status, e.Err
+	return status, servercodec.ErrorHeader(err), e.B
 }
 
 // serverError maps err to the AWS exception body and HTTP status.

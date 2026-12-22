@@ -1,8 +1,10 @@
 package responses
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -11,6 +13,23 @@ import (
 	"charm.land/fantasy/v2/internal/servercodec"
 	"charm.land/fantasy/v2/internal/wire"
 )
+
+// EncodeOptions configures the server-side encoders, EncodeResponse and
+// NewStreamEncoder. The zero value reports what the response does.
+type EncodeOptions struct {
+	// ID is the reply's id; empty means the response's own, or a generated
+	// one when it has none.
+	ID string
+	// Model is the model the reply names; empty means the response's own.
+	// Set it so a gateway does not leak its upstream's model name.
+	Model string
+	// SkipForeignProvider makes a stream skip a provider part another API
+	// made. Off, such a part is refused with ErrInvalidRequest when it
+	// starts; on, a gateway serving a non-Responses upstream through
+	// /v1/responses can leave the foreign items out and finish the stream. A
+	// whole reply always leaves them out.
+	SkipForeignProvider bool
+}
 
 // EncodeResponse encodes a collected fantasy response as one Response
 // object: its output holds one message item per text part (with the
@@ -29,11 +48,11 @@ import (
 //
 // A tool call marked Invalid was cut off: its item has status incomplete
 // with the partial arguments, and the response stops on max_output_tokens.
-func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
+func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
 	}
-	r := serverReply{id: servercodec.NewID("resp_", resp.Info.ID, false), model: resp.Info.Model, created: time.Now().Unix(), status: "completed"}
+	r := serverReply{id: servercodec.NewID("resp_", cmp.Or(opts.ID, resp.Info.ID), false), model: cmp.Or(opts.Model, resp.Info.Model), created: time.Now().Unix(), status: "completed"}
 	if !resp.Usage.IsZero() {
 		u := serverUsage(resp.Usage)
 		r.usage = &u
@@ -193,12 +212,13 @@ func (e *enc) serverUsage(u *Usage) {
 	o.End()
 }
 
-// EncodeError returns an OpenAI error body and the HTTP status implied by
-// fantasy.KindOf. The code and param of a *fantasy.Error are kept, and its
-// message only for a kind about the client's own request
+// EncodeError returns an OpenAI error reply: the HTTP status implied by
+// fantasy.KindOf, a header holding Retry-After when err says how long to
+// wait, and the body. The code and param of a *fantasy.Error are kept, and
+// its message only for a kind about the client's own request
 // (wire.PublicMessage); any other error text (account and upstream details,
 // dial addresses, URLs with credentials, causes) stays inside the gateway.
-func EncodeError(err error) (body []byte, status int, err2 error) {
+func EncodeError(err error) (status int, header http.Header, body []byte) {
 	d, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(d.Message))}}
 	o := e.Object(nil)
@@ -211,7 +231,7 @@ func EncodeError(err error) (body []byte, status int, err2 error) {
 		eo.End()
 	}
 	o.End()
-	return e.B, status, e.Err
+	return status, servercodec.ErrorHeader(err), e.B
 }
 
 // serverError maps err to the wire error and its HTTP status. The code is

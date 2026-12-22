@@ -27,7 +27,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, body []byte) {
-		req, err := DecodeRequest(body)
+		req, err := decodeReq(body)
 		if err != nil {
 			return
 		}
@@ -57,7 +57,7 @@ func FuzzRequestReencode(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, body []byte) {
-		req, err := DecodeRequest(body)
+		req, err := decodeReq(body)
 		if err != nil {
 			return
 		}
@@ -69,7 +69,7 @@ func FuzzRequestReencode(f *testing.F) {
 		if err != nil {
 			t.Fatalf("wire encoding failed: %v\ninput %q", err, body)
 		}
-		again, err := DecodeRequest(once)
+		again, err := decodeReq(once)
 		if err != nil {
 			t.Fatalf("gateway cannot re-decode its own output: %v\ninput %q\noutput %q", err, body, once)
 		}

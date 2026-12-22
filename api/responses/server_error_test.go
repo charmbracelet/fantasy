@@ -33,9 +33,9 @@ func TestEncodeErrorKinds(t *testing.T) {
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
 			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\"", Param: "model"})
-			body, status, encErr := EncodeError(err)
-			if encErr != nil || status != tc.status {
-				t.Fatalf("EncodeError = status %d, error %v", status, encErr)
+			status, _, body := EncodeError(err)
+			if status != tc.status {
+				t.Fatalf("EncodeError = status %d", status)
 			}
 			want := tc.msg
 			if want == "" {
@@ -50,18 +50,18 @@ func TestEncodeErrorKinds(t *testing.T) {
 }
 
 func TestEncodeErrorPreservesCodeAndPlainError(t *testing.T) {
-	body, status, err := EncodeError(&fantasy.Error{Kind: fantasy.ErrInvalidRequest, Code: "custom", Message: "bad"})
-	if err != nil || status != 400 {
-		t.Fatal(status, err)
+	status, _, body := EncodeError(&fantasy.Error{Kind: fantasy.ErrInvalidRequest, Code: "custom", Message: "bad"})
+	if status != 400 {
+		t.Fatal(status)
 	}
 	wire := parseError(body)
 	if wire.Code != "custom" || wire.Type != "invalid_request_error" {
 		t.Fatalf("%+v", wire)
 	}
 	// A plain error's text stays inside the gateway.
-	body, status, err = EncodeError(errors.New("plain"))
-	if err != nil || status != 500 {
-		t.Fatal(status, err)
+	status, _, body = EncodeError(errors.New("plain"))
+	if status != 500 {
+		t.Fatal(status)
 	}
 	wire = parseError(body)
 	if wire.Message != "upstream request failed" || wire.Type != "server_error" {
@@ -88,9 +88,9 @@ func TestEncodeErrorRedactsInternalErrors(t *testing.T) {
 		{"canceled", context.Canceled, 499, "request canceled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body, status, err := EncodeError(tc.err)
-			if err != nil || status != tc.status {
-				t.Fatalf("EncodeError = status %d, error %v", status, err)
+			status, _, body := EncodeError(tc.err)
+			if status != tc.status {
+				t.Fatalf("EncodeError = status %d", status)
 			}
 			wire := parseError(body)
 			if wire.Message != tc.msg {

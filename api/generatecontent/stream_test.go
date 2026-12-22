@@ -378,9 +378,9 @@ func TestRequestShape(t *testing.T) {
 		Stop:        []string{"x"},
 		Reasoning:   &fantasy.ReasoningConfig{Effort: fantasy.EffortLow},
 		Output:      &fantasy.OutputSchema{Schema: jsontext.Value(`{"type":"object"}`)},
-		Options:     []fantasy.Option{&Options{CachedContent: "cachedContents/c", Tools: []Tool{{Extra: map[string]jsontext.Value{"googleSearch": jsontext.Value(`{}`)}}}}},
-		Extra:       map[string]jsontext.Value{"safetySettings": jsontext.Value(`[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_NONE"}]`)},
-		Header:      http.Header{"X-Trace": {"1"}},
+		Options: []fantasy.Option{&Options{CachedContent: "cachedContents/c", Tools: []Tool{{Extra: map[string]jsontext.Value{"googleSearch": jsontext.Value(`{}`)}}},
+			Extra: map[string]jsontext.Value{"safetySettings": jsontext.Value(`[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_NONE"}]`)}}},
+		Header: http.Header{"X-Trace": {"1"}},
 	}
 	if _, err := generate(t, client(t, s), &req); err != nil {
 		t.Fatal(err)

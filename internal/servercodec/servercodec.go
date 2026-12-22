@@ -1,6 +1,7 @@
 // Package servercodec holds the helpers the api packages' server-direction
 // stream and response encoders share: rune-tail carrying between deltas,
-// terminal state, flushing, id generation and small JSON predicates. It is
+// terminal state, flushing, id generation, error headers and small JSON
+// predicates. It is
 // server-only; client code must not import it, so a client binary never
 // links an encoder's machinery.
 package servercodec
@@ -16,6 +17,8 @@ import (
 	"strconv"
 	"time"
 	"unicode/utf8"
+
+	"charm.land/fantasy/v2"
 )
 
 // SplitRuneTail splits s before an incomplete trailing UTF-8 sequence, if
@@ -251,6 +254,56 @@ func NewID(prefix, id string, base64url bool) string {
 	}
 	return prefix + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
+
+// ErrorHeader is the header of a server's error reply to err: Retry-After,
+// in whole seconds rounded up, when the error that names err's kind says how
+// long to wait, which is the one the retry policy reads. It is never nil.
+func ErrorHeader(err error) http.Header {
+	h := http.Header{}
+	if fe := KindError(err); fe != nil && fe.RetryAfter > 0 {
+		s := fe.RetryAfter / time.Second
+		if fe.RetryAfter%time.Second > 0 {
+			s++
+		}
+		h.Set("Retry-After", strconv.FormatInt(int64(s), 10))
+	}
+	return h
+}
+
+// KindError is the first *fantasy.Error in err's chain that names a kind,
+// as fantasy.KindOf reads the kind; when every one in it is unknown, the
+// first. It stops after maxChain errors, like KindOf, so a chain that loops
+// back on itself cannot hang it.
+func KindError(err error) *fantasy.Error {
+	var first *fantasy.Error
+	queue := []error{err}
+	for n := 0; len(queue) > 0 && n < maxChain; n++ {
+		e := queue[0]
+		queue = queue[1:]
+		if x, ok := e.(*fantasy.Error); ok {
+			if x == nil {
+				continue // a typed nil names nothing
+			}
+			if x.Kind != fantasy.ErrUnknown {
+				return x
+			}
+			if first == nil {
+				first = x
+			}
+		}
+		switch x := e.(type) {
+		case interface{ Unwrap() error }:
+			queue = append(queue, x.Unwrap())
+		case interface{ Unwrap() []error }:
+			queue = append(queue, x.Unwrap()...)
+		}
+	}
+	return first
+}
+
+// maxChain bounds how far KindError walks an error chain; a real one is a
+// handful of links.
+const maxChain = 64
 
 // IsObject reports whether v is a valid JSON object, the only shape a
 // provider block or item can be written back as.

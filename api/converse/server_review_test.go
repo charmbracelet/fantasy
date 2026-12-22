@@ -50,18 +50,18 @@ func reviewInvalid(t *testing.T, what string, err error) {
 	}
 }
 
-// reviewSticky checks that an invalid event ended the stream: Start, Event
-// and Finish refuse, and only Fail still writes (the exception).
-func reviewSticky(t *testing.T, e *StreamEncoder, cause error) {
+// reviewSticky checks that an invalid event ended the stream: every event is
+// refused, and only Fail still writes (the exception).
+func reviewSticky(t *testing.T, e testEncoder, cause error) {
 	t.Helper()
-	if _, err := e.Start(fantasy.ResponseInfo{Model: "m"}); err == nil {
-		t.Error("Start after an invalid event succeeded")
+	if _, err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err == nil {
+		t.Error("EventStart after an invalid event succeeded")
 	}
 	if _, err := e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: "x"}); err == nil {
 		t.Error("Event after an invalid event succeeded")
 	}
-	if _, err := e.Finish(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err == nil {
-		t.Error("Finish after an invalid event succeeded")
+	if _, err := e.Event(fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}); err == nil {
+		t.Error("EventFinish after an invalid event succeeded")
 	}
 	se, err := e.Fail(cause)
 	if err != nil || se.Payload == nil {
@@ -90,7 +90,7 @@ func TestStreamPartEndTwiceRefused(t *testing.T) {
 		}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := NewStreamEncoder(StreamOptions{})
+			e := newTestEncoder()
 			first := append([]fantasy.Event{reviewStart()}, tc.evs...)
 			encodeEvents(t, e, first)
 			last := tc.evs[len(tc.evs)-1]
@@ -101,7 +101,7 @@ func TestStreamPartEndTwiceRefused(t *testing.T) {
 			reviewInvalid(t, "second PartEnd", err)
 			reviewSticky(t, e, err)
 			// The first pass alone reads back as the parts it wrote.
-			out := encodeEvents(t, NewStreamEncoder(StreamOptions{}), append(first, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}))
+			out := encodeEvents(t, newTestEncoder(), append(first, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}))
 			if g := gather(t, readBack(t, out, "m")); len(g.Message.Parts) != tc.parts {
 				t.Errorf("read back %d parts, want %d: %+v", len(g.Message.Parts), tc.parts, g.Message.Parts)
 			}
@@ -124,7 +124,7 @@ func TestStreamDeltaAfterPartEndRefused(t *testing.T) {
 		{"unstarted", nil, fantasy.Event{Kind: fantasy.EventTextDelta, Index: 3, Delta: "x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := NewStreamEncoder(StreamOptions{})
+			e := newTestEncoder()
 			first := append([]fantasy.Event{reviewStart()}, tc.evs...)
 			encodeEvents(t, e, first)
 			ps, err := e.Event(tc.delta)
@@ -133,7 +133,7 @@ func TestStreamDeltaAfterPartEndRefused(t *testing.T) {
 			}
 			reviewInvalid(t, "delta after PartEnd", err)
 			reviewSticky(t, e, err)
-			out := encodeEvents(t, NewStreamEncoder(StreamOptions{}), append(first, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}))
+			out := encodeEvents(t, newTestEncoder(), append(first, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop}))
 			if g := gather(t, readBack(t, out, "m")); len(g.Message.Parts) != len(tc.evs)/3 {
 				t.Errorf("read back %d parts: %+v", len(g.Message.Parts), g.Message.Parts)
 			}
@@ -144,7 +144,7 @@ func TestStreamDeltaAfterPartEndRefused(t *testing.T) {
 // TestStreamPartStartTwiceSticky: a second PartStart on one index is an
 // invalid event, and it ends the stream.
 func TestStreamPartStartTwiceSticky(t *testing.T) {
-	e := NewStreamEncoder(StreamOptions{})
+	e := newTestEncoder()
 	encodeEvents(t, e, []fantasy.Event{
 		reviewStart(),
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
@@ -158,7 +158,7 @@ func TestStreamPartStartTwiceSticky(t *testing.T) {
 // are exactly {} still sends them once, so the client reads back the partial
 // input rather than an empty one.
 func TestStreamInvalidEmptyObjectCall(t *testing.T) {
-	e := NewStreamEncoder(StreamOptions{})
+	e := newTestEncoder()
 	out := encodeEvents(t, e, []fantasy.Event{
 		reviewStart(),
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "t", Name: "f"}}},
@@ -205,7 +205,7 @@ func TestStreamCutAndCompleteToolCallsRefused(t *testing.T) {
 		{"complete then cut", complete, cut},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := NewStreamEncoder(StreamOptions{})
+			e := newTestEncoder()
 			encodeEvents(t, e, append([]fantasy.Event{reviewStart()}, tc.first...))
 			var err error
 			for _, ev := range tc.second {
@@ -307,24 +307,24 @@ func TestDecodeImageEmptyFormatParam(t *testing.T) {
 // name, so the Bedrock classifier reads it back as ErrCanceled, which is
 // never retried. A deadline stays a timeout.
 func TestEncodeErrorCanceledException(t *testing.T) {
-	body, status, err := EncodeError(&fantasy.Error{Kind: fantasy.ErrCanceled, Message: "caller went away"})
-	if err != nil || status != 499 || string(body) != `{"message":"request canceled","__type":"OperationCanceledException"}` {
-		t.Fatalf("EncodeError(ErrCanceled) = %d %s %v", status, body, err)
+	status, _, body := EncodeError(&fantasy.Error{Kind: fantasy.ErrCanceled, Message: "caller went away"})
+	if status != 499 || string(body) != `{"message":"request canceled","__type":"OperationCanceledException"}` {
+		t.Fatalf("EncodeError(ErrCanceled) = %d %s", status, body)
 	}
-	body, status, err = EncodeError(context.Canceled)
-	if err != nil || status != 499 || !strings.Contains(string(body), `"__type":"OperationCanceledException"`) {
-		t.Fatalf("EncodeError(context.Canceled) = %d %s %v", status, body, err)
+	status, _, body = EncodeError(context.Canceled)
+	if status != 499 || !strings.Contains(string(body), `"__type":"OperationCanceledException"`) {
+		t.Fatalf("EncodeError(context.Canceled) = %d %s", status, body)
 	}
-	body, status, err = EncodeError(context.DeadlineExceeded)
-	if err != nil || status != 408 || !strings.Contains(string(body), `"__type":"ModelTimeoutException"`) {
-		t.Fatalf("EncodeError(context.DeadlineExceeded) = %d %s %v", status, body, err)
+	status, _, body = EncodeError(context.DeadlineExceeded)
+	if status != 408 || !strings.Contains(string(body), `"__type":"ModelTimeoutException"`) {
+		t.Fatalf("EncodeError(context.DeadlineExceeded) = %d %s", status, body)
 	}
-	e := NewStreamEncoder(StreamOptions{})
-	if _, err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+	e := newTestEncoder()
+	if _, err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	se, err := e.Fail(&fantasy.Error{Kind: fantasy.ErrCanceled, Message: "boom"})
-	if err != nil || se.Type != "operationCanceledException" || !strings.Contains(string(se.Payload), `"__type":"OperationCanceledException"`) {
+	if err != nil || se.Type != "operationCanceledException" || !se.Exception || !strings.Contains(string(se.Payload), `"__type":"OperationCanceledException"`) {
 		t.Fatalf("Fail(ErrCanceled) = %s %s %v", se.Type, se.Payload, err)
 	}
 }

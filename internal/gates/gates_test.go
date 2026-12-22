@@ -270,24 +270,24 @@ func hasGoMod(dir string) bool {
 // one only for growth that buys measured speed or a fix, and re-measure.
 var budgets = map[string]int64{
 	"core":                  36 << 10,  // 35.30 KiB
-	"chatcompletions":       360 << 10, // 357 KiB
-	"messages":              346 << 10, // 340 KiB
-	"bedrock":               376 << 10, // 370 KiB
-	"bedrock-chat":          362 << 10, // 359 KiB
-	"converse":              370 << 10, // 363 KiB
-	"generatecontent":       372 << 10, // 362.93 KiB
-	"responses":             390 << 10, // 383 KiB
+	"chatcompletions":       360 << 10, // 359 KiB
+	"messages":              346 << 10, // 344 KiB
+	"bedrock":               376 << 10, // 376 KiB
+	"bedrock-chat":          362 << 10, // 362 KiB
+	"converse":              370 << 10, // 368 KiB
+	"generatecontent":       372 << 10, // 372 KiB
+	"responses":             390 << 10, // 389 KiB
 	"vertex-gemini":         384 << 10, // 381 KiB
-	"vertex-anthropic":      356 << 10, // 348 KiB
-	"azure":                 360 << 10, // 353 KiB
-	"openrouter":            392 << 10, // 386 KiB
-	"vercel":                392 << 10, // 389 KiB
-	"hyper":                 358 << 10, // 352 KiB
-	"server":                470 << 10, // 464 KiB
-	"servermessages":        487 << 10, // 484 KiB
-	"serverresponses":       544 << 10, // 537 KiB
-	"servergeneratecontent": 536 << 10, // 529 KiB
-	"serverconverse":        536 << 10, // 530 KiB
+	"vertex-anthropic":      356 << 10, // 355 KiB
+	"azure":                 365 << 10, // 363 KiB
+	"openrouter":            398 << 10, // 396 KiB
+	"vercel":                397 << 10, // 395 KiB
+	"hyper":                 362 << 10, // 360 KiB
+	"server":                478 << 10, // 476 KiB
+	"servermessages":        487 << 10, // 487 KiB
+	"serverresponses":       544 << 10, // 543 KiB
+	"servergeneratecontent": 536 << 10, // 533 KiB
+	"serverconverse":        536 << 10, // 536 KiB
 }
 
 // skipUnlessMeasured guards the size gates. Their budgets are loaded

@@ -87,7 +87,7 @@ func TestServerRequestCassettes(t *testing.T) {
 	var same, lost, refused, failed int
 	for _, c := range serverCassettes(t) {
 		t.Run(fmt.Sprintf("%s/%d", c.file, c.interaction), func(t *testing.T) {
-			req, err := DecodeRequest([]byte(c.body))
+			d, err := DecodeRequest(c.model, []byte(c.body))
 			if err != nil {
 				fe, ok := err.(*fantasy.Error)
 				reason := ""
@@ -101,15 +101,13 @@ func TestServerRequestCassettes(t *testing.T) {
 				t.Logf("refused at %q: %s", fe.Param, reason)
 				return
 			}
-			req.Model = c.model
-			once := encodeWire(t, req)
+			once := encodeWire(t, d.Request)
 			// The re-encoded body is a fixed point whatever it looks like.
-			again, err := DecodeRequest(once)
+			again, err := DecodeRequest(c.model, once)
 			if err != nil {
 				t.Fatalf("the gateway cannot re-decode its own output: %v\n%s", err, once)
 			}
-			again.Model = c.model
-			if twice := encodeWire(t, again); string(twice) != string(once) {
+			if twice := encodeWire(t, again.Request); string(twice) != string(once) {
 				t.Fatalf("not a fixed point\nonce  %s\ntwice %s", once, twice)
 			}
 			diff := strings.Join(cassette.BodyDiff([]byte(c.body), once), "\n")

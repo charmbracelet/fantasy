@@ -196,7 +196,7 @@ func TestToolChoiceCacheExtra(t *testing.T) {
 	u.Cache = &fantasy.CacheHint{TTL: 5 * time.Minute}
 	m := encodeReq(t, &fantasy.Request{
 		Model: "m", System: []fantasy.Part{sys}, Messages: []fantasy.Message{{Role: fantasy.RoleUser, Parts: []fantasy.Part{u}}},
-		Extra: map[string]jsontext.Value{"model": jsontext.Value(`"override"`), "service_tier": jsontext.Value(`"auto"`)},
+		Options: []fantasy.Option{&Options{Extra: map[string]jsontext.Value{"model": jsontext.Value(`"override"`), "service_tier": jsontext.Value(`"auto"`)}}},
 	})
 	got, _ := json.Marshal(m, json.Deterministic(true))
 	want := `{"max_tokens":4096,"messages":[{"content":[{"cache_control":{"ttl":"5m","type":"ephemeral"},"text":"u","type":"text"}],"role":"user"}],"model":"override","service_tier":"auto","system":[{"cache_control":{"ttl":"1h","type":"ephemeral"},"text":"s","type":"text"}]}`

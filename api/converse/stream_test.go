@@ -412,10 +412,10 @@ func TestStreamingPathAndStop(t *testing.T) {
 }
 
 func TestDecodeReplyTrailing(t *testing.T) {
-	if _, err := decodeReply(strings.NewReader(`{"stopReason":"end_turn"} {}`)); err == nil {
+	if _, err := decodeReply([]byte(`{"stopReason":"end_turn"} {}`)); err == nil {
 		t.Fatal("trailing data accepted")
 	}
-	r, err := decodeReply(strings.NewReader(`{"output":{"message":{"role":"assistant","content":[{"text":"a"},{"citationsContent":{"x":1}}]}},"trace":{"g":1}}`))
+	r, err := decodeReply([]byte(`{"output":{"message":{"role":"assistant","content":[{"text":"a"},{"citationsContent":{"x":1}}]}},"trace":{"g":1}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

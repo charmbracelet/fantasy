@@ -14,7 +14,7 @@ import (
 func encodeReply(t *testing.T, events []fantasy.Event) (body []byte, again []fantasy.Event) {
 	t.Helper()
 	resp := gather(t, events)
-	body, err := EncodeResponse(resp)
+	body, err := EncodeResponse(resp, EncodeOptions{})
 	if err != nil {
 		t.Fatalf("EncodeResponse: %v", err)
 	}
@@ -74,8 +74,8 @@ func TestEncodeResponse(t *testing.T) {
 }
 
 func TestEncodeResponseNil(t *testing.T) {
-	if _, err := EncodeResponse(nil); err == nil || fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
-		t.Fatalf("EncodeResponse(nil) = %v, want invalid request", err)
+	if _, err := EncodeResponse(nil, EncodeOptions{}); err == nil || fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+		t.Fatalf("EncodeResponse(nil, EncodeOptions{}) = %v, want invalid request", err)
 	}
 }
 

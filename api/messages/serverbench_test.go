@@ -28,8 +28,8 @@ func benchServerDeltas(b *testing.B, size int) {
 	// warm returns an encoder with an open text block whose buffers have
 	// settled: a steady stream, not the first deltas that grow them.
 	warm := func() *StreamEncoder {
-		e := NewStreamEncoder(io.Discard, StreamOptions{Model: "m"})
-		_ = e.Start(fantasy.ResponseInfo{ID: "msg_1", Model: "m"})
+		e := NewStreamEncoder(io.Discard, EncodeOptions{Model: "m"})
+		_ = e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_1", Model: "m"}})
 		_ = e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}})
 		for i := 0; i < 64; i++ {
 			_ = e.Event(fantasy.Event{Kind: fantasy.EventTextDelta, Index: 0, Delta: payload})

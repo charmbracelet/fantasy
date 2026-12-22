@@ -47,8 +47,8 @@ func TestServerStreamDeltaAllocs(t *testing.T) {
 				"reasoning": {Kind: fantasy.EventReasoningDelta, Index: 1, Delta: "thinking "},
 				"arguments": {Kind: fantasy.EventToolInputDelta, Index: 2, Delta: `{"a":1}`},
 			} {
-				e := NewStreamEncoder(io.Discard, StreamOptions{AltSSE: sse})
-				e.Start(fantasy.ResponseInfo{ID: "i", Model: "m"})
+				e := NewStreamEncoder(io.Discard, EncodeOptions{JSONArray: !sse})
+				e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "i", Model: "m"}})
 				if usage {
 					e.Event(fantasy.Event{Kind: fantasy.EventUsage, Usage: &fantasy.Usage{InputTokens: 10, OutputTokens: 3}})
 				}

@@ -36,9 +36,9 @@ import (
 	"net/http"
 	"strings"
 
-	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/generatecontent"
 	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -239,7 +239,7 @@ func MessagesAdapter(project, location string) messages.Adapter {
 			method = ":streamRawPredict"
 		}
 		w.Model = ""
-		// The caller's map comes from fantasy.Request.Extra; the SDK drops
+		// The caller's map comes from messages.Options.Extra; the SDK drops
 		// model from the final body whatever set it.
 		w.Extra = maps.Clone(w.Extra)
 		if w.Extra == nil {
@@ -262,22 +262,22 @@ func MessagesAdapter(project, location string) messages.Adapter {
 func resource(api, project, location, publisher, model string, express bool) (string, error) {
 	switch {
 	case model == "":
-		return "", invalid(api, "model", "a model is required")
+		return "", wire.Invalid(api, "model", "a model is required")
 	case strings.ContainsAny(model, "?&#%") || strings.Contains(model, ".."):
-		return "", invalid(api, "model", "invalid model "+model)
+		return "", wire.Invalid(api, "model", "invalid model "+model)
 	}
 	if !express {
 		// A full "projects/..." resource name needs no project, but one given
 		// beside it is still checked.
 		if project == "" && !strings.HasPrefix(model, "projects/") {
-			return "", invalid(api, "project", "a Google Cloud project is required")
+			return "", wire.Invalid(api, "project", "a Google Cloud project is required")
 		}
 		if project != "" && !validProject(project) {
-			return "", invalid(api, "project", "invalid project "+project)
+			return "", wire.Invalid(api, "project", "invalid project "+project)
 		}
 	}
 	if !validLocation(location) {
-		return "", invalid(api, "location", "invalid location "+location)
+		return "", wire.Invalid(api, "location", "invalid location "+location)
 	}
 	if strings.HasPrefix(model, "projects/") {
 		return model, nil
@@ -326,8 +326,4 @@ func cacheName(project, location, name string) string {
 		return prefix(project, location) + "cachedContents/" + name
 	}
 	return name
-}
-
-func invalid(api, param, msg string) error {
-	return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Param: param, Message: msg}
 }

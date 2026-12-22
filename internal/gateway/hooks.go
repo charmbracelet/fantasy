@@ -3,11 +3,11 @@ package gateway
 import (
 	"encoding/json/jsontext"
 	"strings"
-	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/api/chatcompletions"
 	"charm.land/fantasy/v2/internal/jsonw"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // Hooks returns the chatcompletions hooks for one request through
@@ -61,17 +61,12 @@ func IsClaude(model string) bool {
 }
 
 // CacheControl is Anthropic's cache_control for h, as api/messages sends
-// it: no ttl member for a hint with no TTL, "5m" up to five minutes, and
-// "1h" beyond. A ten-minute hint asks for the hour: it must not fall back
-// to the default five minutes.
+// it (wire.CacheTTL).
 func CacheControl(h *fantasy.CacheHint) jsontext.Value {
-	switch {
-	case h == nil, h.TTL == 0:
-		return jsontext.Value(`{"type":"ephemeral"}`)
-	case h.TTL <= 5*time.Minute:
-		return jsontext.Value(`{"type":"ephemeral","ttl":"5m"}`)
+	if ttl := wire.CacheTTL(h); ttl != "" {
+		return jsontext.Value(`{"type":"ephemeral","ttl":"` + ttl + `"}`)
 	}
-	return jsontext.Value(`{"type":"ephemeral","ttl":"1h"}`)
+	return jsontext.Value(`{"type":"ephemeral"}`)
 }
 
 // Producer is the fantasy.Reasoning.Producer of reasoning gateway

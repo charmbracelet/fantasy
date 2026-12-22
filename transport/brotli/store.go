@@ -94,6 +94,7 @@ func (s *MemoryStore) scopeLimit() int64 {
 	return max(s.maxBytes/4, 4*entryOverhead)
 }
 
+// Get returns the dictionary stored under key, if it has not expired.
 func (s *MemoryStore) Get(key DictKey) ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

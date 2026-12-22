@@ -80,7 +80,7 @@ func (f *Reader) Next() bool {
 		f.Err = ErrFrame
 		return false
 	}
-	if uint32(cap(f.buf)) < total {
+	if cap(f.buf) < int(total) {
 		nb := make([]byte, total)
 		copy(nb, b)
 		f.buf = nb

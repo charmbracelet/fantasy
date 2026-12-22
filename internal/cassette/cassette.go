@@ -93,6 +93,7 @@ func (r *Replayer) Requests() []SentRequest {
 // NewReplayer returns a Replayer over is.
 func NewReplayer(is []Interaction) *Replayer { return &Replayer{interactions: is} }
 
+// RoundTrip answers req with the next recorded response.
 func (r *Replayer) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

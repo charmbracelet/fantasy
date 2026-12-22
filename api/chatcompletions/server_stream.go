@@ -31,7 +31,7 @@ import (
 // that completes a held rune, and otherwise the held bytes go out as they
 // are.
 //
-// An event that breaks the stream contract (servercodec.Contract), or that
+// An event that breaks the stream contract of fantasy.Model, or that
 // cannot be encoded, is refused, and the refusal is sticky: Event then
 // returns that error without writing, and only Fail still writes.
 type StreamEncoder struct {

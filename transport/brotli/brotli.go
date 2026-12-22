@@ -79,6 +79,7 @@ const dcbHeaderLen = 4 + sha256.Size
 // brotli. The zero value is ready and safe for concurrent use.
 type Compressor struct{}
 
+// Compress implements transport.Compressor with the br coding.
 func (Compressor) Compress(_ *http.Request, body []byte) ([]byte, string, bool) {
 	return compressBr(body)
 }

@@ -119,6 +119,7 @@ type Gzip struct {
 	writers sync.Pool
 }
 
+// Compress implements Compressor with the gzip coding.
 func (g *Gzip) Compress(_ *http.Request, body []byte) ([]byte, string, bool) {
 	if len(body) < MinCompressSize {
 		return nil, "", false

@@ -47,7 +47,10 @@ func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) 
 	r := serverReply(resp, opts)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 256)}}
 	e.reply(&r)
-	return e.B, e.Err
+	if e.Err != nil {
+		return nil, e.Err // the bytes so far are not JSON
+	}
+	return e.B, nil
 }
 
 // serverReply is resp as the wire reply.
@@ -212,9 +215,10 @@ func (e *enc) usage(u *Usage, fixed bool) {
 // EncodeError returns an Anthropic error reply: the HTTP status implied by
 // fantasy.KindOf, a header holding Retry-After when err says how long to
 // wait, and the body. The message of a *fantasy.Error is kept only for a
-// kind about the client's own request (wire.PublicMessage); any other error
-// text (account and upstream details, dial addresses, URLs with
-// credentials) stays inside the gateway. Anthropic's error body has no
+// kind about the client's own request (an invalid request, a context
+// overflow, a content filter or rejected reasoning); any other error text
+// (account and upstream details, dial addresses, URLs with credentials)
+// stays inside the gateway. Anthropic's error body has no
 // param or code member, so those are not written; the request id is.
 //
 // Statuses the API documents: 400 invalid_request_error (also a prompt too

@@ -50,8 +50,8 @@ func Append(dst []byte, kind Kind, typ string, payload []byte) ([]byte, error) {
 	}
 	start := len(dst)
 	dst = slices.Grow(dst, total)
-	dst = binary.BigEndian.AppendUint32(dst, uint32(total))
-	dst = binary.BigEndian.AppendUint32(dst, uint32(headersLen))
+	dst = binary.BigEndian.AppendUint32(dst, uint32(total))      //nolint:gosec // bounded by frameSize
+	dst = binary.BigEndian.AppendUint32(dst, uint32(headersLen)) //nolint:gosec // bounded by frameSize
 	dst = binary.BigEndian.AppendUint32(dst, crc32.ChecksumIEEE(dst[start:]))
 	dst = appendString(dst, typeHeader, typ)
 	dst = appendString(dst, ":content-type", "application/json")
@@ -131,20 +131,20 @@ func frameSize(typeHeader, messageType string, typeLen, payloadLen uint64) (head
 	fixedHeaders := 1 + len(typeHeader) + 1 + 2 +
 		1 + len(":content-type") + 1 + 2 + len("application/json") +
 		1 + len(":message-type") + 1 + 2 + len(messageType)
-	if typeLen > uint64(MaxMessage-minMessage-fixedHeaders) {
+	if typeLen > uint64(MaxMessage-minMessage-fixedHeaders) { //nolint:gosec // a small positive constant
 		return 0, 0, fmt.Errorf("eventstream: frame exceeds size limit %d", MaxMessage)
 	}
 	h := uint64(fixedHeaders) + typeLen
 	if payloadLen > uint64(MaxMessage-minMessage)-h {
 		return 0, 0, fmt.Errorf("eventstream: frame exceeds size limit %d", MaxMessage)
 	}
-	return int(h), int(uint64(minMessage) + h + payloadLen), nil
+	return int(h), int(uint64(minMessage) + h + payloadLen), nil //nolint:gosec // both checked against MaxMessage
 }
 
 func appendString(dst []byte, name, value string) []byte {
-	dst = append(dst, byte(len(name)))
+	dst = append(dst, byte(len(name))) //nolint:gosec // names are short constants
 	dst = append(dst, name...)
 	dst = append(dst, TypeString)
-	dst = binary.BigEndian.AppendUint16(dst, uint16(len(value)))
+	dst = binary.BigEndian.AppendUint16(dst, uint16(len(value))) //nolint:gosec // Append checks the length
 	return append(dst, value...)
 }

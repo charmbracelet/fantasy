@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 )
 
+// The errors an Enc can report.
 var (
 	ErrBadFloat = errors.New("fantasy: NaN or infinite number")
 	ErrBadRaw   = errors.New("fantasy: invalid raw JSON value")
@@ -30,6 +31,7 @@ type Enc struct {
 	scratch []byte
 }
 
+// Fail records err unless an earlier error was recorded.
 func (e *Enc) Fail(err error) {
 	if e.Err == nil {
 		e.Err = err
@@ -170,12 +172,14 @@ func (o *Obj) Str(k, v string) {
 	}
 }
 
+// StrAlways writes a string member, even an empty one.
 func (o *Obj) StrAlways(k, v string) {
 	if o.Name(k) {
 		o.e.Str(v)
 	}
 }
 
+// Int writes an integer member, even a zero one.
 func (o *Obj) Int(k string, v int64) {
 	if o.Name(k) {
 		o.e.B = strconv.AppendInt(o.e.B, v, 10)
@@ -189,6 +193,7 @@ func (o *Obj) OptInt(k string, v int64) {
 	}
 }
 
+// Float writes a number member unless v is nil. NaN and infinity fail e.
 func (o *Obj) Float(k string, v *float64) {
 	if v == nil || !o.Name(k) {
 		return
@@ -200,6 +205,7 @@ func (o *Obj) Float(k string, v *float64) {
 	o.e.B = jsontext.AppendFloat(o.e.B, *v, 64)
 }
 
+// Bool writes a boolean member unless v is nil.
 func (o *Obj) Bool(k string, v *bool) {
 	if v != nil && o.Name(k) {
 		o.e.B = strconv.AppendBool(o.e.B, *v)

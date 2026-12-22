@@ -67,6 +67,30 @@ func TestRecursiveRefNull(t *testing.T) {
 	checkNull(t, mutual, `{"b":null}`, true)
 }
 
+// TestTypedAnyOfNull: an alternative that names no type allows null by
+// itself, but cannot widen the type the schema declares beside it.
+func TestTypedAnyOfNull(t *testing.T) {
+	const alts = `"anyOf":[{"required":["a"]},{"required":["b"]}]`
+	for _, schema := range []string{
+		`{"type":"object",` + alts + `}`,
+		`{` + alts + `,"type":"object"}`,
+		`{"type":"object","anyOf":[true]}`,
+		`{"type":"object","anyOf":[{"type":"null"},{"required":["a"]}]}`,
+		`{"$defs":{"A":{"type":"object",` + alts + `}},"$ref":"#/$defs/A"}`,
+	} {
+		checkNull(t, schema, `null`, false)
+	}
+	checkNull(t, `{"type":["object","null"],`+alts+`}`, `null`, true)
+	checkNull(t, `{`+alts+`}`, `null`, true)
+
+	// Nor does it make a required member omittable.
+	sh := mustParse(t, `{"type":"object","properties":{"o":{"type":"object",`+alts+`}},"required":["o"]}`)
+	checkNull(t, `{"type":"object","properties":{"o":{"type":"object",`+alts+`}}}`, `{"o":null}`, false)
+	if err := sh.Check(jsontext.Value(`{}`), "input"); err == nil {
+		t.Error("a required member was omitted")
+	}
+}
+
 // TestPureRefCycle: a loop of $refs alone constrains nothing.
 func TestPureRefCycle(t *testing.T) {
 	for _, schema := range []string{

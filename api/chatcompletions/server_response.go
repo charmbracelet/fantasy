@@ -133,8 +133,9 @@ func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) 
 // EncodeError returns an OpenAI error response: the HTTP status implied by
 // fantasy.KindOf, a header holding Retry-After when err says how long to
 // wait, and the body. It keeps the message, code and param of a fantasy.Error
-// only for a kind about the client's own request (wire.Public); others may name the gateway's account or
-// upstream and are replaced by a generic one.
+// only for a kind about the client's own request (an invalid request, a
+// context overflow, a content filter or rejected reasoning); others may name
+// the gateway's account or upstream and are replaced by a generic one.
 func EncodeError(err error) (status int, header http.Header, body []byte) {
 	wire, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(wire.Message))}}

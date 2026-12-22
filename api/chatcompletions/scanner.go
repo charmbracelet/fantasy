@@ -338,7 +338,7 @@ func escapeLen(b []byte) int {
 			return 0
 		}
 		for _, c := range b[2:6] {
-			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 				return 0
 			}
 		}
@@ -511,9 +511,9 @@ func whole(raw []byte) (int64, bool) {
 	}
 	n = scale(n, exp)
 	if neg {
-		return -int64(n), exp >= 0 && n <= 1<<63
+		return -int64(n), exp >= 0 && n <= 1<<63 //nolint:gosec // range reported by the second result
 	}
-	return int64(n), exp >= 0 && n < 1<<63
+	return int64(n), exp >= 0 && n < 1<<63 //nolint:gosec // range reported by the second result
 }
 
 // scale is n * 10^e, or the largest uint64 when that does not fit.

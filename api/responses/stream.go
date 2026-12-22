@@ -122,7 +122,10 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		return true
 	case EventCompleted, EventIncomplete:
 		s.noteResponse(&e.Response)
-		return s.start(yield, e.Response.ID, e.Response.Model) && s.finish(e, yield)
+		if s.start(yield, e.Response.ID, e.Response.Model) {
+			s.finish(e, yield)
+		}
+		return false
 	case EventFailed:
 		s.err = streamError(&e.Response.Error, s.data)
 		return false
@@ -344,7 +347,7 @@ func mapUsage(u *Usage) fantasy.Usage {
 	}
 }
 
-func (s *stream) finish(e *StreamEvent, yield func(fantasy.Event, error) bool) bool {
+func (s *stream) finish(e *StreamEvent, yield func(fantasy.Event, error) bool) {
 	r := &e.Response
 	if r.Status == "" && e.Type == EventIncomplete {
 		r.Status = "incomplete"
@@ -352,11 +355,11 @@ func (s *stream) finish(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 	// An item still open here never got output_item.done: it was cut off.
 	for i := range s.items {
 		if s.items[i].open && !s.itemDone(i, &Item{}, false, yield) {
-			return false
+			return
 		}
 	}
 	if u := mapUsage(&r.Usage); u != (fantasy.Usage{}) && !yield(fantasy.Event{Kind: fantasy.EventUsage, Usage: &u}, nil) {
-		return false
+		return
 	}
 	s.done = true
 	raw := r.IncompleteDetails.Reason
@@ -364,7 +367,6 @@ func (s *stream) finish(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		raw = r.Status
 	}
 	yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: finishReason(r, s.calls, s.refused), Info: s.finishInfo(raw)}, nil)
-	return false
 }
 
 // run decodes src to the end, then reports any error that stopped it.

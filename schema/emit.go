@@ -75,7 +75,7 @@ func nameDefs(order []*node) []*node {
 		}
 		name := []byte(n.t.Name())
 		for i, c := range name {
-			if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || c == '.' || c == '-') {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' && c != '.' && c != '-' {
 				name[i] = '_'
 			}
 		}

@@ -40,22 +40,22 @@ func annotation(c jsontext.Value, producer string) fantasy.Annotation {
 	}
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(c), jsontext.AllowDuplicateNames(true))
-	_ = jsonr.Object(d, &s, API, func(name []byte) (err error) {
+	_ = jsonr.Object(d, &s, API, func(name []byte) error {
 		switch string(name) {
 		case "type":
-			a.Type, err = jsonr.String(d, &s, API)
+			a.Type, _ = jsonr.String(d, &s, API)
 		case "url":
-			a.URL, err = jsonr.String(d, &s, API)
+			a.URL, _ = jsonr.String(d, &s, API)
 		case "title", "document_title":
-			a.Title, err = jsonr.String(d, &s, API)
+			a.Title, _ = jsonr.String(d, &s, API)
 		case "cited_text":
-			a.CitedText, err = jsonr.String(d, &s, API)
+			a.CitedText, _ = jsonr.String(d, &s, API)
 		case "start_char_index", "start_char", "start_page_number", "start_block_index":
-			a.Start, err = index(d)
+			a.Start, _ = index(d)
 		case "end_char_index", "end_char", "end_page_number", "end_block_index":
-			a.End, err = index(d)
+			a.End, _ = index(d)
 		default:
-			err = d.SkipValue()
+			_ = d.SkipValue()
 		}
 		// c is a complete JSON value, so an error is a member of a type
 		// this version does not expect (already consumed): the field keeps
@@ -74,7 +74,7 @@ func index(d *jsontext.Decoder) (int, error) {
 	}
 	n, err := jsonr.Int(d, API)
 	if err != nil {
-		return -1, nil
+		return -1, nil //nolint:nilerr // left unset; Raw has what was sent
 	}
 	return int(n), nil
 }

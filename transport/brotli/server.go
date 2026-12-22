@@ -137,7 +137,7 @@ func (d *decoder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.opts.Error(w, r, status, err)
 		return
 	}
-	r.Body.Close()
+	_ = r.Body.Close() // already read in full
 	if keep {
 		body = exact(body) // one right-sized copy serves the handler and the store
 	}

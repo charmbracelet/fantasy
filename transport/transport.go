@@ -27,6 +27,7 @@ type Authorizer interface {
 // AuthFunc adapts a function to Authorizer.
 type AuthFunc func(ctx context.Context, req *http.Request, body []byte) error
 
+// Authorize calls f.
 func (f AuthFunc) Authorize(ctx context.Context, req *http.Request, body []byte) error {
 	return f(ctx, req, body)
 }
@@ -120,7 +121,7 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	var pending io.Closer
 	defer func() {
 		if pending != nil {
-			pending.Close()
+			_ = pending.Close()
 		}
 	}()
 	hc := c.HTTP
@@ -213,7 +214,7 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	if resp.StatusCode/100 == 2 {
 		return resp, nil
 	}
-	defer resp.Body.Close()
+	defer resp.Body.Close() //nolint:errcheck // best effort
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return nil, &StatusError{Status: resp.StatusCode, Header: resp.Header, Body: b}
 }
@@ -228,7 +229,7 @@ func drain(body io.ReadCloser) {
 	t := time.AfterFunc(drainWait, func() { _ = body.Close() })
 	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
 	t.Stop()
-	body.Close()
+	_ = body.Close()
 }
 
 var (

@@ -8,16 +8,18 @@ import (
 // EventKind says what an Event carries.
 type EventKind uint8
 
+// The kinds of event.
 const (
 	// EventStart opens the response; Info is set.
 	EventStart EventKind = iota + 1
 	// EventPartStart opens part Index; Part holds its kind, and for tool
 	// calls the ID and Name.
 	EventPartStart
-	// EventTextDelta, EventReasoningDelta and EventToolInputDelta append
-	// Delta to part Index.
+	// EventTextDelta appends Delta to the text of part Index.
 	EventTextDelta
+	// EventReasoningDelta appends Delta to the reasoning of part Index.
 	EventReasoningDelta
+	// EventToolInputDelta appends Delta to the tool input of part Index.
 	EventToolInputDelta
 	// EventPartEnd closes part Index; Part is the complete part.
 	EventPartEnd
@@ -67,6 +69,7 @@ type Event struct {
 // no EventFinish was seen, or it did not say.
 type FinishReason uint8
 
+// The finish reasons.
 const (
 	// FinishUnknown is a finish this package has no category for: a stop
 	// reason it does not know, or one that reports a failure. Read

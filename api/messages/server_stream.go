@@ -56,7 +56,7 @@ import (
 // while a reasoning part is held is written when that part's block opens,
 // right after its content_block_start, as a ping held for any other part is;
 // if the part writes no block it stays held for the next block or the finish.
-// An event that breaks the stream contract (servercodec.Contract), or that
+// An event that breaks the stream contract of fantasy.Model, or that
 // cannot be encoded, is refused, and the refusal is sticky: Event then
 // returns that error without writing, and only Fail still writes.
 //

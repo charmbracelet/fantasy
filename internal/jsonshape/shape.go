@@ -130,6 +130,9 @@ type builder struct {
 type combined struct {
 	s                  *Shape
 	nullable, nullType bool
+	// typed says the schema's own type leaves null out, which no anyOf
+	// alternative can widen.
+	typed bool
 }
 
 // maxShapeNodes bounds the work a hostile or runaway schema can cause.
@@ -266,9 +269,10 @@ func (b *builder) build(sch jsontext.Value) (*Shape, error) {
 	if ref != "" {
 		return b.ref(ref)
 	}
+	typed := s.Kinds != 0 && !s.Nullable // before finish folds anyOf in
 	s.finish(enum, enumNull)
 	if len(s.anyOf) > 0 || len(s.allOf) > 0 {
-		b.combined = append(b.combined, combined{s, s.Nullable, s.nullType})
+		b.combined = append(b.combined, combined{s, s.Nullable, s.nullType, typed})
 		s.Nullable, s.nullType = false, false // until settle
 	}
 	return s, nil
@@ -338,10 +342,10 @@ func refOf(schema jsontext.Value) (string, bool) {
 }
 
 // settle derives Nullable and nullType of every combinator schema: a union
-// over anyOf alternatives, and every allOf alternative must allow null
-// too. It waits until all $refs are filled in, and grows from what each
-// schema says itself, so a $ref loop allows null only if something in it
-// does.
+// over anyOf alternatives, unless the schema's own type leaves null out,
+// and every allOf alternative must allow null too. It waits until all
+// $refs are filled in, and grows from what each schema says itself, so a
+// $ref loop allows null only if something in it does.
 func (b *builder) settle() {
 	// Each pass only turns flags on, so stopping early rejects rather than
 	// accepts; the bound keeps a hostile schema from costing a pass a node.
@@ -355,9 +359,11 @@ func (b *builder) settle() {
 				c = b.combined[len(b.combined)-1-i]
 			}
 			null, nullType := c.nullable, c.nullType
-			for _, a := range c.s.anyOf {
-				null = null || a.Nullable
-				nullType = nullType || a.nullType
+			if !c.typed {
+				for _, a := range c.s.anyOf {
+					null = null || a.Nullable
+					nullType = nullType || a.nullType
+				}
 			}
 			for _, a := range c.s.allOf {
 				null = null && a.Nullable
@@ -390,7 +396,7 @@ func (b *builder) readList(d *jsontext.Decoder, dst *[]*Shape) error {
 	if d.PeekKind() != '[' {
 		return d.SkipValue()
 	}
-	d.ReadToken()
+	_, _ = d.ReadToken()
 	for d.PeekKind() != ']' {
 		v, err := d.ReadValue()
 		if err != nil {
@@ -410,7 +416,7 @@ func (b *builder) properties(d *jsontext.Decoder, s *Shape) error {
 	if d.PeekKind() != '{' {
 		return d.SkipValue()
 	}
-	d.ReadToken()
+	_, _ = d.ReadToken()
 	s.props = map[string]*Shape{}
 	for d.PeekKind() != '}' {
 		t, err := d.ReadToken()
@@ -435,7 +441,7 @@ func readNames(d *jsontext.Decoder) ([]string, error) {
 	if d.PeekKind() != '[' {
 		return nil, d.SkipValue()
 	}
-	d.ReadToken()
+	_, _ = d.ReadToken()
 	var names []string
 	seen := map[string]bool{} // a name listed twice is required once
 	for d.PeekKind() != ']' {
@@ -458,7 +464,7 @@ func readNames(d *jsontext.Decoder) ([]string, error) {
 
 func enumHasNull(v jsontext.Value) bool {
 	d := jsontext.NewDecoder(bytes.NewReader(v))
-	d.ReadToken()
+	_, _ = d.ReadToken()
 	for d.PeekKind() != ']' && d.PeekKind() != 0 {
 		if d.PeekKind() == 'n' {
 			return true

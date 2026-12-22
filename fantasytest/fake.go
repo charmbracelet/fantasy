@@ -96,8 +96,10 @@ func (f *Fake) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fanta
 		t = f.Reply(ctx, n, req)
 	default:
 		// An error, not a default reply: an unplanned call is a test bug.
-		return fail(&fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api,
-			Message: fmt.Sprintf("fantasytest: Fake has %d turns and no Reply, got call %d", len(f.Turns), n+1)})
+		return fail(&fantasy.Error{
+			Kind: fantasy.ErrInvalidRequest, API: api,
+			Message: fmt.Sprintf("fantasytest: Fake has %d turns and no Reply, got call %d", len(f.Turns), n+1),
+		})
 	}
 	return t.Seq(ctx, api, req.Model, n)
 }
@@ -185,8 +187,10 @@ func (t Turn) events(api, model string, n int) ([]fantasy.Event, *fantasy.Error)
 	calls := false
 	for i, p := range t.Parts {
 		bad := func(format string, args ...any) *fantasy.Error {
-			return &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api,
-				Message: fmt.Sprintf("fantasytest: turn %d part %d: ", n+1, i) + fmt.Sprintf(format, args...)}
+			return &fantasy.Error{
+				Kind: fantasy.ErrInvalidRequest, API: api,
+				Message: fmt.Sprintf("fantasytest: turn %d part %d: ", n+1, i) + fmt.Sprintf(format, args...),
+			}
 		}
 		ours := func(p string) bool {
 			return p == "" || (&fantasy.Reasoning{Producer: p}).From(api, model)

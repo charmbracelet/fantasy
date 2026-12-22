@@ -234,6 +234,7 @@ type ToolSpec struct {
 // ToolChoiceMode says how the model may use tools.
 type ToolChoiceMode uint8
 
+// The tool choice modes.
 const (
 	ToolAuto     ToolChoiceMode = iota // the model decides
 	ToolNone                           // no tool calls
@@ -259,6 +260,7 @@ type ToolChoice struct {
 // EffortAuto is "".
 type Effort uint8
 
+// The reasoning levels, lowest first.
 const (
 	EffortAuto Effort = iota // think, at a level the model or its API chooses
 	EffortNone               // do not think

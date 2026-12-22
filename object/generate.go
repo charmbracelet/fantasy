@@ -204,7 +204,7 @@ func (d *driver) checkCall() error {
 		return bad("name", "Call.Name is longer than %d characters", maxNameLen)
 	}
 	for i := range len(d.name) {
-		if ch := d.name[i]; !('a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || '0' <= ch && ch <= '9' || ch == '_' || ch == '-') {
+		if ch := d.name[i]; (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') && ch != '_' && ch != '-' {
 			return bad("name", "Call.Name %q has a character outside letters, digits, _ and -", d.name)
 		}
 	}

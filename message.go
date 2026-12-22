@@ -14,6 +14,7 @@ import (
 // as user input, or fail) is not promised.
 type Role uint8
 
+// The message roles.
 const (
 	RoleUser Role = iota + 1
 	RoleAssistant
@@ -80,6 +81,7 @@ func Assistant(text string) Message {
 // unknown, what a kind name this version does not know decodes to.
 type PartKind uint8
 
+// The part kinds.
 const (
 	PartText PartKind = iota + 1
 	PartReasoning

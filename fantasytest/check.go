@@ -117,7 +117,7 @@ type contract struct {
 	stopped bool
 }
 
-func (c *contract) fail(format string, args ...any) {
+func (c *contract) failf(format string, args ...any) {
 	c.t.Helper()
 	c.t.Errorf("stream contract: "+format, args...)
 }
@@ -125,7 +125,7 @@ func (c *contract) fail(format string, args ...any) {
 func (c *contract) add(ev fantasy.Event, err error) {
 	if c.err != nil || c.finish {
 		if !c.ended {
-			c.fail("item %d after the stream ended (%v, %v); later items are not reported", c.n+1, ev.Kind, err)
+			c.failf("item %d after the stream ended (%v, %v); later items are not reported", c.n+1, ev.Kind, err)
 			c.ended = true
 		}
 		return
@@ -134,7 +134,7 @@ func (c *contract) add(ev fantasy.Event, err error) {
 		bare := ev
 		bare.Kind = 0
 		if !isZeroEvent(bare) {
-			c.fail("EventKeepalive carrying data: %+v", ev)
+			c.failf("EventKeepalive carrying data: %+v", ev)
 		}
 		return
 	}
@@ -142,10 +142,10 @@ func (c *contract) add(ev fantasy.Event, err error) {
 	if err != nil {
 		c.err = err
 		if _, ok := errors.AsType[*fantasy.Error](err); !ok {
-			c.fail("error is %T, not *fantasy.Error: %v", err, err)
+			c.failf("error is %T, not *fantasy.Error: %v", err, err)
 		}
 		if c.n == 1 && !isZeroEvent(ev) {
-			c.fail("first-item error with a non-zero event %+v", ev)
+			c.failf("first-item error with a non-zero event %+v", ev)
 		}
 		return
 	}
@@ -153,7 +153,7 @@ func (c *contract) add(ev fantasy.Event, err error) {
 	first := c.n == 1
 	if first {
 		if ev.Kind != fantasy.EventStart {
-			c.fail("first event is %v, not EventStart", ev.Kind)
+			c.failf("first event is %v, not EventStart", ev.Kind)
 		}
 		if c.model == "" && ev.Info != nil {
 			c.model = ev.Info.Model
@@ -161,33 +161,33 @@ func (c *contract) add(ev fantasy.Event, err error) {
 	}
 	if ev.Kind == fantasy.EventStart {
 		if !first {
-			c.fail("second EventStart")
+			c.failf("second EventStart")
 		}
 		if ev.Info == nil {
-			c.fail("EventStart without Info")
+			c.failf("EventStart without Info")
 		}
 		return
 	}
 	switch ev.Kind {
 	case fantasy.EventPartStart:
 		if ev.Index != c.next {
-			c.fail("PartStart index %d, want dense index %d", ev.Index, c.next)
+			c.failf("PartStart index %d, want dense index %d", ev.Index, c.next)
 		}
 		if ev.Part == nil || ev.Part.Kind == 0 {
-			c.fail("PartStart %d without a part kind", ev.Index)
+			c.failf("PartStart %d without a part kind", ev.Index)
 			return
 		}
 		if !knownKind(ev.Part.Kind) {
-			c.fail("PartStart %d has unknown part kind %d", ev.Index, ev.Part.Kind)
+			c.failf("PartStart %d has unknown part kind %d", ev.Index, ev.Part.Kind)
 			return
 		}
 		if len(ev.Part.Annotations) > 0 {
-			c.fail("PartStart %d carries annotations; they belong on EventPartEnd", ev.Index)
+			c.failf("PartStart %d carries annotations; they belong on EventPartEnd", ev.Index)
 		}
 		p := &openPart{kind: ev.Part.Kind}
 		if ev.Part.Kind == fantasy.PartToolCall {
 			if ev.Part.ToolCall == nil || ev.Part.ToolCall.ID == "" || ev.Part.ToolCall.Name == "" {
-				c.fail("tool call PartStart %d without ID and Name", ev.Index)
+				c.failf("tool call PartStart %d without ID and Name", ev.Index)
 			} else {
 				p.id, p.name = ev.Part.ToolCall.ID, ev.Part.ToolCall.Name
 			}
@@ -206,113 +206,113 @@ func (c *contract) add(ev fantasy.Event, err error) {
 			want = fantasy.PartToolCall
 		}
 		if p == nil || p.kind != want {
-			c.fail("delta kind %v for part %d that is not an open %v", ev.Kind, ev.Index, want)
+			c.failf("delta kind %v for part %d that is not an open %v", ev.Kind, ev.Index, want)
 			return
 		}
 		p.delta.WriteString(ev.Delta)
 	case fantasy.EventPartEnd:
 		p := c.open[ev.Index]
 		if p == nil {
-			c.fail("PartEnd %d without an open part", ev.Index)
+			c.failf("PartEnd %d without an open part", ev.Index)
 			return
 		}
 		delete(c.open, ev.Index)
 		c.partEnd(ev, p)
 	case fantasy.EventUsage:
 		if ev.Usage == nil {
-			c.fail("EventUsage without Usage")
+			c.failf("EventUsage without Usage")
 		}
 	case fantasy.EventFinish:
 		c.finish = true
 		if ev.Finish == 0 {
-			c.fail("EventFinish without a Finish")
+			c.failf("EventFinish without a Finish")
 		}
 		if len(c.open) > 0 {
-			c.fail("finish with %d parts still open", len(c.open))
+			c.failf("finish with %d parts still open", len(c.open))
 		}
 	default:
-		c.fail("unknown event kind %v", ev.Kind)
+		c.failf("unknown event kind %v", ev.Kind)
 	}
 }
 
 func (c *contract) partEnd(ev fantasy.Event, p *openPart) {
 	part := ev.Part
 	if part == nil || part.Kind != p.kind {
-		c.fail("PartEnd %d part %+v does not match its start kind %v", ev.Index, part, p.kind)
+		c.failf("PartEnd %d part %+v does not match its start kind %v", ev.Index, part, p.kind)
 		return
 	}
 	if !knownKind(part.Kind) {
-		c.fail("PartEnd %d has unknown part kind %d", ev.Index, part.Kind)
+		c.failf("PartEnd %d has unknown part kind %d", ev.Index, part.Kind)
 		return
 	}
 	d := p.delta.String()
 	switch part.Kind {
 	case fantasy.PartText:
 		if part.Text != d {
-			c.fail("text part %d is %q, deltas say %q", ev.Index, part.Text, d)
+			c.failf("text part %d is %q, deltas say %q", ev.Index, part.Text, d)
 		}
 	case fantasy.PartReasoning:
 		r := part.Reasoning
 		if r == nil {
-			c.fail("reasoning part %d without Reasoning", ev.Index)
+			c.failf("reasoning part %d without Reasoning", ev.Index)
 			return
 		}
 		if r.Text != d {
-			c.fail("reasoning part %d text differs from its deltas", ev.Index)
+			c.failf("reasoning part %d text differs from its deltas", ev.Index)
 		}
 		if !c.producedHere(r.Producer) {
-			c.fail("reasoning producer %q, want %q", r.Producer, fantasy.ProducerOf(c.api, c.model))
+			c.failf("reasoning producer %q, want %q", r.Producer, fantasy.ProducerOf(c.api, c.model))
 		}
 	case fantasy.PartToolCall:
 		tc := part.ToolCall
 		if tc == nil || !tc.Input.IsValid() {
-			c.fail("tool call part %d without valid JSON input: %+v", ev.Index, tc)
+			c.failf("tool call part %d without valid JSON input: %+v", ev.Index, tc)
 			return
 		}
 		if tc.ID != p.id || tc.Name != p.name {
-			c.fail("tool call %d ends as %q %q, but started as %q %q", ev.Index, tc.ID, tc.Name, p.id, p.name)
+			c.failf("tool call %d ends as %q %q, but started as %q %q", ev.Index, tc.ID, tc.Name, p.id, p.name)
 		}
 		if tc.Invalid {
 			// The raw input is the cut-off text the deltas carried, quoted.
 			var raw string
 			if tc.Input.Kind() != '"' || json.Unmarshal(tc.Input, &raw) != nil {
-				c.fail("invalid tool call %d input %s is not a JSON string", ev.Index, tc.Input)
+				c.failf("invalid tool call %d input %s is not a JSON string", ev.Index, tc.Input)
 			} else if d != "" && raw != d {
-				c.fail("invalid tool call %d input %q differs from its deltas %q", ev.Index, raw, d)
+				c.failf("invalid tool call %d input %q differs from its deltas %q", ev.Index, raw, d)
 			}
 		} else if d != "" && !sameJSON(tc.Input, jsontext.Value(d)) {
-			c.fail("tool call %d input %s differs from its deltas %s", ev.Index, tc.Input, d)
+			c.failf("tool call %d input %s differs from its deltas %s", ev.Index, tc.Input, d)
 		}
 	case fantasy.PartFile:
 		if part.File == nil {
-			c.fail("file part %d without File: %+v", ev.Index, part)
+			c.failf("file part %d without File: %+v", ev.Index, part)
 			return
 		}
 	case fantasy.PartToolResult:
 		if part.ToolResult == nil {
-			c.fail("tool result part %d without ToolResult: %+v", ev.Index, part)
+			c.failf("tool result part %d without ToolResult: %+v", ev.Index, part)
 			return
 		}
 	case fantasy.PartProvider:
 		pv := part.Provider
 		if pv == nil || pv.Type == "" || !pv.Data.IsValid() {
-			c.fail("provider part %d is incomplete: %+v", ev.Index, pv)
+			c.failf("provider part %d is incomplete: %+v", ev.Index, pv)
 			return
 		}
 		if !c.producedHere(pv.Producer) {
-			c.fail("provider part producer %q, want %q", pv.Producer, fantasy.ProducerOf(c.api, c.model))
+			c.failf("provider part producer %q, want %q", pv.Producer, fantasy.ProducerOf(c.api, c.model))
 		}
 	}
 	if len(part.Annotations) > 0 {
 		if part.Kind != fantasy.PartText {
-			c.fail("%v part %d carries annotations; only text parts do", part.Kind, ev.Index)
+			c.failf("%v part %d carries annotations; only text parts do", part.Kind, ev.Index)
 		}
 		for i, a := range part.Annotations {
 			if a.Type == "" || !a.Raw.IsValid() {
-				c.fail("annotation %d of part %d is incomplete: %+v", i, ev.Index, a)
+				c.failf("annotation %d of part %d is incomplete: %+v", i, ev.Index, a)
 			}
 			if !c.producedHere(a.Producer) {
-				c.fail("annotation %d of part %d producer %q, want %q", i, ev.Index, a.Producer, fantasy.ProducerOf(c.api, c.model))
+				c.failf("annotation %d of part %d producer %q, want %q", i, ev.Index, a.Producer, fantasy.ProducerOf(c.api, c.model))
 			}
 		}
 	}
@@ -334,7 +334,7 @@ func (c *contract) done() {
 		c.log(c.events)
 	}
 	if !c.stopped && c.err == nil && !c.finish {
-		c.fail("stream ended without EventFinish or an error")
+		c.failf("stream ended without EventFinish or an error")
 	}
 }
 

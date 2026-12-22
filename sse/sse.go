@@ -277,7 +277,7 @@ func NewWriter(w io.Writer) *Writer {
 // nothing and returns ErrNewline for it; JSON from encoding/json never
 // contains one.
 func (w *Writer) Event(name string, data []byte) error {
-	if strings.ContainsAny(name, "\r\n") || bytes.IndexAny(data, "\r\n") >= 0 {
+	if strings.ContainsAny(name, "\r\n") || bytes.ContainsAny(data, "\r\n") {
 		return ErrNewline
 	}
 	b := w.buf[:0]

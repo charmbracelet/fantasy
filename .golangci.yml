@@ -30,6 +30,13 @@ linters:
       - text: '(slog|log)\.\w+'
         linters:
           - noctx
+      # The brotli encoder's integer conversions are bounded by the format
+      # (encodePrefixed refuses distances past maxDist and tails of
+      # maxMetaBlock or more), and its bit writer takes low bytes on purpose.
+      - path: 'transport/brotli/(bitstream|lz77|prefix)\.go'
+        text: G115
+        linters:
+          - gosec
     generated: lax
     presets:
       - common-false-positives

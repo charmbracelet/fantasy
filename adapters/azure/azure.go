@@ -18,7 +18,7 @@ import (
 
 const (
 	// EnvAPIKey is the conventional variable for the key.
-	EnvAPIKey = "AZURE_OPENAI_API_KEY"
+	EnvAPIKey = "AZURE_OPENAI_API_KEY" //nolint:gosec // a variable name, not a credential
 	// Name is the provider's name, as fantasy.Describe reports it.
 	Name = "azure"
 )
@@ -101,7 +101,7 @@ func cutScheme(endpoint string) (rest string, scheme bool) {
 func resource(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-') {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
 			return false
 		}
 	}

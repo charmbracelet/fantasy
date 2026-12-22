@@ -162,7 +162,7 @@ func (g *Gen) cache() *fantasy.CacheHint {
 func (g *Gen) file() *fantasy.File {
 	switch g.Intn(5) {
 	case 0:
-		return &fantasy.File{MediaType: "image/png", Data: []byte{0x89, 'P', 'N', 'G', byte(g.n)}}
+		return &fantasy.File{MediaType: "image/png", Data: []byte{0x89, 'P', 'N', 'G', byte(g.n)}} //nolint:gosec // any byte will do
 	case 1:
 		return &fantasy.File{MediaType: "image/jpeg", URL: "https://example.com/a.jpg"}
 	case 2:

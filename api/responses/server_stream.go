@@ -52,7 +52,7 @@ import (
 // written as an SSE comment once the stream has started; before EventStart
 // (response.created) it is dropped, so a pre-output keepalive cannot commit
 // the response ahead of a failover. An event that breaks the stream contract
-// (servercodec.Contract), or that cannot be encoded, such as an annotation
+// of fantasy.Model, or that cannot be encoded, such as an annotation
 // whose raw JSON is not JSON, is refused, and the refusal is sticky, so that
 // no response completes without the item: Event then returns that error
 // without writing, and only Fail still writes. EventFinish writes the
@@ -406,10 +406,10 @@ func (e *StreamEncoder) itemDone(part int) error {
 	}
 	if it.kind == fantasy.PartText {
 		for i, a := range it.annots {
-			if !jsontext.Value(a.Raw).IsValid() {
+			if !a.Raw.IsValid() {
 				return invalid("events", "annotation for "+EventAnnotationAdded+" is not JSON")
 			}
-			if err := e.indexed(it, EventAnnotationAdded, "content_index", func(en *enc, o *jsonw.Obj) {
+			if err := e.indexed(it, EventAnnotationAdded, "content_index", func(_ *enc, o *jsonw.Obj) {
 				o.Int("annotation_index", int64(i))
 				o.Raw("annotation", a.Raw)
 			}); err != nil {
@@ -451,7 +451,7 @@ func (e *StreamEncoder) itemDone(part int) error {
 // partDone writes the text done event and the part done event of a text
 // or reasoning part, both located by index, content_index or summary_index.
 func (e *StreamEncoder) partDone(it *serverItem, textDone, partDone, index string, f func(en *enc)) error {
-	if err := e.indexed(it, textDone, index, func(en *enc, o *jsonw.Obj) { o.StrAlways("text", it.text) }); err != nil {
+	if err := e.indexed(it, textDone, index, func(_ *enc, o *jsonw.Obj) { o.StrAlways("text", it.text) }); err != nil {
 		return err
 	}
 	return e.indexed(it, partDone, index, func(en *enc, o *jsonw.Obj) {

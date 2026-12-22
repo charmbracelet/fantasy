@@ -246,12 +246,12 @@ type held struct {
 
 // hold keeps ev if it carries no output, and reports whether it did.
 func (h *held) hold(ev Event) bool {
-	switch {
-	case ev.Kind == EventStart:
+	switch ev.Kind {
+	case EventStart:
 		// A second start replaces the response, but what the first one
 		// reported was still spent, so its usage stays.
 		h.start, h.hasStart = ev, true
-	case ev.Kind == EventUsage:
+	case EventUsage:
 		if ev.Usage != nil {
 			h.usage, h.hasUsage = h.usage.Merge(*ev.Usage), true
 		}
@@ -304,7 +304,7 @@ func backoff(base, limit time.Duration, retry int) time.Duration {
 		d *= 2
 	}
 	d = min(d, limit)
-	return d/2 + rand.N(d/2+1)
+	return d/2 + rand.N(d/2+1) //nolint:gosec // jitter needs no secure randomness
 }
 
 // sleep waits d unless ctx ends first, and reports whether ctx is live.

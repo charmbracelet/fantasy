@@ -145,7 +145,7 @@ func trailingProse(b []byte) bool {
 		n++
 	}
 	// "b: 2" after the object is a stray member.
-	return !isScalar(b[:n]) && !(n > 0 && bytes.HasPrefix(bytes.TrimLeft(b[n:], " \t"), []byte(":")))
+	return !isScalar(b[:n]) && (n <= 0 || !bytes.HasPrefix(bytes.TrimLeft(b[n:], " \t"), []byte(":")))
 }
 
 func lastWord(b []byte) []byte {
@@ -241,7 +241,7 @@ func (p *parser) array(depth int) bool {
 	return p.list(depth, '[', ']', func() bool { return p.value(depth) })
 }
 
-func (p *parser) list(depth int, open, close byte, elem func() bool) bool {
+func (p *parser) list(depth int, open, end byte, elem func() bool) bool {
 	if depth > maxDepth {
 		return false
 	}
@@ -253,11 +253,11 @@ func (p *parser) list(depth int, open, close byte, elem func() bool) bool {
 			return false
 		}
 		switch p.peek() {
-		case close:
+		case end:
 			if comma >= 0 {
 				p.out = append(p.out[:comma], p.out[comma+1:]...)
 			}
-			p.out = append(p.out, close)
+			p.out = append(p.out, end)
 			p.i++
 			return true
 		case ',', 0:
@@ -435,7 +435,7 @@ func isIdent(c byte) bool { return isIdentStart(c) || isDigit(c) }
 
 func isHex4(b []byte) bool {
 	for _, c := range b {
-		if !isDigit(c) && !('a' <= c && c <= 'f') && !('A' <= c && c <= 'F') {
+		if !isDigit(c) && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 			return false
 		}
 	}

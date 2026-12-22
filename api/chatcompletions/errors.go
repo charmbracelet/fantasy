@@ -105,7 +105,7 @@ func parseErrorBody(b []byte) (ErrorBody, bool) {
 		var c Chunk
 		for ok := s.firstElem(); ok; ok = s.nextElem() {
 			if c.Error == nil {
-				d.chunk(&c)
+				_ = d.chunk(&c) // best effort: c.Error is what is wanted
 			} else {
 				s.skip()
 			}

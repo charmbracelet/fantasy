@@ -154,7 +154,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, c.httpError(err))
 			return
 		}
-		defer resp.Body.Close()
+		defer resp.Body.Close() //nolint:errcheck // best effort
 		s := newStream(req.Model, resp.Header, yield, req.CaptureExtra)
 		s.dec.Member = h.Member
 		if h.Producer != "" {

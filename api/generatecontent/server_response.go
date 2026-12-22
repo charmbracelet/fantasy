@@ -51,7 +51,10 @@ func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) 
 		usage = serverUsage(resp.Usage)
 	}
 	e.reply(func() { e.replyParts(resp.Message.Parts) }, replyFinish(resp.Finish, resp.Info.FinishRaw, cutOff(resp.Message.Parts)), resp.Info.FinishMessage, usage, servercodec.NewID("", cmp.Or(opts.ID, resp.Info.ID), true), cmp.Or(opts.Model, resp.Info.Model))
-	return e.B, e.Err
+	if e.Err != nil {
+		return nil, e.Err // the bytes so far are not JSON
+	}
+	return e.B, nil
 }
 
 // cutOff reports whether a tool call in parts was cut off.
@@ -302,8 +305,9 @@ func isFinishName(s string) bool {
 // fantasy.KindOf, a header holding Retry-After when err says how long to
 // wait, and a google.rpc.Status body (the API's error envelope). The
 // message of a *fantasy.Error is the provider's own text and is kept only
-// for a kind about the client's own request (wire.PublicMessage); every
-// other kind gets the API's own wording. For a kind the client's
+// for a kind about the client's own request (an invalid request, a context
+// overflow, a content filter or rejected reasoning); every other kind gets
+// the API's own wording. For a kind the client's
 // classification reads from the words of the message alone (a context
 // overflow, a content filter, a rejected thought signature), a kept message
 // without those words gets the API's wording for the kind in front of it,

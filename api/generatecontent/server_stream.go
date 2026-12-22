@@ -35,7 +35,7 @@ import (
 // pre-output keepalive cannot commit the stream ahead of a failover. Fail
 // writes the API's error envelope, {"error": {...}}, as one more chunk of
 // the stream's framing, and closes it. An event that breaks the stream
-// contract (servercodec.Contract, or EventStart twice), or that cannot be
+// contract of fantasy.Model (or is a second EventStart), or that cannot be
 // encoded, is refused, and the refusal is sticky: Event then returns that
 // error without writing, and only Fail still writes, ending the stream on the
 // wire. EventFinish and Fail end the stream, and after either of them Event

@@ -1,7 +1,7 @@
 name: lint
 on:
   push:
-    branches: [main]
+    branches: [main, v2-exp]
   pull_request:
 
 jobs:

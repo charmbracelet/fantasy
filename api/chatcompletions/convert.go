@@ -366,12 +366,13 @@ func (c *converter) assistant(m *fantasy.Message) error {
 		p := &m.Parts[i]
 		switch p.Kind {
 		case fantasy.PartText:
-			if texts == 0 {
+			switch texts {
+			case 0:
 				only = p.Text
-			} else if texts == 1 {
+			case 1:
 				text.WriteString(only)
 				text.WriteString(p.Text)
-			} else {
+			default:
 				text.WriteString(p.Text)
 			}
 			texts++
@@ -422,7 +423,7 @@ func (c *converter) assistant(m *fantasy.Message) error {
 			continue
 		}
 		r := p.Reasoning
-		if r == nil || r.Text == "" || !(r.From(API, c.model) || c.opts.ReplayReasoning) {
+		if r == nil || r.Text == "" || !r.From(API, c.model) && !c.opts.ReplayReasoning {
 			continue
 		}
 		if reasoning.Len() > 0 {

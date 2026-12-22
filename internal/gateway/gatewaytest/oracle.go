@@ -147,8 +147,10 @@ func Oracle(t testing.TB, body string) Expected {
 				comp += r // reasoning reported outside completion_tokens
 			}
 			cost, _ := u["cost"].(float64)
-			e.Usage = e.Usage.Merge(fantasy.Usage{InputTokens: p, OutputTokens: comp, ReasoningTokens: r,
-				CacheReadTokens: num(pd, "cached_tokens"), CacheWriteTokens: num(pd, "cache_write_tokens"), CostUSD: cost})
+			e.Usage = e.Usage.Merge(fantasy.Usage{
+				InputTokens: p, OutputTokens: comp, ReasoningTokens: r,
+				CacheReadTokens: num(pd, "cached_tokens"), CacheWriteTokens: num(pd, "cache_write_tokens"), CostUSD: cost,
+			})
 		}
 	}
 	switch {
@@ -200,7 +202,7 @@ func Check(t testing.TB, gw, model string, got *fantasy.Response, want Expected)
 				if r.Producer != fantasy.ProducerOf("chatcompletions", model) {
 					t.Errorf("part %d: producer %q", i, r.Producer)
 				}
-			case !ok || !want.Formats[f] && !(len(want.Formats) == 0 && f == gateway.FormatUnknown):
+			case !ok || !want.Formats[f] && (len(want.Formats) != 0 || f != gateway.FormatUnknown):
 				t.Errorf("part %d: producer %q, want a format in %v", i, r.Producer, want.Formats)
 			}
 		case fantasy.PartToolCall:

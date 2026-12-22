@@ -183,7 +183,7 @@ func (d *requestDecoder) reasoningItem(where string, it *Item) {
 	if r.Text == "" {
 		r.Text = contentText
 	}
-	if len(r.Encrypted) == 0 && !(d.opts.Store != nil && *d.opts.Store && r.ID != "") {
+	if len(r.Encrypted) == 0 && (d.opts.Store == nil || !*d.opts.Store || r.ID == "") {
 		d.Fail(where+".encrypted_content", "a reasoning item without encrypted_content cannot be replayed: store the response or request reasoning.encrypted_content")
 		return
 	}

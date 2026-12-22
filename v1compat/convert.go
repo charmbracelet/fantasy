@@ -313,12 +313,16 @@ func sources(p *v2.Part) []v1.SourceContent {
 // right one, and therefore changes Crush's Gemini numbers: input falls by
 // the cached tokens and the context size with it.
 func usageOut(u v2.Usage) v1.Usage {
-	return v1.Usage{InputTokens: u.FreshInputTokens(), OutputTokens: u.OutputTokens, TotalTokens: u.InputTokens + u.OutputTokens,
-		ReasoningTokens: u.ReasoningTokens, CacheCreationTokens: u.CacheWriteTokens, CacheReadTokens: u.CacheReadTokens}
+	return v1.Usage{
+		InputTokens: u.FreshInputTokens(), OutputTokens: u.OutputTokens, TotalTokens: u.InputTokens + u.OutputTokens,
+		ReasoningTokens: u.ReasoningTokens, CacheCreationTokens: u.CacheWriteTokens, CacheReadTokens: u.CacheReadTokens,
+	}
 }
 
-var finishes = [...]v1.FinishReason{v2.FinishStop: v1.FinishReasonStop, v2.FinishLength: v1.FinishReasonLength,
-	v2.FinishToolCalls: v1.FinishReasonToolCalls, v2.FinishContentFilter: v1.FinishReasonContentFilter}
+var finishes = [...]v1.FinishReason{
+	v2.FinishStop: v1.FinishReasonStop, v2.FinishLength: v1.FinishReasonLength,
+	v2.FinishToolCalls: v1.FinishReasonToolCalls, v2.FinishContentFilter: v1.FinishReasonContentFilter,
+}
 
 func finishOut(f v2.FinishReason) v1.FinishReason {
 	if int(f) < len(finishes) && finishes[f] != "" {

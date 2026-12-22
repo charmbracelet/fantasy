@@ -100,6 +100,8 @@ func (c *DictCompressor) clock() time.Time {
 	return time.Now()
 }
 
+// Compress implements transport.Compressor: dcb against the dictionary
+// sharing the longest prefix with body when that is smaller, else br.
 func (c *DictCompressor) Compress(req *http.Request, body []byte) ([]byte, string, bool) {
 	if len(body) < c.minShared() {
 		return compressBr(body)
@@ -332,7 +334,7 @@ func (e *entry) encodeBrrr(body []byte) ([]byte, error) {
 		return nil, err
 	}
 	if _, err := w.Write(body); err != nil {
-		w.Close()
+		_ = w.Close() // the write error is the one to report
 		return nil, err
 	}
 	if err := w.Close(); err != nil {

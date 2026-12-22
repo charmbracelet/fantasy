@@ -49,7 +49,7 @@ import (
 // call goes between the two, and complete and cut calls may come in any
 // order.
 //
-// An event that breaks the stream contract (servercodec.Contract), or that
+// An event that breaks the stream contract of fantasy.Model, or that
 // cannot be encoded (a message over the eventstream size limit), is refused,
 // and the refusal is sticky: Event then returns that error without writing,
 // and only Fail still writes, the exception that ends the stream on the wire.

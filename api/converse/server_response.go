@@ -100,7 +100,10 @@ func EncodeResponse(resp *fantasy.Response, _ EncodeOptions) ([]byte, error) {
 		e.serverUsage(resp.Usage)
 	}
 	o.End()
-	return e.B, e.Err
+	if e.Err != nil {
+		return nil, e.Err // the bytes so far are not JSON
+	}
+	return e.B, nil
 }
 
 // serverErr is the AWS error body: {"message", "__type"}.
@@ -112,8 +115,9 @@ type serverErr struct {
 // EncodeError returns a Converse error reply: the HTTP status implied by
 // fantasy.KindOf, a header holding Retry-After when err says how long to
 // wait, and the body. The message of a *fantasy.Error is kept only for a
-// kind about the client's own request (wire.PublicMessage); any other error
-// text (ARNs, account and upstream details, dial addresses, URLs with
+// kind about the client's own request (an invalid request, a context
+// overflow, a content filter or rejected reasoning); any other error text
+// (ARNs, account and upstream details, dial addresses, URLs with
 // credentials, causes) stays inside the gateway. The AWS exception in
 // __type is the one the Bedrock adapter classifies back to the same kind
 // where one exists.

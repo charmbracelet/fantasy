@@ -78,16 +78,16 @@ func ContentType(api string) string {
 func Frame(eventType, payload string) []byte {
 	var h []byte
 	for _, kv := range [...][2]string{{":event-type", eventType}, {":content-type", "application/json"}, {":message-type", "event"}} {
-		h = append(h, byte(len(kv[0])))
+		h = append(h, byte(len(kv[0]))) //nolint:gosec // fixture frames are tiny
 		h = append(h, kv[0]...)
 		h = append(h, 7)
-		h = binary.BigEndian.AppendUint16(h, uint16(len(kv[1])))
+		h = binary.BigEndian.AppendUint16(h, uint16(len(kv[1]))) //nolint:gosec // fixture frames are tiny
 		h = append(h, kv[1]...)
 	}
 	total := 12 + len(h) + len(payload) + 4
 	b := make([]byte, 0, total)
-	b = binary.BigEndian.AppendUint32(b, uint32(total))
-	b = binary.BigEndian.AppendUint32(b, uint32(len(h)))
+	b = binary.BigEndian.AppendUint32(b, uint32(total))  //nolint:gosec // fixture frames are tiny
+	b = binary.BigEndian.AppendUint32(b, uint32(len(h))) //nolint:gosec // fixture frames are tiny
 	b = binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(b))
 	b = append(b, h...)
 	b = append(b, payload...)

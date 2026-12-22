@@ -25,8 +25,8 @@
 // Images and any other parts ride in Call.Request like in any request.
 //
 // [Stream] does the same while folding the reply's deltas into partial
-// objects as they arrive. The package imports only fantasy, schema,
-// jsonrepair and internal/jsonshape, so it adds no API client to a binary.
+// objects as they arrive. The package imports no API client, so it adds
+// none to a binary.
 package object
 
 import (

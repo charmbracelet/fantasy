@@ -40,6 +40,7 @@ const (
 	StopMalformedToolUse      = "malformed_tool_use"
 )
 
+// Message roles, tool result statuses and the cache point type.
 const (
 	RoleUser      = "user"
 	RoleAssistant = "assistant"

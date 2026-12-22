@@ -128,7 +128,7 @@ type ContentBlock struct {
 	// array, in whole replies and in content_block_start alike.
 	Extra map[string]jsontext.Value `json:",embed"`
 	// Raw is the whole block when Type is not modeled (server_tool_use,
-	// web_search_tool_result, computer use, ...); see opaque.
+	// web_search_tool_result, computer use, ...), replayed byte for byte.
 	Raw jsontext.Value `json:"-"`
 }
 

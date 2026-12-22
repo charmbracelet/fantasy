@@ -154,7 +154,7 @@ func (s *Shape) check(v jsontext.Value, c *checker) error {
 			return nil
 		}
 		d := jsontext.NewDecoder(bytes.NewReader(v))
-		d.ReadToken()
+		_, _ = d.ReadToken()
 		base := c.off
 		defer func() { c.off = base }()
 		for i := 0; d.PeekKind() != ']'; i++ {
@@ -178,7 +178,7 @@ func (s *Shape) walkObject(v jsontext.Value, c *checker) error {
 	if len(s.required) > 0 {
 		seen := make([]bool, len(s.required))
 		d := jsontext.NewDecoder(bytes.NewReader(v))
-		d.ReadToken()
+		_, _ = d.ReadToken()
 		for d.PeekKind() != '}' {
 			tok, err := d.ReadToken()
 			if err != nil {
@@ -208,7 +208,7 @@ func (s *Shape) walkObject(v jsontext.Value, c *checker) error {
 		}
 	}
 	d := jsontext.NewDecoder(bytes.NewReader(v))
-	d.ReadToken()
+	_, _ = d.ReadToken()
 	base := c.off
 	defer func() { c.off = base }()
 	for d.PeekKind() != '}' {

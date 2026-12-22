@@ -242,7 +242,7 @@ type weatherIn struct {
 }
 
 func weatherTool(ran *int) agent.Tool {
-	return counting(agent.NewTool("weather", "Get the current weather for a city.", func(_ context.Context, in weatherIn) (string, error) {
+	return counting(agent.NewTool("weather", "Get the current weather for a city.", func(_ context.Context, _ weatherIn) (string, error) {
 		return "40 C and sunny", nil
 	}), func() { *ran++ })
 }
@@ -523,7 +523,7 @@ type noteIn struct {
 
 func maxTokensToolScenario(e *env) {
 	ran := 0
-	note := agent.NewTool("save_note", "Save a note.", func(_ context.Context, in noteIn) (string, error) {
+	note := agent.NewTool("save_note", "Save a note.", func(_ context.Context, _ noteIn) (string, error) {
 		ran++
 		return "saved", nil
 	})

@@ -25,7 +25,7 @@ const (
 	// DefaultBaseURL is OpenRouter's API base URL.
 	DefaultBaseURL = "https://openrouter.ai/api/v1"
 	// EnvAPIKey is the conventional variable for the key.
-	EnvAPIKey = "OPENROUTER_API_KEY"
+	EnvAPIKey = "OPENROUTER_API_KEY" //nolint:gosec // a variable name, not a credential
 	// Name is the provider's name, the Options API name and the gateway
 	// in reasoning Producers: "openrouter/<format>:<model>".
 	Name = "openrouter"

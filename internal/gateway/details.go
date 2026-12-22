@@ -302,9 +302,9 @@ func (l *lexer) peek() byte {
 
 // enter consumes the opening bracket and reports whether the container
 // has a first item.
-func (l *lexer) enter(close byte) bool {
+func (l *lexer) enter(end byte) bool {
 	l.i++
-	if l.peek() == close {
+	if l.peek() == end {
 		l.i++
 		return false
 	}

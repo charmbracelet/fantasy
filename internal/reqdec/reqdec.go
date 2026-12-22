@@ -270,7 +270,7 @@ func (d *Decoder) List(where string, v jsontext.Value, f func(where string, v js
 	}
 	outer := d.D
 	d.D = Sub(v)
-	d.D.ReadToken() // the array's bracket
+	_, _ = d.D.ReadToken() // the array's bracket
 	for i := 0; d.D.PeekKind() != ']'; i++ {
 		e, err := jsonr.Raw(d.D)
 		if err != nil {

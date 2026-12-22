@@ -102,8 +102,10 @@ func (s *stream) chunk(r *Response, yield func(fantasy.Event, error) bool) bool 
 		return false
 	}
 	if b := r.PromptFeedback.BlockReason; b != "" {
-		s.err = &fantasy.Error{Kind: fantasy.ErrContentFilter, API: API, Code: b,
-			Message: cmp.Or(r.PromptFeedback.BlockReasonMessage, "prompt blocked: "+b)}
+		s.err = &fantasy.Error{
+			Kind: fantasy.ErrContentFilter, API: API, Code: b,
+			Message: cmp.Or(r.PromptFeedback.BlockReasonMessage, "prompt blocked: "+b),
+		}
 		return false
 	}
 	if s.capture {
@@ -188,7 +190,7 @@ func (s *stream) part(p *Part, yield func(fantasy.Event, error) bool) bool {
 		}
 		switch {
 		case p.FunctionCall != nil:
-			return s.call(p.FunctionCall, yield)
+			return s.call(p.FunctionCall)
 		case p.InlineData != nil:
 			return s.whole(&fantasy.Part{Kind: fantasy.PartFile, File: &fantasy.File{MediaType: p.InlineData.MimeType, Data: p.InlineData.Data}}, yield)
 		default:
@@ -297,7 +299,7 @@ func (s *stream) signature(sig []byte, yield func(fantasy.Event, error) bool) bo
 // is made up to pair the result: call_<n> by position in the response,
 // so recordings replay deterministically. Gemini ignores IDs it did not
 // issue, and the agent keeps IDs unique across steps.
-func (s *stream) call(f *FunctionCall, yield func(fantasy.Event, error) bool) bool {
+func (s *stream) call(f *FunctionCall) bool {
 	if f.Name == "" {
 		s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "function call without a name"}
 		return false

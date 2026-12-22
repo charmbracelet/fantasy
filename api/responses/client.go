@@ -97,7 +97,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, err)
 			return
 		}
-		defer resp.Body.Close()
+		defer resp.Body.Close() //nolint:errcheck // best effort
 		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: req.CaptureExtra}
 		src, reply, err := wire.Body(API, resp, c.Adapter.Events, true)
 		if err != nil {

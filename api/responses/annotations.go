@@ -21,7 +21,7 @@ func annotations(v jsontext.Value) []jsontext.Value { return jsonr.RawArray(v) }
 // empty slice as null must not erase them.
 func partAnnotations(ps []ContentPart) (out []jsontext.Value, carried bool) {
 	for i := range ps {
-		if jsontext.Value(ps[i].Annotations).Kind() == 'n' {
+		if ps[i].Annotations.Kind() == 'n' {
 			continue
 		}
 		if ps[i].Annotations != nil {
@@ -55,20 +55,20 @@ func annotation(a jsontext.Value, producer string) fantasy.Annotation {
 	}
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(a), jsontext.AllowDuplicateNames(true))
-	_ = jsonr.Object(d, &s, API, func(name []byte) (err error) {
+	_ = jsonr.Object(d, &s, API, func(name []byte) error {
 		switch string(name) {
 		case "type":
-			an.Type, err = jsonr.String(d, &s, API)
+			an.Type, _ = jsonr.String(d, &s, API)
 		case "url":
-			an.URL, err = jsonr.String(d, &s, API)
+			an.URL, _ = jsonr.String(d, &s, API)
 		case "title":
-			an.Title, err = jsonr.String(d, &s, API)
+			an.Title, _ = jsonr.String(d, &s, API)
 		case "start_index":
-			an.Start, err = index(d)
+			an.Start, _ = index(d)
 		case "end_index":
-			an.End, err = index(d)
+			an.End, _ = index(d)
 		default:
-			err = d.SkipValue()
+			_ = d.SkipValue()
 		}
 		// a is a complete JSON value, so an error is a member of a type
 		// this version does not expect (already consumed): the field keeps
@@ -87,7 +87,7 @@ func index(d *jsontext.Decoder) (int, error) {
 	}
 	n, err := jsonr.Int(d, API)
 	if err != nil {
-		return -1, nil
+		return -1, nil //nolint:nilerr // left unset; Raw has what was sent
 	}
 	return int(n), nil
 }

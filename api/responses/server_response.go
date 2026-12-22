@@ -75,7 +75,10 @@ func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) 
 	r.status, r.reason = replyStatus(resp.Finish, resp.Info.FinishRaw, cut)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 256+len(r.output))}}
 	e.reply(&r)
-	return e.B, e.Err
+	if e.Err != nil {
+		return nil, e.Err // the bytes so far are not JSON
+	}
+	return e.B, nil
 }
 
 // replyItem is part p as a finished output item; ok is false for a part
@@ -223,7 +226,8 @@ func (e *enc) serverUsage(u *Usage) {
 // EncodeError returns an OpenAI error reply: the HTTP status implied by
 // fantasy.KindOf, a header holding Retry-After when err says how long to
 // wait, and the body. The message and param of a *fantasy.Error are kept only
-// for a kind about the client's own request (wire.Public), and its code only
+// for a kind about the client's own request (an invalid request, a context
+// overflow, a content filter or rejected reasoning), and its code only
 // when a Responses client reads that kind from it, or when it is an
 // ErrInvalidRequest code of this API that names no other kind; otherwise the
 // code is the API's own for the kind, so an error of any upstream keeps its

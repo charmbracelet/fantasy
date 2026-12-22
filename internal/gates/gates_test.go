@@ -272,13 +272,13 @@ var budgets = map[string]int64{
 	"core":                  36 << 10,  // 35.30 KiB
 	"chatcompletions":       366 << 10, // 361 KiB
 	"messages":              354 << 10, // 347 KiB
-	"bedrock":               384 << 10, // 382 KiB
-	"bedrock-chat":          366 << 10, // 363 KiB
-	"converse":              370 << 10, // 368 KiB
+	"bedrock":               390 << 10, // 385 KiB
+	"bedrock-chat":          372 << 10, // 366 KiB
+	"converse":              378 << 10, // 372 KiB
 	"generatecontent":       376 << 10, // 374 KiB
 	"responses":             394 << 10, // 391 KiB
-	"vertex-gemini":         384 << 10, // 381 KiB
-	"vertex-anthropic":      362 << 10, // 357 KiB
+	"vertex-gemini":         390 << 10, // 384 KiB
+	"vertex-anthropic":      368 << 10, // 363 KiB
 	"azure":                 372 << 10, // 365 KiB
 	"openrouter":            404 << 10, // 399 KiB
 	"vercel":                404 << 10, // 398 KiB

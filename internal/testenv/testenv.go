@@ -71,7 +71,7 @@ func dotenv(name string) string {
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck // opened for reading
 	s := bufio.NewScanner(f)
 	for s.Scan() {
 		k, v, ok := strings.Cut(strings.TrimSpace(s.Text()), "=")

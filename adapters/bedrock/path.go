@@ -18,7 +18,7 @@ const anthropicVersion = "bedrock-2023-05-31"
 
 // EnvAPIKey holds a Bedrock API key; the AWS SDKs prefer it over SigV4.
 // Authorize with it as transport.Bearer(os.Getenv(EnvAPIKey)).
-const EnvAPIKey = "AWS_BEARER_TOKEN_BEDROCK"
+const EnvAPIKey = "AWS_BEARER_TOKEN_BEDROCK" //nolint:gosec // a variable name, not a credential
 
 // DefaultRegion is used when neither the caller nor the environment names one.
 const DefaultRegion = "us-east-1"
@@ -89,7 +89,7 @@ func validRegion(region string) bool {
 		return false
 	}
 	for i := 0; i < len(region); i++ {
-		if c := region[i]; !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-') {
+		if c := region[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 			return false
 		}
 	}

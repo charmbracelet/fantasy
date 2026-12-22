@@ -14,6 +14,7 @@ import (
 // ErrCanceled, which errors.Is with ErrCanceled does not.
 type ErrorKind uint8
 
+// The kinds of error.
 const (
 	ErrUnknown           ErrorKind = iota
 	ErrAuth                        // bad or missing credentials, or forbidden
@@ -123,7 +124,7 @@ func (e *Error) Retryable() bool {
 // first *Error in the chain that has one is reported, so the wrapper does
 // not hide a rate limit or a canceled call.
 func KindOf(err error) ErrorKind {
-	var kind ErrorKind = ErrUnknown
+	kind := ErrUnknown
 	var known bool
 	var canceled bool
 	eachError(err, func(e error) bool {

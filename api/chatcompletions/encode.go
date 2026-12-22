@@ -60,13 +60,6 @@ func encode(r *Request, ec *fantasy.EncodeCache) (pooled, error) {
 	return pooled{b: eb}, nil
 }
 
-// appendRequest appends the JSON encoding of r to dst.
-func appendRequest(dst []byte, r *Request) ([]byte, error) {
-	e := enc{Enc: jsonw.Enc{B: dst}}
-	e.request(r)
-	return e.B, e.Err
-}
-
 // enc is the shared kit with this package's writers on top. c, when set,
 // writes the messages and tools lists from a fantasy.EncodeCache.
 type enc struct {

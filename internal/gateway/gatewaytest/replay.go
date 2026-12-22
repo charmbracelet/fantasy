@@ -216,8 +216,10 @@ func toolResults(t testing.TB, resp *fantasy.Response, next *chatcompletions.Req
 		if i < 0 {
 			t.Fatalf("no recorded result for call %s", c.ID)
 		}
-		out.Parts = append(out.Parts, fantasy.ToolResultPart(fantasy.ToolResult{CallID: c.ID, Name: c.Name,
-			Parts: []fantasy.Part{fantasy.TextPart(next.Messages[i].Content.String())}}))
+		out.Parts = append(out.Parts, fantasy.ToolResultPart(fantasy.ToolResult{
+			CallID: c.ID, Name: c.Name,
+			Parts: []fantasy.Part{fantasy.TextPart(next.Messages[i].Content.String())},
+		}))
 	}
 	return out
 }

@@ -159,7 +159,7 @@ func writePrefixCode(w *bitWriter, hist []uint32, alphabetBits uint, p *prefixCo
 	for s, c := range hist {
 		if c > 0 {
 			if n < 4 {
-				used[n] = s
+				used[n] = s //nolint:gosec // n < len(used) here
 			}
 			n++
 		}

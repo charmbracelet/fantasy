@@ -249,6 +249,7 @@ func decodeToolInput(raw jsontext.Value, shape *jsonshape.Shape, out any) error 
 // Verdict is a Policy's answer.
 type Verdict uint8
 
+// The verdicts.
 const (
 	Deny Verdict = iota // the model sees Reason as an error result; zero denies
 	Allow

@@ -19,13 +19,15 @@ type capture struct{ bodies [][]byte }
 
 func (c *capture) RoundTrip(r *http.Request) (*http.Response, error) {
 	b, err := io.ReadAll(r.Body)
-	r.Body.Close()
+	_ = r.Body.Close()
 	if err != nil {
 		return nil, err
 	}
 	c.bodies = append(c.bodies, b)
-	return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}},
-		Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+	return &http.Response{
+		StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(`{}`)), Request: r,
+	}, nil
 }
 
 // Session checks a client end to end over a growing agent session (the
@@ -43,7 +45,7 @@ func Session(t *testing.T, model string, newClient func(*http.Client) fantasy.Mo
 	}
 	send := func(req *fantasy.Request) []byte {
 		n := len(cp.bodies)
-		for range m.Stream(context.Background(), req) {
+		for range m.Stream(context.Background(), req) { //nolint:errcheck // only the request sent matters
 		}
 		if len(cp.bodies) != n+1 {
 			t.Fatalf("%d requests posted, want 1", len(cp.bodies)-n)

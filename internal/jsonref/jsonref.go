@@ -5,17 +5,18 @@ package jsonref
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"math/big"
-
-	"encoding/json/jsontext"
 )
 
 // ErrFraction marks a document holding a number that is not a whole
 // number. Only whole numbers may be rewritten.
 var ErrFraction = errors.New("jsonref: fractional number")
 
+// WholeNumbers rewrites every number in data to its integer spelling. It
+// returns ErrFraction when a number is not a whole one.
 func WholeNumbers(data []byte) ([]byte, error) {
 	var out bytes.Buffer
 	dec := jsontext.NewDecoder(bytes.NewReader(data))

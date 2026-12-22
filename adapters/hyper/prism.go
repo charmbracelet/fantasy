@@ -15,7 +15,7 @@ const (
 	HeaderModelName     = "X-Prism-Model-Name"
 	HeaderEffortID      = "X-Prism-Model-Effort-Id"
 	HeaderEffortName    = "X-Prism-Model-Effort-Name"
-	HeaderCreditSavings = "X-Prism-Hypercredit-Savings"
+	HeaderCreditSavings = "X-Prism-Hypercredit-Savings" //nolint:gosec // a header name, not a credential
 	HeaderDollarSavings = "X-Prism-Dollar-Savings"
 )
 

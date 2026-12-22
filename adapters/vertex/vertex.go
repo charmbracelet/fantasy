@@ -100,7 +100,7 @@ func validLocation(location string) bool {
 		return false
 	}
 	for i := 0; i < len(location); i++ {
-		if c := location[i]; !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-') {
+		if c := location[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 			return false
 		}
 	}

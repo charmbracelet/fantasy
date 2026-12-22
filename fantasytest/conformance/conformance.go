@@ -38,7 +38,7 @@ const (
 	ScenarioStructuredOutput  = "structured_output"
 	ScenarioStopSequences     = "stop_sequences"
 	ScenarioMaxTokens         = "max_tokens"
-	ScenarioMaxTokensTool     = "max_tokens_tool"
+	ScenarioMaxTokensTool     = "max_tokens_tool" //nolint:gosec // a scenario name, not a credential
 	ScenarioErrorAuth         = "error_auth"
 	ScenarioErrorUnknownModel = "error_unknown_model"
 
@@ -297,10 +297,10 @@ func (c *capture) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		var err error
 		if body, err = io.ReadAll(req.Body); err != nil {
-			req.Body.Close()
+			_ = req.Body.Close()
 			return nil, err
 		}
-		req.Body.Close()
+		_ = req.Body.Close()
 		req.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	c.mu.Lock()

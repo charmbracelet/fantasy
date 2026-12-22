@@ -37,6 +37,7 @@ type Model interface {
 // ModelFunc adapts a function to Model.
 type ModelFunc func(ctx context.Context, req *Request) iter.Seq2[Event, error]
 
+// Stream calls f.
 func (f ModelFunc) Stream(ctx context.Context, req *Request) iter.Seq2[Event, error] {
 	return f(ctx, req)
 }

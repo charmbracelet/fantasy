@@ -19,10 +19,10 @@
 //
 // A constructor's region may be empty: it is then the Authorizer's signing
 // region when the Authorizer exposes one, as awsauth.Auth does, else
-// AWS_REGION, then AWS_DEFAULT_REGION, then us-east-1 (regionOf in
-// path.go). An explicit region must match the region the Authorizer signs
-// for: the request goes to region's host while the signature covers the
-// Authorizer's region, and Bedrock rejects the mismatch.
+// AWS_REGION, then AWS_DEFAULT_REGION, then us-east-1. An explicit region
+// must match the region the Authorizer signs for: the request goes to
+// region's host while the signature covers the Authorizer's region, and
+// Bedrock rejects the mismatch.
 package bedrock
 
 import (

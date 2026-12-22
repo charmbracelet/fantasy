@@ -110,7 +110,7 @@ func TestServerStreamProviderPartEndNilProvider(t *testing.T) {
 	e := NewStreamEncoder(io.Discard, StreamOptions{Model: "gpt-x"})
 	producer := fantasy.ProducerOf("responses", "gpt-x")
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider,
-		Provider: &fantasy.Provider{Producer: producer, Type: "web_search_call", Data: jsontext.Value(`{"type":"web_search_call","id":"ws_1","status":"completed"}`)}}}); err != nil {
+		Provider: &fantasy.ProviderBlock{Producer: producer, Type: "web_search_call", Data: jsontext.Value(`{"type":"web_search_call","id":"ws_1","status":"completed"}`)}}}); err != nil {
 		t.Fatal(err)
 	}
 	err := e.Event(fantasy.Event{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider}})

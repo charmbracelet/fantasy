@@ -33,7 +33,7 @@ func run(t *testing.T, body string) (*fantasy.Response, []fantasy.Event, error) 
 	return runCapture(t, body, false)
 }
 
-// runCapture is run with Options.CaptureExtra set as given.
+// runCapture is run with Request.CaptureExtra set as given.
 func runCapture(t *testing.T, body string, capture bool) (*fantasy.Response, []fantasy.Event, error) {
 	t.Helper()
 	s := &stream{model: "m", header: http.Header{}, capture: capture}

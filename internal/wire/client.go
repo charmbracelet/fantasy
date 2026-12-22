@@ -42,7 +42,7 @@ func HTTPError(api string, custom func(*transport.StatusError) error, classify f
 			// A wrapped *fantasy.Error is honoured as it is; a typed nil
 			// counts as nil, even first in a joined chain, and falls
 			// through to the default.
-			if w := transport.ErrorWrapper(e); w != nil {
+			if w := errorWrapper(e); w != nil {
 				return w
 			}
 			fe := classify(se)
@@ -51,6 +51,41 @@ func HTTPError(api string, custom func(*transport.StatusError) error, classify f
 		}
 	}
 	return classify(se)
+}
+
+// errorWrapper returns the error in err's tree that carries the first
+// non-nil *fantasy.Error, or nil when there is none: err itself when
+// errors.AsType finds a non-nil one in it. errors.AsType stops at the first
+// *fantasy.Error even when it is a typed nil, which hides a real one behind
+// it, as in errors.Join((*fantasy.Error)(nil), quota); then the part of the
+// tree that wraps the real one is returned instead, so HTTPError keeps the
+// adapter's classification. A typed nil alone is no error: a caller reading Kind or Cause from the result of errors.AsType
+// would dereference a nil pointer.
+func errorWrapper(err error) error {
+	if err == nil {
+		return nil
+	}
+	if fe, ok := err.(*fantasy.Error); ok {
+		if fe != nil {
+			return err
+		}
+		return nil
+	}
+	if fe, ok := errors.AsType[*fantasy.Error](err); ok && fe != nil {
+		return err
+	}
+	// The first *fantasy.Error in err is a typed nil: look past it.
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, c := range e.Unwrap() {
+			if w := errorWrapper(c); w != nil {
+				return w
+			}
+		}
+	case interface{ Unwrap() error }:
+		return errorWrapper(e.Unwrap())
+	}
+	return nil
 }
 
 // PrepareError reports a failed Adapter.Prepare: an error that is already

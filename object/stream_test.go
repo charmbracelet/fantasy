@@ -347,7 +347,7 @@ func TestStreamRetryAndFallback(t *testing.T) {
 	t.Run("retry restarts the partials", func(t *testing.T) {
 		bad := streamTurn(chunks(`{"name":"A","age":1}`, 5), "", fantasy.FinishStop)
 		good := streamTurn(chunks(profileJSON, 12), "", fantasy.FinishStop)
-		s := Stream[profile](t.Context(), newFake(bad, good), Call{Request: template(), Mode: ModeNative, Attempts: 2})
+		s := Stream[profile](t.Context(), newFake(bad, good), Call{Request: template(), Mode: ModeNative, Retries: 1})
 		starts, partials := 0, 0
 		for ev, err := range s.Events() {
 			if err != nil {
@@ -366,7 +366,7 @@ func TestStreamRetryAndFallback(t *testing.T) {
 	t.Run("partials of the second attempt start from the empty object", func(t *testing.T) {
 		bad := streamTurn(chunks(`{"name":"Ann"}`, 100), "", fantasy.FinishStop)
 		good := streamTurn(chunks(profileJSON, 1000), "", fantasy.FinishStop)
-		s := Stream[profile](t.Context(), newFake(bad, good), Call{Request: template(), Mode: ModeNative, Attempts: 2})
+		s := Stream[profile](t.Context(), newFake(bad, good), Call{Request: template(), Mode: ModeNative, Retries: 1})
 		var names []string
 		for p, err := range s.Partial() {
 			if err != nil {
@@ -476,7 +476,7 @@ func TestStreamContextCancel(t *testing.T) {
 func TestStreamResultMatchesGenerate(t *testing.T) {
 	for _, reply := range []string{aliceJSON, `{"name":"A"}`, "```\n" + aliceJSON + "\n```", "nope", `{"name":"A","age":1,"city":"P","x":1}`, `{"name":"A","age":1,"city":"P"} {`} {
 		for _, mode := range []Mode{ModeNative, ModeText, ModeAuto} {
-			c := Call{Request: template(), Mode: mode, Attempts: 2}
+			c := Call{Request: template(), Mode: mode, Retries: 1}
 			g, gerr := Generate[person](t.Context(), newFake(textTurn(reply), textTurn(reply), textTurn(reply), textTurn(reply)), c)
 			r, rerr := Stream[person](t.Context(), newFake(streamTurn(chunks(reply, 3), "", fantasy.FinishStop), streamTurn(chunks(reply, 3), "", fantasy.FinishStop), streamTurn(chunks(reply, 3), "", fantasy.FinishStop), streamTurn(chunks(reply, 3), "", fantasy.FinishStop)), c).Result()
 			if (g == nil) != (r == nil) || (gerr == nil) != (rerr == nil) {

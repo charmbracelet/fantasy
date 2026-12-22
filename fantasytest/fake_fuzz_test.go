@@ -23,7 +23,9 @@ func fuzzPool() []poolPart {
 	reasoning := func(r *fantasy.Reasoning) fantasy.Part {
 		return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: r}
 	}
-	provider := func(p *fantasy.Provider) fantasy.Part { return fantasy.Part{Kind: fantasy.PartProvider, Provider: p} }
+	provider := func(p *fantasy.ProviderBlock) fantasy.Part {
+		return fantasy.Part{Kind: fantasy.PartProvider, Provider: p}
+	}
 	return []poolPart{
 		{"text", fantasy.TextPart("héllo wörld"), false},
 		{"text-empty", fantasy.TextPart(""), false},
@@ -49,11 +51,11 @@ func fuzzPool() []poolPart {
 		{"invalid-openquote", tc(fantasy.ToolCall{ID: "c", Name: "n", Input: jsontext.Value(`"abc`), Invalid: true}), false},
 		{"invalid-wsquote", tc(fantasy.ToolCall{ID: "c", Name: "n", Input: jsontext.Value(` "abc`), Invalid: true}), false},
 		{"invalid-badutf8", tc(fantasy.ToolCall{ID: "c", Name: "n", Input: jsontext.Value("{\"a\":\"\xff"), Invalid: true}), true},
-		{"provider", provider(&fantasy.Provider{Type: "x", Data: jsontext.Value(`{}`)}), false},
+		{"provider", provider(&fantasy.ProviderBlock{Type: "x", Data: jsontext.Value(`{}`)}), false},
 		{"provider-nil", fantasy.Part{Kind: fantasy.PartProvider}, true},
-		{"provider-nodata", provider(&fantasy.Provider{Type: "x"}), true},
-		{"provider-notype", provider(&fantasy.Provider{Data: jsontext.Value(`{}`)}), true},
-		{"provider-foreign", provider(&fantasy.Provider{Type: "x", Data: jsontext.Value(`{}`), Producer: "other:m"}), true},
+		{"provider-nodata", provider(&fantasy.ProviderBlock{Type: "x"}), true},
+		{"provider-notype", provider(&fantasy.ProviderBlock{Data: jsontext.Value(`{}`)}), true},
+		{"provider-foreign", provider(&fantasy.ProviderBlock{Type: "x", Data: jsontext.Value(`{}`), Producer: "other:m"}), true},
 		{"file", fantasy.FilePart("image/png", []byte{1, 2}), false},
 		{"toolresult", fantasy.ToolResultPart(fantasy.ToolResult{CallID: "c"}), false},
 		{"zero", fantasy.Part{}, true},

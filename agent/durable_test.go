@@ -88,8 +88,8 @@ func TestDurableLoop(t *testing.T) {
 	db := save(s)
 
 	s = load(db)
-	b := a.RunTools(t.Context(), s.Pending, nil)
-	if len(b.Results) != 2 || len(b.Pending) != 1 {
+	b, err := a.RunTools(t.Context(), s.Pending, nil)
+	if err != nil || len(b.Results) != 2 || len(b.Pending) != 1 {
 		t.Fatalf("batch %+v", b)
 	}
 	if err := s.Apply(b); err != nil {

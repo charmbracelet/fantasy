@@ -18,7 +18,7 @@ import (
 // go test -tags live -run Conformance ./api/generatecontent.
 func TestConformance(t *testing.T) {
 	testenv.Live(t)
-	conformance.Conformance(t, conformance.Target{
+	conformance.Run(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/gemini",
 		API:   generatecontent.API,
 		Model: "gemini-3.1-flash-lite",

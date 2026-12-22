@@ -94,11 +94,11 @@ func TestConvertOptions(t *testing.T) {
 		System:     []fantasy.Part{fantasy.TextPart("a"), fantasy.TextPart("b")},
 		ToolChoice: fantasy.ToolChoice{Mode: fantasy.ToolNamed, Name: "f"},
 		Tools:      []fantasy.ToolSpec{{Name: "f"}},
-		Messages:   []fantasy.Message{fantasy.User("hi")},
-		Extra:      map[string]jsontext.Value{"truncation": jsontext.Value(`"auto"`), "store": jsontext.Value(`true`)},
+		Messages:   []fantasy.Message{fantasy.User("hi")}, ParallelToolCalls: &no,
+		Extra: map[string]jsontext.Value{"truncation": jsontext.Value(`"auto"`), "store": jsontext.Value(`true`)},
 	}
 	got := encodeJSON(t, r, &Options{
-		SystemRole: "developer", StrictTools: &yes, ParallelToolCalls: &no, User: "u", SafetyIdentifier: "s",
+		SystemRole: "developer", StrictTools: &yes, User: "u", SafetyIdentifier: "s",
 		PromptCacheKey: "k", ServiceTier: "flex", Effort: "minimal", Verbosity: "low", MaxToolCalls: 2,
 		Tools: []Tool{{Type: "web_search", Extra: map[string]jsontext.Value{"search_context_size": jsontext.Value(`"low"`)}}},
 	})
@@ -233,7 +233,7 @@ func TestRequestRoundTrip(t *testing.T) {
 // level cannot fall through to the default unnoticed.
 func TestEffortScale(t *testing.T) {
 	want := map[fantasy.Effort]string{
-		fantasy.EffortDefault: "",
+		fantasy.EffortAuto:    "",
 		fantasy.EffortNone:    "none",
 		fantasy.EffortMinimal: "minimal",
 		fantasy.EffortLow:     "low",
@@ -242,7 +242,7 @@ func TestEffortScale(t *testing.T) {
 		fantasy.EffortXHigh:   "xhigh",
 		fantasy.EffortMax:     "xhigh",
 	}
-	for e := fantasy.EffortDefault; e <= fantasy.EffortMax; e++ {
+	for e := fantasy.EffortAuto; e <= fantasy.EffortMax; e++ {
 		w, ok := want[e]
 		if !ok {
 			t.Fatalf("effort %d has no expectation", e)

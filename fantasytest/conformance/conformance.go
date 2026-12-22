@@ -42,7 +42,7 @@ const (
 	ScenarioErrorAuth         = "error_auth"
 	ScenarioErrorUnknownModel = "error_unknown_model"
 
-	// ScenarioCitations is opt-in: Conformance runs it only for a Target
+	// ScenarioCitations is opt-in: Run runs it only for a Target
 	// that lists it in OptIn, since it needs Target.WebSearch and a model
 	// that cites its sources. Scenarios added after v2's fixed set are
 	// opt-in the same way.
@@ -133,7 +133,8 @@ const (
 	ReasoningText
 )
 
-func Conformance(t *testing.T, tg Target) {
+// Run runs every scenario tg does not skip against it, each as a subtest.
+func Run(t *testing.T, tg Target) {
 	t.Helper()
 	scs := scenarios()
 	validate(t, &tg, scs)

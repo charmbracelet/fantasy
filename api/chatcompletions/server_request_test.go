@@ -42,7 +42,7 @@ func TestDecodeRequest(t *testing.T) {
 		t.Errorf("Extra = %v", r.Extra)
 	}
 	o, ok := fantasy.OptionFor[*Options](r)
-	if !ok || !o.MaxCompletionTokens || o.ParallelToolCalls == nil || *o.ParallelToolCalls || o.StrictTools == nil || !*o.StrictTools {
+	if !ok || !o.MaxCompletionTokens || r.ParallelToolCalls == nil || *r.ParallelToolCalls || o.StrictTools == nil || !*o.StrictTools {
 		t.Fatalf("options: %+v, %v", o, ok)
 	}
 	if r.ToolChoice.Mode != fantasy.ToolNamed || r.ToolChoice.Name != "f" || len(r.Tools) != 1 || r.Tools[0].Name != "f" {
@@ -238,7 +238,7 @@ func TestDecodeRequestNullAndBadScalars(t *testing.T) {
 		t.Fatalf("null scalars became pointers: %v %v", r.Temperature, r.TopP)
 	}
 	o, ok := fantasy.OptionFor[*Options](r)
-	if !ok || o.ParallelToolCalls != nil || o.MaxCompletionTokens {
+	if !ok || r.ParallelToolCalls != nil || o.MaxCompletionTokens {
 		t.Fatalf("null options: %+v", o)
 	}
 	wire, err := NewRequest(r, nil)

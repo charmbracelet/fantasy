@@ -46,7 +46,8 @@ func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
 //     empty the one EventStart reports. Provider parts have a Type and
 //     valid JSON Data. EventUsage carries Usage. Annotations, on text
 //     parts, have a Type, valid JSON Raw and this model's Producer.
-//  7. EventFinish is last and appears once, after every part has ended.
+//  7. EventFinish is last and appears once, after every part has ended,
+//     and its Finish is set.
 //  8. An error ends the stream: nothing follows it, and no EventFinish
 //     precedes it. Errors are *fantasy.Error. Anything that follows an
 //     error or EventFinish is reported once, however many items there are.
@@ -223,6 +224,9 @@ func (c *contract) add(ev fantasy.Event, err error) {
 		}
 	case fantasy.EventFinish:
 		c.finish = true
+		if ev.Finish == 0 {
+			c.fail("EventFinish without a Finish")
+		}
 		if len(c.open) > 0 {
 			c.fail("finish with %d parts still open", len(c.open))
 		}

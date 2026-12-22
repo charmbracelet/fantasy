@@ -172,8 +172,7 @@ func TestResponseExtraResponses(t *testing.T) {
 
 // TestResponsesCaptureExtraOff: with CaptureExtra off (the default), a
 // response carrying unmodeled members yields no ResponseInfo.Extra and the
-// same events as the capture-on decode; the flag works from Options on the
-// request and on the client.
+// same events as the capture-on decode.
 func TestResponsesCaptureExtraOff(t *testing.T) {
 	stream := sseBody(
 		`{"type":"response.created","response":{"id":"resp_1","model":"m","status":"in_progress","background":false,"service_tier":"flex","metadata":{"trace":"t"}}}`,
@@ -185,29 +184,18 @@ func TestResponsesCaptureExtraOff(t *testing.T) {
 		{"reply", "application/json", reply},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Request Options on the stream path, client Options on the reply path.
-			off := responsesEvents(t, tc.ctype, tc.body, nil, nil)
-			var on []fantasy.Event
-			if tc.name == "reply" {
-				on = responsesEvents(t, tc.ctype, tc.body, nil, &Options{CaptureExtra: true})
-			} else {
-				on = responsesEvents(t, tc.ctype, tc.body, &Options{CaptureExtra: true}, nil)
-			}
+			off := responsesEvents(t, tc.ctype, tc.body, false)
+			on := responsesEvents(t, tc.ctype, tc.body, true)
 			checkCaptureExtraOff(t, off, on)
 		})
 	}
 }
 
-func responsesEvents(t *testing.T, ctype, body string, reqOpts, clientOpts *Options) []fantasy.Event {
+func responsesEvents(t *testing.T, ctype, body string, capture bool) []fantasy.Event {
 	t.Helper()
 	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: fixed{body: body, ct: ctype}}}}
-	if clientOpts != nil {
-		c.Options = *clientOpts
-	}
 	req := &fantasy.Request{Model: "m", MaxTokens: 16, Messages: []fantasy.Message{fantasy.User("hi")}}
-	if reqOpts != nil {
-		req.Options = []fantasy.Option{reqOpts}
-	}
+	req.CaptureExtra = capture
 	var evs []fantasy.Event
 	for ev, err := range c.Stream(t.Context(), req) {
 		if err != nil {

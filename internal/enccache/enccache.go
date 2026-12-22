@@ -25,6 +25,7 @@ import (
 	"maps"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/encstate"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -32,9 +33,9 @@ import (
 // with when ec is free: state is nil and unlock nil when there is no cache,
 // it is in use, or its state belongs to another encoder, and the encoder
 // then writes without it. unlock, when non-nil, must be deferred.
-func Get(p *jsonw.Pool, ec *fantasy.EncodeCache) (b *jsonw.Buffer, state any, unlock func()) {
+func Get(p *jsonw.Pool, ec *fantasy.EncodeCache) (b *jsonw.Buffer, state encstate.State, unlock func()) {
 	b = p.Get()
-	if st, unlock, ok := ec.Lock(); ok {
+	if st, unlock, ok := (*encstate.Cache)(ec).Lock(); ok {
 		return b, st, unlock
 	}
 	return b, nil, nil

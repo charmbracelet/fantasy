@@ -470,7 +470,7 @@ func (d *requestDecoder) topK(where string) {
 }
 
 // decodeEffort maps a reasoning level to an effort; a level the client
-// would spell differently (see effortLevel) maps to EffortDefault, which
+// would spell differently (see effortLevel) maps to EffortAuto, which
 // the callers refuse.
 func decodeEffort(level string) fantasy.Effort {
 	e, _ := reqdec.ParseEffort(level)

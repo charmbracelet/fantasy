@@ -676,7 +676,7 @@ func TestRoundTripSignatureEdges(t *testing.T) {
 	// A pending signature before a provider part is not lost.
 	w, _ := NewRequest(&fantasy.Request{Model: "gemini-3-flash", Messages: []fantasy.Message{{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
 		{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Signature: sigA, Producer: "generatecontent:gemini-3-flash"}},
-		{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: "generatecontent:gemini-3-flash", Type: "executableCode", Data: jsontext.Value(`{"executableCode":{"code":"1"}}`)}},
+		{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: "generatecontent:gemini-3-flash", Type: "executableCode", Data: jsontext.Value(`{"executableCode":{"code":"1"}}`)}},
 	}}}}, nil)
 	body, release, _ := encode(w, nil)
 	defer release()

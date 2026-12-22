@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // defaultMaxTokens is sent with Claude thinking when the request sets no
@@ -24,11 +25,6 @@ type Options struct {
 	// There is no additionalModelResponseFieldPaths: fantasy events have
 	// no slot for the fields it returns.
 	AdditionalModelRequestFields map[string]jsontext.Value
-	// CaptureExtra copies response-level members that no typed field carries
-	// into ResponseInfo.Extra. It is off by default because every response
-	// that reports such members costs allocations to capture them; set it
-	// when the caller wants those members.
-	CaptureExtra bool
 }
 
 func (*Options) API() string { return API }
@@ -166,6 +162,9 @@ func options(r *fantasy.Request, defaults *Options) *Options {
 // the zero PartKind (names this version could not decode) are skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	opts = options(r, opts)
+	if err := wire.CheckReasoning(API, r); err != nil {
+		return nil, err
+	}
 	w := &Request{ModelID: r.Model, Extra: maps.Clone(r.Extra)}
 	fam := familyOf(r.Model)
 	ic := InferenceConfig{MaxTokens: r.MaxTokens, Temperature: r.Temperature, TopP: r.TopP, StopSequences: r.Stop}

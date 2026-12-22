@@ -46,8 +46,6 @@ type Options struct {
 	StrictTools *bool
 	// StrictOutput sets text.format.strict for Request.Output when non-nil.
 	StrictOutput *bool
-	// ParallelToolCalls sets parallel_tool_calls when non-nil.
-	ParallelToolCalls *bool
 	// MaxToolCalls caps built-in tool calls in one response.
 	MaxToolCalls int
 	// User identifies the end user (user); OpenAI now prefers
@@ -65,11 +63,6 @@ type Options struct {
 	// Tools are sent verbatim after the request's function tools: built-in
 	// tools such as {Type: "web_search"}.
 	Tools []Tool
-	// CaptureExtra copies response-level members that no typed field carries
-	// into ResponseInfo.Extra. It is off by default because every response
-	// that reports such members costs allocations to capture them; set it
-	// when the caller wants those members.
-	CaptureExtra bool
 }
 
 func (*Options) API() string { return API }
@@ -90,6 +83,9 @@ func options(r *fantasy.Request, defaults *Options) *Options {
 // version could not decode) are skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	opts = options(r, opts)
+	if err := wire.CheckReasoning(API, r); err != nil {
+		return nil, err
+	}
 	if len(r.Stop) > 0 {
 		return nil, invalid("stop", "the Responses API has no stop sequences")
 	}
@@ -110,7 +106,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 		MaxToolCalls:       opts.MaxToolCalls,
 		Temperature:        r.Temperature,
 		TopP:               r.TopP,
-		ParallelToolCalls:  opts.ParallelToolCalls,
+		ParallelToolCalls:  r.ParallelToolCalls,
 		Store:              &store,
 		PreviousResponseID: opts.PreviousResponseID,
 		User:               opts.User,

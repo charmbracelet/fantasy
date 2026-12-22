@@ -73,6 +73,6 @@ func TestConverseConformance(t *testing.T) {
 		}),
 	} {
 		tg.Key = testenv.LiveKey(t, "FANTASY_BEDROCK_API_KEY")
-		t.Run(filepath.Base(tg.Dir), func(t *testing.T) { conformance.Conformance(t, tg) })
+		t.Run(filepath.Base(tg.Dir), func(t *testing.T) { conformance.Run(t, tg) })
 	}
 }

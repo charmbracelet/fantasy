@@ -64,7 +64,9 @@ func New(apiKey string) *chatcompletions.Client {
 
 // Adapter returns the Hyper hooks, for clients built by hand: the path
 // under /v1 and the effort mapping below.
-func Adapter() chatcompletions.Adapter { return chatcompletions.Adapter{Prepare: prepare} }
+func Adapter() chatcompletions.Adapter {
+	return chatcompletions.Adapter{Name: Name, Prepare: prepare}
+}
 
 // efforts maps chatcompletions effort strings onto Hyper's levels. Hyper
 // answers 200 to minimal and medium too, but advertises only these.

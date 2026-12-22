@@ -40,6 +40,9 @@ type Call struct {
 // Adapter retargets the client at a host that speaks this API's payloads
 // with a different path, body, framing or errors.
 type Adapter struct {
+	// Name is the provider's name ("openrouter", "bedrock"), which
+	// Describe reports as Description.Provider. It changes nothing sent.
+	Name string
 	// Prepare may edit the Call before the body is encoded. An error that
 	// is not a *fantasy.Error is reported as ErrInvalidRequest.
 	Prepare func(ctx context.Context, c *Call) error
@@ -80,7 +83,7 @@ var (
 
 // Describe implements fantasy.Describer.
 func (c *Client) Describe() fantasy.Description {
-	return fantasy.Description{API: API, BaseURL: c.Transport.BaseURL}
+	return fantasy.Description{Provider: c.Adapter.Name, API: API, BaseURL: c.Transport.BaseURL}
 }
 
 // Stream sends req and streams the reply. Nothing happens until the
@@ -93,8 +96,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			return
 		}
 		defer resp.Body.Close()
-		opts := options(req, &c.Options)
-		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: opts.CaptureExtra}
+		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: req.CaptureExtra}
 		// Only an event stream, or a body that opens like one (wire.Framing),
 		// is read as SSE; any other is one JSON reply, so a text/plain or
 		// text/html answer is quoted, not misread as an empty stream.
@@ -135,7 +137,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	tc := c.Transport
 	h := make(http.Header, 1+len(tc.Header)+len(req.Header))
 	h.Set("Accept", "text/event-stream")
-	transport.MergeHeader(h, tc.Header, req.Header)
+	wire.MergeHeader(h, tc.Header, req.Header)
 	call := Call{Src: req, Request: w, Header: h, Path: DefaultPath}
 	if c.Adapter.Prepare != nil {
 		if err := c.Adapter.Prepare(ctx, &call); err != nil {
@@ -146,7 +148,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if err != nil {
 		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
 	}
-	resp, err := c.Transport.PostPrepared(ctx, API, call.Path, body, call.Header, release)
+	resp, err := c.Transport.Post(ctx, API, call.Path, body, call.Header, release)
 	if err != nil {
 		return nil, c.httpError(err)
 	}
@@ -160,7 +162,7 @@ func (c *Client) httpError(err error) error {
 
 // decodeReply reads a whole non-streamed reply; a truncated body is
 // reported as a network error, as it usually is one. capture is
-// Options.CaptureExtra: it adds ResponseInfo.Extra capture to the reply.
+// Request.CaptureExtra: it adds ResponseInfo.Extra capture to the reply.
 func decodeReply(body io.Reader, capture bool) (*Response, error) {
 	h := &wire.Head{R: body}
 	d := jsontext.NewDecoder(h, jsontext.AllowDuplicateNames(true))

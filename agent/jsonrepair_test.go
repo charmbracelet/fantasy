@@ -33,8 +33,8 @@ func TestJSONRepairHook(t *testing.T) {
 				call.Invalid = true
 			}
 			a := &agent.Agent{Tools: []agent.Tool{read}, Repair: jsonrepair.Tool}
-			b := a.RunTools(t.Context(), []fantasy.ToolCall{call}, func(agent.Event) bool { return true })
-			if got != "a.go" || len(b.Results) != 1 || b.Results[0].IsError {
+			b, err := a.RunTools(t.Context(), []fantasy.ToolCall{call}, func(agent.Event) bool { return true })
+			if err != nil || got != "a.go" || len(b.Results) != 1 || b.Results[0].IsError {
 				t.Fatalf("tool saw %q, results %+v", got, b.Results)
 			}
 		})

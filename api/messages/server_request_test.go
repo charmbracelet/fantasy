@@ -97,8 +97,8 @@ func TestDecodeRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o, _ := fantasy.OptionFor[*Options](req); o.ParallelToolCalls == nil || *o.ParallelToolCalls {
-		t.Errorf("disable_parallel_tool_use did not reach Options: %+v", o)
+	if p := req.ParallelToolCalls; p == nil || *p {
+		t.Errorf("disable_parallel_tool_use did not reach the request: %v", p)
 	}
 }
 
@@ -279,7 +279,7 @@ func TestDecodeRequestRejects(t *testing.T) {
 // thinking on is the API default and is left out by the client encoder,
 // which drops samplers with thinking.
 var serverRequestLosses = map[string]string{
-	"disable_parallel_tool_use": "tool_choice.disable_parallel_tool_use false is the API default and has no carrier: Options.ParallelToolCalls nil and true both leave it unset",
+	"disable_parallel_tool_use": "tool_choice.disable_parallel_tool_use false is the API default and has no carrier: Request.ParallelToolCalls nil and true both leave it unset",
 }
 
 func serverRequestLoss(diff string) string {

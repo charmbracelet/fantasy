@@ -8,7 +8,7 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// Name names this adapter, as Description and logs may want it; errors
+// Name names this adapter, as fantasy.Describe reports it; errors
 // report the wire API instead.
 const Name = "bedrock"
 

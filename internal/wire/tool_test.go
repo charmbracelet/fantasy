@@ -145,7 +145,7 @@ func (*optionType) API() string { return "x" }
 
 func TestOpenAIEffort(t *testing.T) {
 	for e, w := range map[fantasy.Effort]string{
-		fantasy.EffortDefault: "",
+		fantasy.EffortAuto:    "",
 		fantasy.EffortNone:    "none",
 		fantasy.EffortMinimal: "minimal",
 		fantasy.EffortLow:     "low",
@@ -162,7 +162,7 @@ func TestOpenAIEffort(t *testing.T) {
 
 func TestAnthropicBudget(t *testing.T) {
 	for e, w := range map[fantasy.Effort]int{
-		fantasy.EffortDefault: 8192,
+		fantasy.EffortAuto:    8192,
 		fantasy.EffortNone:    8192,
 		fantasy.EffortMinimal: MinThinkingBudget,
 		fantasy.EffortLow:     2048,

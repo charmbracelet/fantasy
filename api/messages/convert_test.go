@@ -180,7 +180,7 @@ func TestToolChoiceCacheExtra(t *testing.T) {
 		{fantasy.ToolChoice{Mode: fantasy.ToolRequired}, `{"disable_parallel_tool_use":true,"type":"any"}`},
 		{fantasy.ToolChoice{Mode: fantasy.ToolNamed, Name: "t"}, `{"disable_parallel_tool_use":true,"name":"t","type":"tool"}`},
 	} {
-		w, _ := NewRequest(&fantasy.Request{Tools: tools, ToolChoice: c.choice, Options: []fantasy.Option{&Options{ParallelToolCalls: new(false)}}}, nil)
+		w, _ := NewRequest(&fantasy.Request{Tools: tools, ToolChoice: c.choice, ParallelToolCalls: new(false)}, nil)
 		body, release, _ := encode(w, nil)
 		var m map[string]jsontext.Value
 		json.Unmarshal(body, &m)
@@ -245,7 +245,7 @@ func TestInvalidUTF8ToolOutput(t *testing.T) {
 func TestProviderReplay(t *testing.T) {
 	block := jsontext.Value(`{"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","url":"u","encrypted_content":"e"}]}`)
 	part := func(producer string, cache bool) fantasy.Part {
-		p := fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "web_search_tool_result", Data: block}}
+		p := fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: "web_search_tool_result", Data: block}}
 		if cache {
 			p.Cache = &fantasy.CacheHint{}
 		}
@@ -406,7 +406,7 @@ func TestEncodeMatchesMarshal(t *testing.T) {
 // level cannot fall through to the default unnoticed.
 func TestEffortScale(t *testing.T) {
 	want := map[fantasy.Effort]string{
-		fantasy.EffortDefault: "8192 ",
+		fantasy.EffortAuto:    "8192 ",
 		fantasy.EffortNone:    "8192 ",
 		fantasy.EffortMinimal: "1024 low",
 		fantasy.EffortLow:     "2048 low",
@@ -415,7 +415,7 @@ func TestEffortScale(t *testing.T) {
 		fantasy.EffortXHigh:   "24576 xhigh",
 		fantasy.EffortMax:     "32768 max",
 	}
-	for e := fantasy.EffortDefault; e <= fantasy.EffortMax; e++ {
+	for e := fantasy.EffortAuto; e <= fantasy.EffortMax; e++ {
 		w, ok := want[e]
 		if !ok {
 			t.Fatalf("effort %d has no expectation", e)

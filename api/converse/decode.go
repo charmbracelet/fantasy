@@ -35,7 +35,7 @@ func readBytes(d *jsontext.Decoder, scratch *[]byte) ([]byte, error) {
 
 // decode reads one event payload in a single pass, keeping the members the
 // client uses. Type is left as the caller set it. capture is
-// Options.CaptureExtra: it copies unmodeled members into infoExtra for
+// Request.CaptureExtra: it copies unmodeled members into infoExtra for
 // ResponseInfo.Extra; off skips them unread.
 func (e *wireEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 	typ := e.Type

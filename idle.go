@@ -11,37 +11,45 @@ import (
 // ErrIdleTimeout is the Cause of the Error WithIdleTimeout returns.
 var ErrIdleTimeout = errors.New("fantasy: stream idle timeout")
 
-// WithIdleTimeout ends a stream that goes silent: first bounds the wait
-// from the call to the first event, which can include prefill and
-// reasoning the API does not stream, and between bounds each gap after
-// that. Zero (or less) means no limit for that phase. Time the caller
-// spends handling an event does not count. Every event is a sign of life,
-// EventStart and EventUsage included.
+// IdleTimeout bounds how long a stream may be silent. Zero (or less) means
+// no limit for that phase.
+type IdleTimeout struct {
+	// First bounds the wait from the call to the first event, which can
+	// include prefill and reasoning the API does not stream.
+	First time.Duration
+	// Between bounds each gap after that.
+	Between time.Duration
+}
+
+// WithIdleTimeout ends a stream that is silent longer than t allows. Time
+// the caller spends handling an event does not count. Every event is a
+// sign of life, EventStart and EventUsage included.
 //
 // When a budget runs out it cancels the call's context and returns an
 // Error with Kind ErrTransient (a stalled connection usually is) and
 // Cause ErrIdleTimeout, so WithRetry retries it if no output was yielded.
-// List it after [WithRetry] so each attempt gets its own timer; [Wrap]
-// swaps the two when they are listed the other way.
+// That needs the timer inside the retries, one per attempt: with WithRetry,
+// set RetryPolicy.IdleTimeout instead of using this middleware, or list
+// this one after WithRetry.
 //
 // It relies on the model honoring ctx, as the api clients do.
 // EventKeepalive counts as activity, so a model that reports the API's
 // pings and SSE comments as keepalives stays alive through them. The
-// first event of any kind, keepalives included, ends the first budget;
-// between governs from then on. Keepalives a model drops do not count,
+// first event of any kind, keepalives included, ends the First budget;
+// Between governs from then on. Keepalives a model drops do not count,
 // and then the budgets must cover the longest silence the model keeps.
-func WithIdleTimeout(first, between time.Duration) Middleware {
+func WithIdleTimeout(t IdleTimeout) Middleware {
 	return func(m Model) Model {
-		if first <= 0 && between <= 0 {
+		if t.First <= 0 && t.Between <= 0 {
 			return m
 		}
-		return &idleModel{next: m, first: first, between: between}
+		return &idleModel{next: m, limit: t}
 	}
 }
 
 type idleModel struct {
-	next           Model
-	first, between time.Duration
+	next  Model
+	limit IdleTimeout
 }
 
 func (m *idleModel) Unwrap() Model { return m.next }
@@ -77,7 +85,7 @@ func (m *idleModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, e
 				t.Stop()
 			}
 		}()
-		arm(m.first)
+		arm(m.limit.First)
 		for ev, err := range m.next.Stream(ctx, req) {
 			if fired.Load() {
 				break // anything after the cancel is stale buffered data or its echo
@@ -98,7 +106,7 @@ func (m *idleModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event, e
 				continue // re-arming could put an error after Finish
 			}
 			if live {
-				arm(m.between)
+				arm(m.limit.Between)
 			}
 		}
 		if fired.Load() && !finished {

@@ -368,7 +368,7 @@ func TestIdleTimeout(t *testing.T) {
 		// each wait below is exact and no scheduler delay can fire a timer.
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				kinds, err := drain(WithIdleTimeout(tc.first, tc.between)(&script{attempts: [][]step{tc.steps}}), t.Context(), &Request{})
+				kinds, err := drain(WithIdleTimeout(IdleTimeout{First: tc.first, Between: tc.between})(&script{attempts: [][]step{tc.steps}}), t.Context(), &Request{})
 				if !slices.Equal(kinds, tc.want) {
 					t.Errorf("kinds %v, want %v", kinds, tc.want)
 				}
@@ -384,7 +384,7 @@ func TestIdleTimeout(t *testing.T) {
 		})
 	}
 	s := &script{attempts: [][]step{finishSteps()}}
-	if WithIdleTimeout(0, 0)(s) != Model(s) {
+	if WithIdleTimeout(IdleTimeout{})(s) != Model(s) {
 		t.Fatal("no limits should leave the model unwrapped")
 	}
 }
@@ -395,7 +395,7 @@ func TestIdleTimeout(t *testing.T) {
 func TestIdleTimeoutSlowConsumer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const d = 10 * time.Millisecond
-		m := WithIdleTimeout(d, d)(&script{attempts: [][]step{finishSteps()}})
+		m := WithIdleTimeout(IdleTimeout{First: d, Between: d})(&script{attempts: [][]step{finishSteps()}})
 		n := 0
 		for _, err := range m.Stream(t.Context(), &Request{}) {
 			if err != nil {
@@ -414,7 +414,7 @@ func TestIdleTimeoutParentCancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		time.AfterFunc(10*time.Millisecond, cancel)
-		_, err := drain(WithIdleTimeout(time.Hour, time.Hour)(&script{attempts: [][]step{{hang}}}), ctx, &Request{})
+		_, err := drain(WithIdleTimeout(IdleTimeout{First: time.Hour, Between: time.Hour})(&script{attempts: [][]step{{hang}}}), ctx, &Request{})
 		if errors.Is(err, ErrIdleTimeout) || KindOf(err) != ErrCanceled {
 			t.Fatalf("err %v", err)
 		}
@@ -435,7 +435,7 @@ func TestIdleTimeoutNoLeak(t *testing.T) {
 				if i%2 == 0 {
 					steps = []step{ev(EventStart), hang}
 				}
-				_, err := drain(WithIdleTimeout(5*time.Millisecond, 5*time.Millisecond)(&script{attempts: [][]step{steps}}), context.Background(), &Request{})
+				_, err := drain(WithIdleTimeout(IdleTimeout{First: 5 * time.Millisecond, Between: 5 * time.Millisecond})(&script{attempts: [][]step{steps}}), context.Background(), &Request{})
 				if errors.Is(err, ErrIdleTimeout) {
 					timedOut.Add(1)
 				} else if err == nil {
@@ -456,14 +456,14 @@ func TestRetryIdleCompose(t *testing.T) {
 		const d = 50 * time.Millisecond
 		// An attempt that stalls before output is retried.
 		s := &script{attempts: [][]step{{ev(EventStart), hang}, finishSteps()}}
-		m := Wrap(s, WithRetry(fast), WithIdleTimeout(d, d))
+		m := Wrap(s, WithRetry(fast), WithIdleTimeout(IdleTimeout{First: d, Between: d}))
 		r, err := Generate(t.Context(), m, &Request{})
 		if err != nil || s.calls() != 2 || r.Finish != FinishStop {
 			t.Fatalf("calls %d, err %v", s.calls(), err)
 		}
 		// One that stalls after output is not.
 		s = &script{attempts: [][]step{{ev(EventStart), ev(EventPartStart), hang}, finishSteps()}}
-		_, err = drain(Wrap(s, WithRetry(fast), WithIdleTimeout(d, d)), t.Context(), &Request{})
+		_, err = drain(Wrap(s, WithRetry(fast), WithIdleTimeout(IdleTimeout{First: d, Between: d})), t.Context(), &Request{})
 		if s.calls() != 1 || !errors.Is(err, ErrIdleTimeout) {
 			t.Fatalf("calls %d, err %v", s.calls(), err)
 		}
@@ -484,7 +484,7 @@ func TestDescribe(t *testing.T) {
 		want Description
 	}{
 		{"direct", s, want},
-		{"retry+idle", Wrap(s, WithRetry(fast), WithIdleTimeout(time.Second, time.Second)), want},
+		{"retry+idle", Wrap(s, WithRetry(fast), WithIdleTimeout(IdleTimeout{First: time.Second, Between: time.Second})), want},
 		{"user wrapper", userMW{WithRetry(fast)(userMW{s})}, want},
 		{"ModelFunc ends the walk", WithRetry(fast)(ModelFunc(s.Stream)), Description{}},
 		{"nil unwrap", userMW{nil}, Description{}},
@@ -521,8 +521,8 @@ func BenchmarkMiddlewarePerEvent(b *testing.B) {
 	}{
 		{"bare", nil},
 		{"retry", []Middleware{WithRetry(RetryPolicy{})}},
-		{"idle", []Middleware{WithIdleTimeout(time.Minute, time.Minute)}},
-		{"retry+idle", []Middleware{WithRetry(RetryPolicy{}), WithIdleTimeout(time.Minute, time.Minute)}},
+		{"idle", []Middleware{WithIdleTimeout(IdleTimeout{First: time.Minute, Between: time.Minute})}},
+		{"retry+idle", []Middleware{WithRetry(RetryPolicy{}), WithIdleTimeout(IdleTimeout{First: time.Minute, Between: time.Minute})}},
 	} {
 		b.Run(bc.name, func(b *testing.B) {
 			m := Wrap(deltas(n), bc.mw...)

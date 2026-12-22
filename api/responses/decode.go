@@ -44,7 +44,7 @@ type pendingMember struct {
 // reads, so members that arrive before type are held raw until type is
 // known; the API sends type first, which keeps that path rare. An event
 // whose (first) unhandled type is found decodes to its Type alone.
-// capture is Options.CaptureExtra: it copies unmodeled response members
+// capture is Request.CaptureExtra: it copies unmodeled response members
 // into infoExtra for ResponseInfo.Extra; off skips them unread.
 func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 	*e = StreamEvent{}

@@ -1,11 +1,11 @@
-package sse
+package wire
 
 import (
 	"bytes"
 	"strings"
 )
 
-// Sniff judges the start of a body: whether it is SSE framing, and
+// sniffSSE judges the start of a body: whether it is SSE framing, and
 // whether b is enough to say. A caller that cannot trust the Content-Type
 // peeks a byte at a time until done, so a live stream's first event is not
 // held back waiting for more bytes.
@@ -14,7 +14,7 @@ import (
 // after an optional BOM and blank lines. At the end of the body (eof) an
 // unfinished field name is taken for SSE (a stream cut short); an
 // unfinished BOM is not.
-func Sniff(b []byte, eof bool) (stream, done bool) {
+func sniffSSE(b []byte, eof bool) (stream, done bool) {
 	const bom = "\xef\xbb\xbf"
 	if len(b) < len(bom) && bytes.HasPrefix([]byte(bom), b) {
 		return false, eof

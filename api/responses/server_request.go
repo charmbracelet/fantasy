@@ -204,7 +204,7 @@ func (d *requestDecoder) member(name []byte) error {
 	case "include":
 		d.include(d.Raw())
 	case "parallel_tool_calls":
-		d.opts.ParallelToolCalls = d.Boolean("parallel_tool_calls")
+		d.req.ParallelToolCalls = d.Boolean("parallel_tool_calls")
 	case "store":
 		d.opts.Store = d.Boolean("store")
 	case "previous_response_id":

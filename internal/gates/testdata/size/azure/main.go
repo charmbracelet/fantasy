@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	c := azure.New(os.Args[1], os.Getenv(azure.EnvAPIKey))
+	c := azure.NewChatCompletions(os.Args[1], azure.APIKey(os.Getenv(azure.EnvAPIKey)))
 	text, err := fantasy.Text(context.Background(), c, &fantasy.Request{Model: os.Args[2], Messages: []fantasy.Message{fantasy.User(os.Args[3])}})
 	if err != nil {
 		os.Exit(int(fantasy.KindOf(err)))

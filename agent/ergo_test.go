@@ -96,13 +96,13 @@ func TestCallFromContext(t *testing.T) {
 		}
 		return Text(string(c.Input)), nil
 	}}
-	b := (&Agent{
+	b := runTools(t, &Agent{
 		Model: script(turn{calls: []fantasy.ToolCall{call("r1", "rw", `{"path":"a"}`)}}),
 		Tools: []Tool{rewritten},
 		Policy: func(context.Context, fantasy.ToolCall) Decision {
 			return Decision{Verdict: Allow, Input: []byte(`{"path":"b"}`)}
 		},
-	}).RunTools(t.Context(), []fantasy.ToolCall{call("r1", "rw", `{"path":"a"}`)}, nil)
+	}, []fantasy.ToolCall{call("r1", "rw", `{"path":"a"}`)}, nil)
 	if len(b.Results) != 1 || resultText(b.Results[0]) != `{"path":"b"}` {
 		t.Fatalf("rewritten call: %+v", b.Results)
 	}
@@ -152,11 +152,11 @@ func TestResultHalt(t *testing.T) {
 	}
 
 	// RunTools reports Halt on the Batch, with the result still successful.
-	b := a.RunTools(t.Context(), []fantasy.ToolCall{call("3", "stop", `{}`)}, nil)
+	b := runTools(t, a, []fantasy.ToolCall{call("3", "stop", `{}`)}, nil)
 	if !b.Halt || len(b.Results) != 1 || b.Results[0].IsError || resultText(b.Results[0]) != "stopped here" {
 		t.Fatalf("batch %+v", b)
 	}
-	b = a.RunTools(t.Context(), []fantasy.ToolCall{call("4", "after", `{}`)}, nil)
+	b = runTools(t, a, []fantasy.ToolCall{call("4", "after", `{}`)}, nil)
 	if b.Halt || len(b.Results) != 1 || b.Results[0].IsError {
 		t.Fatalf("non-halting batch %+v", b)
 	}
@@ -165,7 +165,7 @@ func TestResultHalt(t *testing.T) {
 	failHalt := &Agent{Tools: []Tool{{Name: "boom", Run: func(context.Context, fantasy.ToolCall) (Result, error) {
 		return Result{Halt: true}, errors.New("boom")
 	}}}}
-	b = failHalt.RunTools(t.Context(), []fantasy.ToolCall{call("5", "boom", `{}`)}, nil)
+	b = runTools(t, failHalt, []fantasy.ToolCall{call("5", "boom", `{}`)}, nil)
 	if !b.Halt || len(b.Results) != 1 || !b.Results[0].IsError || resultText(b.Results[0]) != "boom" {
 		t.Fatalf("error+h separation batch %+v", b)
 	}

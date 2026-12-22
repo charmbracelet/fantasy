@@ -376,7 +376,7 @@ func (d *requestDecoder) toolChoice(v jsontext.Value) {
 					d.Fail(d.At, d.At+" must be a boolean")
 					return
 				}
-				d.opts.ParallelToolCalls = new(bool) // false: one call a turn
+				d.req.ParallelToolCalls = new(bool) // false: one call a turn
 			}
 		default:
 			d.Fail(d.At, "tool_choice member "+member+" cannot be represented")
@@ -493,7 +493,7 @@ func jsonSchema(format jsontext.Value) jsontext.Value {
 }
 
 // decodeEffort maps output_config.effort to an effort; an unknown level maps
-// to EffortDefault, which effortLevel does not write back.
+// to EffortAuto, which effortLevel does not write back.
 func decodeEffort(level string) fantasy.Effort {
 	if level == "max" {
 		return fantasy.EffortMax // Anthropic's level above xhigh

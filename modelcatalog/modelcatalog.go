@@ -22,48 +22,16 @@ import (
 	"charm.land/fantasy/v2"
 )
 
-// ParseEffort maps a catalog effort value ("none", "minimal", "low",
-// "medium", "high", "xhigh", "max") to fantasy's neutral Effort scale.
-// EffortDefault has no catalog name and returns (EffortDefault, false).
-func ParseEffort(value string) (fantasy.Effort, bool) { return level(value) }
-
-// level ranks a catalog effort value on fantasy's scale. The names are the
-// catalog's own (catwalk.EffortLevel.Value); the seven it publishes are
-// exactly fantasy's seven named levels, "max" included, so a model that
-// advertises a top level of its own keeps it. EffortDefault is the only
-// level with no name: it means "whatever this model defaults to".
+// level ranks a catalog effort value (catwalk.EffortLevel.Value) on
+// fantasy's scale, whose seven names are the catalog's own. A value that
+// names none reports false, the empty one included: EffortAuto means
+// "whatever this model defaults to", not a level.
 func level(value string) (fantasy.Effort, bool) {
-	switch value {
-	case "none":
-		return fantasy.EffortNone, true
-	case "minimal":
-		return fantasy.EffortMinimal, true
-	case "low":
-		return fantasy.EffortLow, true
-	case "medium":
-		return fantasy.EffortMedium, true
-	case "high":
-		return fantasy.EffortHigh, true
-	case "xhigh":
-		return fantasy.EffortXHigh, true
-	case "max":
-		return fantasy.EffortMax, true
-	}
-	return fantasy.EffortDefault, false
+	var e fantasy.Effort
+	err := e.UnmarshalText([]byte(value))
+	return e, err == nil && e != fantasy.EffortAuto
 }
 
-// Effort clamps want to the levels this model advertises. The bool is
-// false when the model cannot reason at all, so a caller stops setting
-// the field instead of sending one upstream rejects. Levels the model
-// lists but this version cannot name come back unchanged with false.
-//
-// A model that lists no levels is left to the api package: want comes back
-// unchanged with true, because the catalog says nothing to clamp to.
-// EffortDefault asks for the model's own default. EffortNone on a model
-// that cannot turn thinking off returns its lowest level with false: the
-// level is the nearest thing to off, and false says the ask was refused.
-// A thinking mode this version does not know comes back unchanged with
-// false, as does a model that cannot reason.
 // canThink reports whether the catalog says the model takes a thinking
 // parameter: it is toggleable, or always thinks and lists levels to choose
 // between. Never, unset, and a mode this version does not know are guesses
@@ -79,10 +47,22 @@ func canThink(m catwalk.Model) bool {
 	return false
 }
 
+// Effort clamps want to the levels this model advertises. The bool is
+// false when the model cannot reason at all, so a caller stops setting
+// the field instead of sending one upstream rejects. Levels the model
+// lists but this version cannot name come back unchanged with false.
+//
+// A model that lists no levels is left to the api package: want comes back
+// unchanged with true, because the catalog says nothing to clamp to.
+// EffortAuto asks for the model's own default. EffortNone on a model
+// that cannot turn thinking off returns its lowest level with false: the
+// level is the nearest thing to off, and false says the ask was refused.
+// A thinking mode this version does not know comes back unchanged with
+// false, as does a model that cannot reason.
 func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
 	if !canThink(m) {
 		if m.Reasoning.Thinking == catwalk.ThinkingAlways {
-			return fantasy.EffortDefault, false // no levels to choose
+			return fantasy.EffortAuto, false // no levels to choose
 		}
 		return want, false
 	}
@@ -92,7 +72,7 @@ func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
 	}
 	// The model's own default needs no scan: a level this version cannot
 	// name is no reason to refuse it.
-	if want == fantasy.EffortDefault {
+	if want == fantasy.EffortAuto {
 		return DefaultEffort(m)
 	}
 	// lo is the nearest level to off; pick the highest level at or below
@@ -134,7 +114,7 @@ func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
 func DefaultEffort(m catwalk.Model) (fantasy.Effort, bool) {
 	levels := m.Reasoning.EffortLevels
 	if !m.CanReason() || len(levels) == 0 {
-		return fantasy.EffortDefault, false
+		return fantasy.EffortAuto, false
 	}
 	if def := m.Reasoning.DefaultEffortLevel; def != "" {
 		if e, ok := level(def); ok && slices.ContainsFunc(levels, func(l catwalk.EffortLevel) bool { return l.Value == def }) {
@@ -156,13 +136,13 @@ func DefaultEffort(m catwalk.Model) (fantasy.Effort, bool) {
 // or the caller never reaches the clamp.
 //
 // A toggleable model reports true even with no effort levels: turning
-// thinking on is exactly what the field is for, and EffortDefault leaves
+// thinking on is exactly what the field is for, and EffortAuto leaves
 // the level to the api package.
 func Reasoning(m catwalk.Model) (fantasy.ReasoningConfig, bool) {
 	if !canThink(m) {
 		return fantasy.ReasoningConfig{}, false
 	}
-	// DefaultEffort reports EffortDefault when there is no level to name.
+	// DefaultEffort reports EffortAuto when there is no level to name.
 	e, _ := DefaultEffort(m)
 	return fantasy.ReasoningConfig{Effort: e}, true
 }

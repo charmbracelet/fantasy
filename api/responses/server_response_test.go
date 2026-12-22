@@ -55,8 +55,8 @@ func TestEncodeResponse(t *testing.T) {
 		}, `"type":"url_citation"`, ""},
 		{"provider item from this API", []fantasy.Event{
 			{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "resp_d", Model: "gpt-x"}},
-			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "web_search_call"}}},
-			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "web_search_call", Data: jsontext.Value(`{"type":"web_search_call","id":"ws_1","status":"completed"}`)}}},
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: "web_search_call"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: "web_search_call", Data: jsontext.Value(`{"type":"web_search_call","id":"ws_1","status":"completed"}`)}}},
 			{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 		}, `"type":"web_search_call"`, ""},
 	} {
@@ -138,8 +138,8 @@ func TestEncodeResponseParallelCallsAndForeignProvider(t *testing.T) {
 		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c2", Name: "g"}}},
 		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: "c2", Name: "g", Input: jsontext.Value(`{"b":2}`)}}},
 		// A provider part from another API has no Responses shape: left out.
-		{Kind: fantasy.EventPartStart, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: foreign, Type: "server_tool_use"}}},
-		{Kind: fantasy.EventPartEnd, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: foreign, Type: "server_tool_use", Data: jsontext.Value(`{"type":"server_tool_use","id":"x"}`)}}},
+		{Kind: fantasy.EventPartStart, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: foreign, Type: "server_tool_use"}}},
+		{Kind: fantasy.EventPartEnd, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: foreign, Type: "server_tool_use", Data: jsontext.Value(`{"type":"server_tool_use","id":"x"}`)}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls},
 	}
 	body, again := encodeReply(t, events)

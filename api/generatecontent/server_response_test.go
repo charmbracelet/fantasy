@@ -223,9 +223,9 @@ func TestServerStreamParts(t *testing.T) {
 			{Kind: fantasy.EventPartStart, Index: 6, Part: &fantasy.Part{Kind: fantasy.PartFile}},
 			{Kind: fantasy.EventPartEnd, Index: 6, Part: &fantasy.Part{Kind: fantasy.PartFile, File: &fantasy.File{MediaType: "image/png", Data: []byte("a")}}},
 			{Kind: fantasy.EventPartStart, Index: 7, Part: &fantasy.Part{Kind: fantasy.PartProvider}},
-			{Kind: fantasy.EventPartEnd, Index: 7, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producerOf, Type: "executableCode", Data: jsonValue(`{"executableCode":{"code":"1"}}`)}}},
+			{Kind: fantasy.EventPartEnd, Index: 7, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producerOf, Type: "executableCode", Data: jsonValue(`{"executableCode":{"code":"1"}}`)}}},
 			{Kind: fantasy.EventPartStart, Index: 8, Part: &fantasy.Part{Kind: fantasy.PartProvider}},
-			{Kind: fantasy.EventPartEnd, Index: 8, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: "openai:gpt", Type: "web_search_call", Data: jsonValue(`{"web_search_call":{}}`)}}},
+			{Kind: fantasy.EventPartEnd, Index: 8, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: "openai:gpt", Type: "web_search_call", Data: jsonValue(`{"web_search_call":{}}`)}}},
 			{Kind: fantasy.EventFinish, Finish: fantasy.FinishToolCalls, Info: &fantasy.ResponseInfo{FinishRaw: "STOP"}},
 		}
 		wire, got := encodeEvents(t, events, StreamOptions{AltSSE: alt})

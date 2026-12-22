@@ -35,8 +35,17 @@ func Options[E any, T interface {
 	return new(E)
 }
 
+// CheckReasoning refuses thinking that is turned off and given a budget:
+// each API would settle the contradiction its own way.
+func CheckReasoning(api string, r *fantasy.Request) error {
+	if rc := r.Reasoning; rc != nil && rc.Effort == fantasy.EffortNone && rc.Budget != 0 {
+		return Invalid(api, "reasoning", "Reasoning has a Budget with EffortNone")
+	}
+	return nil
+}
+
 // OpenAIEffort maps a fantasy.Effort to reasoning_effort on the OpenAI
-// scale, which tops out at xhigh; EffortDefault sends nothing.
+// scale, which tops out at xhigh; EffortAuto sends nothing.
 func OpenAIEffort(e fantasy.Effort) string {
 	switch e {
 	case fantasy.EffortNone:
@@ -56,7 +65,7 @@ func OpenAIEffort(e fantasy.Effort) string {
 }
 
 // AnthropicBudget maps a fantasy.Effort to Claude thinking tokens, on
-// Messages and on Converse's Claude models. EffortDefault means the caller
+// Messages and on Converse's Claude models. EffortAuto means the caller
 // asked for reasoning without a level.
 func AnthropicBudget(e fantasy.Effort) int {
 	switch e {
@@ -71,7 +80,7 @@ func AnthropicBudget(e fantasy.Effort) int {
 	case fantasy.EffortMax:
 		return 32768
 	}
-	return 8192 // EffortDefault, EffortMedium
+	return 8192 // EffortAuto, EffortMedium
 }
 
 // CacheTTL is the ttl member Anthropic's cache_control and Converse's

@@ -41,7 +41,7 @@ func static(key string) transport.Authorizer {
 // with go test -tags live -run Conformance ./adapters/vertex.
 func TestConformanceGemini(t *testing.T) {
 	testenv.Live(t)
-	conformance.Conformance(t, conformance.Target{
+	conformance.Run(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/vertex-gemini",
 		API:   generatecontent.API,
 		Model: "gemini-3.1-flash-lite",
@@ -69,7 +69,7 @@ func TestConformanceExpress(t *testing.T) {
 	if !fantasytest.Recording() {
 		t.Skip("live only: no vertex-gemini-express cassettes yet; record with -tags live and a Vertex express key in FANTASY_VERTEX_API_KEY")
 	}
-	conformance.Conformance(t, conformance.Target{
+	conformance.Run(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/vertex-gemini-express",
 		API:   generatecontent.API,
 		Model: "gemini-3.1-flash-lite",
@@ -94,7 +94,7 @@ func TestConformanceExpress(t *testing.T) {
 // (vertexai.allowedPartnerModelFeatures) disallows structured_outputs.
 func TestConformanceAnthropic(t *testing.T) {
 	testenv.Live(t)
-	conformance.Conformance(t, conformance.Target{
+	conformance.Run(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/vertex-anthropic",
 		API:   messages.API,
 		Model: "claude-haiku-4-5@20251001",

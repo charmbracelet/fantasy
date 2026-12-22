@@ -33,9 +33,6 @@ type Options struct {
 	// The server applies stop sequences to inline reasoning too, so one can
 	// end the stream inside it, leaving no answer.
 	ReasoningTags *Tags
-	// ParallelToolCalls sets parallel_tool_calls when non-nil; nil leaves
-	// it to the server (OpenAI defaults to true).
-	ParallelToolCalls *bool
 	// StrictTools sets function.strict on every tool when non-nil. The
 	// wire has a strict switch per tool; Options has one. When a request's
 	// function tools disagree on strict, DecodeRequest keeps the raw tools
@@ -49,11 +46,6 @@ type Options struct {
 	// User sets user, the end-user id some servers use for abuse
 	// monitoring and caching.
 	User string
-	// CaptureExtra copies response-level members that no typed field carries
-	// into ResponseInfo.Extra. It is off by default because every response
-	// that reports such members costs allocations to capture them; set it
-	// when the caller wants those members.
-	CaptureExtra bool
 }
 
 // API implements fantasy.Option.
@@ -80,12 +72,15 @@ func NewRequest(req *fantasy.Request, opts *Options) (*Request, error) {
 
 // newRequest converts req with opts, already resolved by options.
 func newRequest(req *fantasy.Request, opts *Options, hook PartFunc) (*Request, error) {
+	if err := wire.CheckReasoning(API, req); err != nil {
+		return nil, err
+	}
 	r := &Request{
 		Model:             req.Model,
 		Temperature:       req.Temperature,
 		TopP:              req.TopP,
 		Stop:              Stop(req.Stop),
-		ParallelToolCalls: opts.ParallelToolCalls,
+		ParallelToolCalls: req.ParallelToolCalls,
 		User:              opts.User,
 	}
 	if opts.MaxCompletionTokens {
@@ -265,7 +260,7 @@ func (c *converter) message(m *fantasy.Message) error {
 // dropping the "type" member already modeled as the part's Type. A nil or
 // empty Data yields an empty map, which callers may still write deletions
 // into.
-func providerExtra(p *fantasy.Provider) map[string]jsontext.Value {
+func providerExtra(p *fantasy.ProviderBlock) map[string]jsontext.Value {
 	extra := make(map[string]jsontext.Value)
 	var s scanner
 	s.reset(p.Data)

@@ -43,7 +43,7 @@ type stream struct {
 
 	started  bool
 	producer string
-	capture  bool                      // Options.CaptureExtra; off costs nothing
+	capture  bool                      // Request.CaptureExtra; off costs nothing
 	extra    map[string]jsontext.Value // bounded response-level members so far
 	blocks   []block
 	nparts   int
@@ -219,7 +219,7 @@ func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) boo
 		// input_json_delta (server_tool_use) is patched in at the stop.
 		p.Kind = fantasy.PartProvider
 		b.raw, b.typ = cb.Raw, cb.Type
-		p.Provider = &fantasy.Provider{Producer: s.producer, Type: cb.Type}
+		p.Provider = &fantasy.ProviderBlock{Producer: s.producer, Type: cb.Type}
 	}
 	b.kind = p.Kind
 	b.part = s.nparts
@@ -302,7 +302,7 @@ func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool, complet
 				data = d
 			}
 		}
-		p.Provider = &fantasy.Provider{Producer: s.producer, Type: b.typ, Data: data}
+		p.Provider = &fantasy.ProviderBlock{Producer: s.producer, Type: b.typ, Data: data}
 	}
 	b.text, b.sig, b.raw, b.cites = nil, nil, nil, nil // ownership moved to the part
 	return yield(fantasy.Event{Kind: fantasy.EventPartEnd, Index: b.part, Part: p}, nil)

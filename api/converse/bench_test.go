@@ -90,7 +90,7 @@ func BenchmarkDecode(b *testing.B) {
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(deltas), "ns/delta")
 }
 
-// BenchmarkDecodeCaptureExtra is BenchmarkDecode with Options.CaptureExtra
+// BenchmarkDecodeCaptureExtra is BenchmarkDecode with Request.CaptureExtra
 // on: the cost of copying unmodeled response members into ResponseInfo.Extra.
 func BenchmarkDecodeCaptureExtra(b *testing.B) {
 	src, deltas := longSource()

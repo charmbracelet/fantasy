@@ -19,6 +19,10 @@ type RetryPolicy struct {
 	// longer, the default policy returns the error instead of waiting
 	// that long or retrying sooner than the server asked.
 	MaxDelay time.Duration
+	// IdleTimeout, when not zero, ends an attempt that goes silent, which
+	// is then retried like any ErrTransient: each attempt gets its own
+	// timer, as WithIdleTimeout under WithRetry would give it.
+	IdleTimeout IdleTimeout
 	// OnRetry, if set, decides every retry: it returns the request for
 	// the next attempt (r.Request, or an edited copy; never edit
 	// r.Request in place, the caller owns it), or nil to stop and return
@@ -87,8 +91,7 @@ func (e *RetryError) Unwrap() error { return e.Err }
 // (EventFinish with FinishContentFilter) or an error mid-response has
 // already reached the caller, so redoing the step is the app's call.
 //
-// List WithRetry before [WithIdleTimeout], so each attempt gets its own
-// idle timer; [Wrap] corrects the order when they are listed the other way.
+// To retry stalled attempts too, set RetryPolicy.IdleTimeout.
 func WithRetry(p RetryPolicy) Middleware {
 	if p.Attempts <= 0 {
 		p.Attempts = 4
@@ -99,7 +102,8 @@ func WithRetry(p RetryPolicy) Middleware {
 	if p.MaxDelay <= 0 {
 		p.MaxDelay = time.Minute
 	}
-	return func(m Model) Model { return &retryModel{next: m, p: p} }
+	idle := WithIdleTimeout(p.IdleTimeout)
+	return func(m Model) Model { return &retryModel{next: idle(m), p: p} }
 }
 
 type retryModel struct {

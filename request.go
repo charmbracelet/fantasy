@@ -2,6 +2,7 @@ package fantasy
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -31,6 +32,14 @@ type Request struct {
 	// Stop holds sequences that end the reply. No empty string is valid.
 	Stop []string
 
+	// ParallelToolCalls says whether the model may ask for several tool
+	// calls in one reply; nil leaves it to the API, which usually allows
+	// it. Chat Completions and Responses send it as parallel_tool_calls;
+	// Messages has only a switch to turn it off, so there true is the same
+	// as nil. generateContent and Converse have no such setting and
+	// ignore it, as does Messages on Bedrock.
+	ParallelToolCalls *bool
+
 	Reasoning *ReasoningConfig
 	// Output, when set, asks for a JSON reply matching Schema; Schema is
 	// required.
@@ -45,6 +54,11 @@ type Request struct {
 	Header http.Header
 	// Extra holds top-level body fields the target API does not model.
 	Extra map[string]jsontext.Value
+
+	// CaptureExtra copies response-level members that no typed field
+	// carries into ResponseInfo.Extra. It is off by default because every
+	// response that reports such members costs allocations to capture them.
+	CaptureExtra bool
 
 	// EncodeCache, when set, lets the encoder reuse what it encoded for
 	// the previous request with the same cache: see EncodeCache. It
@@ -91,6 +105,7 @@ func (r *Request) Clone() *Request {
 	c.Temperature = clonePtr(r.Temperature)
 	c.TopP = clonePtr(r.TopP)
 	c.TopK = clonePtr(r.TopK)
+	c.ParallelToolCalls = clonePtr(r.ParallelToolCalls)
 	c.Reasoning = clonePtr(r.Reasoning)
 	if r.Output != nil {
 		o := *r.Output
@@ -171,8 +186,10 @@ func clonePart(p Part) Part {
 }
 
 // Validate reports request fields no API can use: a negative MaxTokens,
-// an Output without a Schema, or a Stop sequence that is the empty string.
-// It returns the first problem it finds, as an ErrInvalidRequest Error.
+// an Output without a Schema, a Stop sequence that is the empty string, or
+// a Reasoning that turns thinking off (EffortNone) and still gives it a
+// Budget. It returns the first problem it finds, as an ErrInvalidRequest
+// Error.
 //
 // It does not require a Model, Messages or Tools: middleware may fill them
 // in after the check, and a custom Model may ignore them. Call it on a
@@ -191,6 +208,9 @@ func (r *Request) Validate() error {
 		if s == "" {
 			return &Error{Kind: ErrInvalidRequest, Param: "stop", Message: "Stop holds an empty string"}
 		}
+	}
+	if rc := r.Reasoning; rc != nil && rc.Effort == EffortNone && rc.Budget != 0 {
+		return &Error{Kind: ErrInvalidRequest, Param: "reasoning", Message: "Reasoning has a Budget with EffortNone"}
 	}
 	return nil
 }
@@ -220,18 +240,25 @@ const (
 	ToolNamed                          // call the tool in ToolChoice.Name
 )
 
+var toolChoiceNames = [...]string{ToolAuto: "auto", ToolNone: "none", ToolRequired: "required", ToolNamed: "named"}
+
+func (m ToolChoiceMode) String() string {
+	return nameOf(toolChoiceNames[:], uint8(m), "ToolChoiceMode")
+}
+
 type ToolChoice struct {
 	Mode ToolChoiceMode
 	Name string
 }
 
 // Effort is a provider-neutral reasoning level. Each API maps it to its
-// own scale.
+// own scale. As text (MarshalText, UnmarshalText) a level is its name and
+// EffortAuto is "".
 type Effort uint8
 
 const (
-	EffortDefault Effort = iota
-	EffortNone
+	EffortAuto Effort = iota // think, at a level the model or its API chooses
+	EffortNone               // do not think
 	EffortMinimal
 	EffortLow
 	EffortMedium
@@ -240,8 +267,45 @@ const (
 	EffortMax   // the API's highest level
 )
 
+var effortNames = [...]string{
+	EffortNone:    "none",
+	EffortMinimal: "minimal",
+	EffortLow:     "low",
+	EffortMedium:  "medium",
+	EffortHigh:    "high",
+	EffortXHigh:   "xhigh",
+	EffortMax:     "max",
+}
+
+// String returns the level's name, "auto" for EffortAuto.
+func (e Effort) String() string {
+	if e == EffortAuto {
+		return "auto"
+	}
+	return nameOf(effortNames[:], uint8(e), "Effort")
+}
+
+// MarshalText writes the level's name. EffortAuto, which has none, is
+// written as ""; a value that is not a level is an error.
+func (e Effort) MarshalText() ([]byte, error) {
+	return marshalName(effortNames[:], uint8(e), "effort")
+}
+
+// UnmarshalText reads a level's name, or "" for EffortAuto. Any other name
+// is an error and leaves e alone: unlike a Role, an effort is a setting,
+// and guessing one would change what the caller asked for.
+func (e *Effort) UnmarshalText(b []byte) error {
+	v := Effort(unmarshalName(effortNames[:], b))
+	if v == EffortAuto && len(b) > 0 {
+		return fmt.Errorf("fantasy: unknown effort %q", b)
+	}
+	*e = v
+	return nil
+}
+
 // ReasoningConfig asks the model to think. Budget, when set, is a token
-// budget for APIs that take one; others derive it from Effort.
+// budget for APIs that take one; others derive it from Effort. A Budget
+// with EffortNone contradicts itself and is rejected.
 type ReasoningConfig struct {
 	Effort Effort
 	Budget int

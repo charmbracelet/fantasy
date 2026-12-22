@@ -58,7 +58,9 @@ type Client struct {
 	// sets CheckRedirect, redirects to another origin are not followed:
 	// Go forwards custom headers such as x-api-key across hosts.
 	HTTP *http.Client
-	// Header is sent with every request.
+	// Header is sent with every request a model makes: the api packages
+	// merge it with fantasy.Request.Header, which wins, before
+	// Adapter.Prepare. Post does not add it.
 	Header http.Header
 	// Auth, if set, authorizes every request.
 	Auth Authorizer
@@ -68,6 +70,11 @@ type Client struct {
 }
 
 // Post sends body to BaseURL+path and returns the response if it is 2xx.
+// header, whose keys must be canonical, is every header to send except
+// Content-Type, which defaults to application/json, and what Compress and
+// Auth add. It is the caller's to prepare: Post does not add c.Header, so
+// a member Adapter.Prepare removed stays removed.
+//
 // Any other status is read (up to 1 MiB) and returned as *StatusError for
 // the api package to classify. Network failures come back as
 // *fantasy.Error with Kind ErrTransient or ErrCanceled.
@@ -95,21 +102,6 @@ type Client struct {
 // most one of those before advancing, then falls to plain, so a persistent
 // 415 is bounded.
 func (c *Client) Post(ctx context.Context, api, path string, body []byte, header http.Header, release func()) (*http.Response, error) {
-	return c.post(ctx, api, path, body, header, release, c.Header)
-}
-
-// PostPrepared is Post for a caller whose Adapter.Prepare has already seen
-// the complete header: header holds c.Header's members too (the api
-// packages merge them before Prepare), and unlike Post it does not merge
-// c.Header again, so a member Prepare removed stays removed. Everything
-// else, the arguments included, is as for Post.
-func (c *Client) PostPrepared(ctx context.Context, api, path string, body []byte, header http.Header, release func()) (*http.Response, error) {
-	return c.post(ctx, api, path, body, header, release, nil)
-}
-
-// post sends body to BaseURL+path; clientHeader is merged under header
-// before each attempt.
-func (c *Client) post(ctx context.Context, api, path string, body []byte, header http.Header, release func(), clientHeader http.Header) (*http.Response, error) {
 	// Post holds one reference until it stops attempting; every reader
 	// over body holds another until the HTTP client closes it.
 	ref := &bodyRef{release: release}
@@ -149,9 +141,6 @@ func (c *Client) post(ctx context.Context, api, path string, body []byte, header
 			return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Message: "invalid URL"}
 		}
 		req.Header.Set("Content-Type", "application/json")
-		for k, v := range clientHeader {
-			req.Header[k] = v
-		}
 		for k, v := range header {
 			req.Header[k] = v
 		}
@@ -249,20 +238,6 @@ func checkTarget(baseURL, path string) error {
 		return errPathSlash
 	}
 	return nil
-}
-
-// MergeHeader copies each of srcs into dst in order, a later source's
-// values replacing an earlier one's per key, and returns dst. Keys are
-// canonicalized. Values are clipped to their length because a source is
-// usually a Client.Header shared by concurrent requests: an Add or append
-// on dst must allocate rather than write into the source's backing array.
-func MergeHeader(dst http.Header, srcs ...http.Header) http.Header {
-	for _, src := range srcs {
-		for k, v := range src {
-			dst[http.CanonicalHeaderKey(k)] = v[:len(v):len(v)]
-		}
-	}
-	return dst
 }
 
 // defaultHTTP is http.DefaultClient that stays on the original origin.
@@ -395,42 +370,6 @@ func NetError(api string, err error) *fantasy.Error {
 		kind = fantasy.ErrCanceled
 	}
 	return &fantasy.Error{Kind: kind, API: api, Cause: err}
-}
-
-// ErrorWrapper returns the error in err's tree that carries the first
-// non-nil *fantasy.Error, or nil when there is none: err itself when
-// errors.AsType finds a non-nil one in it. errors.AsType stops at the first
-// *fantasy.Error even when it is a typed nil, which hides a real one behind
-// it, as in errors.Join((*fantasy.Error)(nil), quota); then the part of the
-// tree that wraps the real one is returned instead, so an api package's
-// httpError keeps the adapter's classification. A typed nil alone is no
-// error: a caller reading Kind or Cause from the result of errors.AsType
-// would dereference a nil pointer.
-func ErrorWrapper(err error) error {
-	if err == nil {
-		return nil
-	}
-	if fe, ok := err.(*fantasy.Error); ok {
-		if fe != nil {
-			return err
-		}
-		return nil
-	}
-	if fe, ok := errors.AsType[*fantasy.Error](err); ok && fe != nil {
-		return err
-	}
-	// The first *fantasy.Error in err is a typed nil: look past it.
-	switch e := err.(type) {
-	case interface{ Unwrap() []error }:
-		for _, c := range e.Unwrap() {
-			if w := ErrorWrapper(c); w != nil {
-				return w
-			}
-		}
-	case interface{ Unwrap() error }:
-		return ErrorWrapper(e.Unwrap())
-	}
-	return nil
 }
 
 // doError classifies a failed request knowing its context, which also

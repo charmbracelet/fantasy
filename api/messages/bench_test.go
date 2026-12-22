@@ -96,12 +96,12 @@ func BenchmarkStreamParse(b *testing.B) {
 }
 
 // BenchmarkStreamParseCaptureExtra is BenchmarkStreamParse with
-// Options.CaptureExtra on: the cost of copying unmodeled response members
+// Request.CaptureExtra on: the cost of copying unmodeled response members
 // into ResponseInfo.Extra.
 func BenchmarkStreamParseCaptureExtra(b *testing.B) {
 	spec := benchLong()
 	c := &Client{Transport: transport.Client{BaseURL: "http://fake", HTTP: &http.Client{Transport: discard{body: string(spec.Body())}}}}
-	req := &fantasy.Request{Model: "m", MaxTokens: 10, Messages: []fantasy.Message{fantasy.User("hi")}, Options: []fantasy.Option{&Options{CaptureExtra: true}}}
+	req := &fantasy.Request{Model: "m", MaxTokens: 10, Messages: []fantasy.Message{fantasy.User("hi")}, CaptureExtra: true}
 	b.ReportAllocs()
 	for b.Loop() {
 		drain(b, c, req)

@@ -8,7 +8,7 @@ package fantasy
 // only its producer accepts; its Text stays, since some APIs take foreign
 // reasoning text back (DeepSeek-style replay) and each encoder decides
 // whether to send it. Reasoning left with no text is dropped, as are
-// Provider parts from another producer, and so is a message left with no
+// provider parts from another producer, and so is a message left with no
 // parts. Annotations are kept whatever their Producer: no API takes them
 // back, so none can reject them, and their URLs and CitedText are model
 // output, as safe to keep as the Text they annotate.

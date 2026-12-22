@@ -78,7 +78,8 @@ func TestNewRequest(t *testing.T) {
 	}
 
 	// Foreign reasoning replays only on request; max tokens field switches.
-	r, err = NewRequest(req, &Options{ReplayReasoning: true, MaxCompletionTokens: true, ParallelToolCalls: new(false), StrictTools: new(true), User: "u"})
+	req.ParallelToolCalls = new(false)
+	r, err = NewRequest(req, &Options{ReplayReasoning: true, MaxCompletionTokens: true, StrictTools: new(true), User: "u"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +360,7 @@ func FuzzStream(f *testing.F) {
 // level cannot fall through to the default unnoticed.
 func TestEffortScale(t *testing.T) {
 	want := map[fantasy.Effort]string{
-		fantasy.EffortDefault: "",
+		fantasy.EffortAuto:    "",
 		fantasy.EffortNone:    "none",
 		fantasy.EffortMinimal: "minimal",
 		fantasy.EffortLow:     "low",
@@ -368,7 +369,7 @@ func TestEffortScale(t *testing.T) {
 		fantasy.EffortXHigh:   "xhigh",
 		fantasy.EffortMax:     "xhigh",
 	}
-	for e := fantasy.EffortDefault; e <= fantasy.EffortMax; e++ {
+	for e := fantasy.EffortAuto; e <= fantasy.EffortMax; e++ {
 		w, ok := want[e]
 		if !ok {
 			t.Fatalf("effort %d has no expectation", e)

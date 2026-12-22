@@ -86,7 +86,7 @@ func TestStreamPartEndTwiceRefused(t *testing.T) {
 		{"toolcall", reviewToolPart(0, "t", "f", `{"a":1}`, false), 1},
 		{"provider", []fantasy.Event{
 			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider}},
-			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: fantasy.ProducerOf(API, "m"), Type: "x"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: fantasy.ProducerOf(API, "m"), Type: "x"}}},
 		}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

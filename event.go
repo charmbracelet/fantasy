@@ -35,6 +35,20 @@ const (
 	EventKeepalive
 )
 
+var eventKindNames = [...]string{
+	EventStart:          "start",
+	EventPartStart:      "part_start",
+	EventTextDelta:      "text_delta",
+	EventReasoningDelta: "reasoning_delta",
+	EventToolInputDelta: "tool_input_delta",
+	EventPartEnd:        "part_end",
+	EventUsage:          "usage",
+	EventFinish:         "finish",
+	EventKeepalive:      "keepalive",
+}
+
+func (k EventKind) String() string { return nameOf(eventKindNames[:], uint8(k), "EventKind") }
+
 // Event is one item of a model stream. It is a plain struct so that
 // streaming a delta does not allocate. It may gain fields, so comparing
 // Events (or Usage) with == is not promised to keep compiling; switch on
@@ -49,7 +63,8 @@ type Event struct {
 	Info   *ResponseInfo
 }
 
-// FinishReason is why the model stopped.
+// FinishReason is why the model stopped. The zero FinishReason means unset:
+// no EventFinish was seen, or it did not say.
 type FinishReason uint8
 
 const (
@@ -59,7 +74,7 @@ const (
 	// MALFORMED_FUNCTION_CALL and Converse's malformed_tool_use mean the
 	// model failed to produce a valid tool call, and the caller should
 	// retry or surface the message.
-	FinishUnknown FinishReason = iota
+	FinishUnknown FinishReason = iota + 1
 	FinishStop
 	FinishLength
 	FinishToolCalls
@@ -74,37 +89,37 @@ var finishNames = [...]string{
 	FinishContentFilter: "content_filter",
 }
 
-func (f FinishReason) String() string {
-	if int(f) < len(finishNames) {
-		return finishNames[f]
-	}
-	return finishNames[FinishUnknown]
-}
+func (f FinishReason) String() string { return nameOf(finishNames[:], uint8(f), "FinishReason") }
 
-// MarshalText writes the reason's name; a value without one is an error.
+// MarshalText writes the reason's name. The zero FinishReason is written as
+// ""; any other value without a name is an error.
 func (f FinishReason) MarshalText() ([]byte, error) {
 	return marshalName(finishNames[:], uint8(f), "finish reason")
 }
 
-// UnmarshalText reads a reason name. A name this version does not know
-// decodes to FinishUnknown rather than failing.
+// UnmarshalText reads a reason name; "" is the zero FinishReason. A name
+// this version does not know decodes to FinishUnknown rather than failing.
 func (f *FinishReason) UnmarshalText(b []byte) error {
 	*f = FinishReason(unmarshalName(finishNames[:], b))
+	if *f == 0 && len(b) > 0 {
+		*f = FinishUnknown
+	}
 	return nil
 }
 
 // ResponseInfo describes the HTTP response behind a stream. Like
-// Response it is a report, not a record: persist Messages, not this.
+// Response it is a report, not a record: persist Messages, not this. Its
+// JSON, for logs, leaves out Header and Trailer.
 type ResponseInfo struct {
-	ID string
+	ID string `json:"id,omitzero"`
 	// Model is the model that actually served the request, when the API
 	// reports it.
-	Model   string
-	Header  http.Header
-	Trailer http.Header
+	Model   string      `json:"model,omitzero"`
+	Header  http.Header `json:"-"`
+	Trailer http.Header `json:"-"`
 	// FinishRaw is the API's own stop reason (stop_reason, finish_reason,
 	// stopReason...) as sent, on EventFinish; Finish is its mapping.
-	FinishRaw string
+	FinishRaw string `json:"finish_raw,omitzero"`
 	// FinishMessage explains a finish the API reported as a failure, on
 	// EventFinish: Gemini's finishMessage, or fixed text for Converse's
 	// malformed_model_output and malformed_tool_use. A malformed finish
@@ -114,11 +129,9 @@ type ResponseInfo struct {
 	// Extra holds top-level response members the API sent that fantasy
 	// does not model, so they are not silently lost. Each API package's
 	// response decoder fills it from the members its typed fields do not
-	// carry, and only when the request sets that package's
-	// Options.CaptureExtra (off by default, since capturing costs
-	// allocations on every response that reports such members). Values are
-	// the raw JSON as sent, copied; null members, empty values and any
-	// member whose raw JSON is over 4 KiB are omitted.
+	// carry, and only with Request.CaptureExtra. Values are the raw JSON
+	// as sent, copied; null members, empty values and any member whose
+	// raw JSON is over 4 KiB are omitted.
 	//
 	// It is read-only from the library's side: nothing in the library
 	// branches on or changes it, and Sanitize (which takes Messages, not

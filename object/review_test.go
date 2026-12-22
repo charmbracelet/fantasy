@@ -289,7 +289,7 @@ func TestMisuseIsLoud(t *testing.T) {
 	}
 	// Attempts below one mean one.
 	f := newFake(textTurn(`{}`), textTurn(aliceJSON))
-	if _, err := Generate[person](ctx, f, Call{Request: template(), Mode: ModeNative, Attempts: -3}); err == nil || len(f.Requests()) != 1 {
+	if _, err := Generate[person](ctx, f, Call{Request: template(), Mode: ModeNative, Retries: -3}); err == nil || len(f.Requests()) != 1 {
 		t.Errorf("Attempts -3: %v", err)
 	}
 }
@@ -424,7 +424,7 @@ func TestCompleteObjectWithLengthFinish(t *testing.T) {
 		t.Errorf("repaired a truncated reply: %v", err)
 	}
 	f := newFake(turn, turn)
-	_, err = Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Attempts: 3, Validate: func(jsontext.Value) error { return errors.New("no") }})
+	_, err = Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Retries: 2, Validate: func(jsontext.Value) error { return errors.New("no") }})
 	if e := asError(t, err); errors.Is(err, ErrTruncated) || len(f.Requests()) != 1 || e.Finish != fantasy.FinishLength {
 		t.Errorf("validate on a Length reply: %v (%d requests)", err, len(f.Requests()))
 	}
@@ -438,7 +438,7 @@ func TestCompleteObjectWithLengthFinish(t *testing.T) {
 func TestContentFilterSentinel(t *testing.T) {
 	f := newFake(fantasytest.Turn{Parts: []fantasy.Part{fantasy.TextPart("")}, Finish: fantasy.FinishContentFilter})
 	_, err := Generate[person](t.Context(), f, Call{Request: template()})
-	if !errors.Is(err, ErrContentFilter) || !errors.Is(err, ErrNoObject) || errors.Is(err, ErrTruncated) {
+	if !errors.Is(err, fantasy.ErrContentFilter) || fantasy.KindOf(err) != fantasy.ErrContentFilter || !errors.Is(err, ErrNoObject) || errors.Is(err, ErrTruncated) {
 		t.Errorf("%v", err)
 	}
 }
@@ -524,7 +524,7 @@ func TestLengthWithRootNumber(t *testing.T) {
 	}
 	ctx := t.Context()
 	f := newFake(cut("12"), textTurn("123"))
-	_, err := Generate[int](ctx, f, Call{Request: template(), Mode: ModeNative, Attempts: 3})
+	_, err := Generate[int](ctx, f, Call{Request: template(), Mode: ModeNative, Retries: 2})
 	if e := asError(t, err); !errors.Is(err, ErrTruncated) || e.Attempts != 1 || string(e.Raw) != "12" || len(f.Requests()) != 1 {
 		t.Errorf("number: %v", err)
 	}

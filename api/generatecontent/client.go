@@ -37,6 +37,9 @@ type Call struct {
 // Adapter retargets the client at a host that speaks this API's payloads
 // with a different path, body, auth or errors (Vertex AI).
 type Adapter struct {
+	// Name is the provider's name ("openrouter", "bedrock"), which
+	// Describe reports as Description.Provider. It changes nothing sent.
+	Name string
 	// Prepare may edit the Call before the body is encoded. An error that
 	// is not a *fantasy.Error is reported as ErrInvalidRequest.
 	Prepare func(ctx context.Context, c *Call) error
@@ -71,7 +74,7 @@ var (
 
 // Describe implements fantasy.Describer.
 func (c *Client) Describe() fantasy.Description {
-	return fantasy.Description{API: API, BaseURL: c.Transport.BaseURL}
+	return fantasy.Description{Provider: c.Adapter.Name, API: API, BaseURL: c.Transport.BaseURL}
 }
 
 // New returns a client for the Gemini API authorized with apiKey. An
@@ -128,8 +131,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			return
 		}
 		defer resp.Body.Close()
-		opts := options(req, &c.Options)
-		s := newStream(req.Model, resp, opts.CaptureExtra)
+		s := newStream(req.Model, resp, req.CaptureExtra)
 		// Only an event stream, or a body that opens like one (wire.Framing),
 		// is read as SSE; any other is one JSON reply, so a text/plain or
 		// text/html answer is quoted, not misread as an empty stream.
@@ -165,7 +167,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if err != nil {
 		return nil, err
 	}
-	h := transport.MergeHeader(make(http.Header, len(c.Transport.Header)+len(req.Header)), c.Transport.Header, req.Header)
+	h := wire.MergeHeader(make(http.Header, len(c.Transport.Header)+len(req.Header)), c.Transport.Header, req.Header)
 	call := Call{Src: req, Request: w, Header: h, Path: Path(w.Model)}
 	if c.Adapter.Prepare != nil {
 		if err := c.Adapter.Prepare(ctx, &call); err != nil {
@@ -176,7 +178,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if err != nil {
 		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
 	}
-	resp, err := c.Transport.PostPrepared(ctx, API, call.Path, body, call.Header, release)
+	resp, err := c.Transport.Post(ctx, API, call.Path, body, call.Header, release)
 	if err != nil {
 		return nil, c.httpError(err)
 	}
@@ -189,7 +191,7 @@ func (c *Client) httpError(err error) error {
 }
 
 // decodeReplies reads a JSON body: one Response, or an array of them.
-// capture is Options.CaptureExtra: it adds ResponseInfo.Extra capture to
+// capture is Request.CaptureExtra: it adds ResponseInfo.Extra capture to
 // each reply.
 func decodeReplies(body io.Reader, capture bool) ([]Response, error) {
 	h := &wire.Head{R: body}

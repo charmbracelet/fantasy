@@ -26,7 +26,7 @@ type StreamDecoder struct {
 	Scratch []byte
 	// Decoder is the jsontext decoder over the payload Reset last took.
 	Decoder jsontext.Decoder
-	// Capture is Options.CaptureExtra: it copies unmodeled members into
+	// Capture is Request.CaptureExtra: it copies unmodeled members into
 	// infoExtra for ResponseInfo.Extra; off skips them unread.
 	Capture bool
 

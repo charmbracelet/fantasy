@@ -222,6 +222,18 @@ const (
 	Defer // the call stays pending until State.Resolve or a later Run
 )
 
+func (v Verdict) String() string {
+	switch v {
+	case Deny:
+		return "deny"
+	case Allow:
+		return "allow"
+	case Defer:
+		return "defer"
+	}
+	return fmt.Sprintf("Verdict(%d)", uint8(v))
+}
+
 // Decision is the outcome of a Policy for one call. The zero Decision
 // denies it: a Policy that allows a call must say Verdict: Allow, also
 // when it only sets Input or Halt.

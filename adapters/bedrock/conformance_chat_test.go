@@ -61,7 +61,7 @@ func TestConformanceChat(t *testing.T) {
 			if !fantasytest.Recording() {
 				t.Parallel()
 			}
-			conformance.Conformance(t, tg)
+			conformance.Run(t, tg)
 		})
 	}
 }

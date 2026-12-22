@@ -21,7 +21,7 @@ const skipLunaThinking = "gpt-6 on Bedrock spends no reasoning tokens on 'What i
 // record with go test -tags live -run ConformanceResponses ./adapters/bedrock.
 func TestConformanceResponses(t *testing.T) {
 	testenv.Live(t)
-	conformance.Conformance(t, conformance.Target{
+	conformance.Run(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/bedrock-responses-gpt-6-luna",
 		API:   responses.API,
 		Model: "global.openai.gpt-6-luna",

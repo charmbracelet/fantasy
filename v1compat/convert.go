@@ -270,23 +270,11 @@ func contentOut(p *v2.Part, id, toolID string) (v1.Content, bool) {
 			part.ToolCall = &call
 			p = &part
 		}
-		return v1.ToolCallContent{ToolCallID: id, ToolName: c.Name, Input: inputOut(c), Invalid: c.Invalid, ProviderMetadata: metaOut(p, "")}, true
+		return v1.ToolCallContent{ToolCallID: id, ToolName: c.Name, Input: c.RawInput(), Invalid: c.Invalid, ProviderMetadata: metaOut(p, "")}, true
 	case v2.PartProvider:
 		return v1.ToolCallContent{ToolCallID: id, ToolName: p.Provider.Type, Input: string(p.Provider.Data), ProviderExecuted: true, ProviderMetadata: metaOut(p, "")}, true
 	}
 	return nil, false
-}
-
-// inputOut is a call's arguments as v1 text: an invalid call's raw text
-// (v2 keeps it as a JSON string), not its quoted form.
-func inputOut(c *v2.ToolCall) string {
-	if c.Invalid {
-		var s string
-		if json.Unmarshal(c.Input, &s) == nil {
-			return s
-		}
-	}
-	return string(c.Input)
 }
 
 // usageOut counts as v1's Anthropic and OpenAI providers do: InputTokens is

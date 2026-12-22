@@ -37,7 +37,7 @@ func Trailer(resp *http.Response) http.Header {
 // returns nil when there is nothing to report: no raw stop reason, no
 // finish message, no trailers and no captured members. fin is the
 // stream's own field, so finishing allocates nothing. extra is copied
-// only with capture (Options.CaptureExtra).
+// only with capture (Request.CaptureExtra).
 func FinishInfo(fin *fantasy.ResponseInfo, raw, msg string, trailer http.Header, extra map[string]jsontext.Value, capture bool) *fantasy.ResponseInfo {
 	if raw == "" && msg == "" && trailer == nil && len(extra) == 0 {
 		return nil

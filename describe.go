@@ -4,8 +4,12 @@ package fantasy
 // and errors raised outside the api packages. The model name is not part
 // of it: that is per Request.
 type Description struct {
-	API     string // wire API, as in Error.API and ProducerOf
-	BaseURL string
+	// Provider is who serves the API ("openrouter", "bedrock", "azure"),
+	// when an adapter says so (Adapter.Name); empty for a bare api client,
+	// which knows only its BaseURL.
+	Provider string
+	API      string // wire API, as in Error.API and ProducerOf
+	BaseURL  string
 }
 
 // Describer is implemented by models that know what they talk to, such

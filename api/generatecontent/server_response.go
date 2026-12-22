@@ -260,10 +260,8 @@ func replyFinish(f fantasy.FinishReason, raw string, cut bool) string {
 		return FinishMaxTokens
 	case fantasy.FinishContentFilter:
 		return FinishSafety
-	case fantasy.FinishUnknown:
-		return FinishOther
 	}
-	return FinishOther
+	return FinishOther // unknown, or unset
 }
 
 // isFinishName reports whether s is a finish reason this API names.

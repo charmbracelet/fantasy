@@ -60,12 +60,12 @@ func localTarget() conformance.Target {
 
 // TestLocalLLMConformance is what a third-party module's test file holds.
 func TestLocalLLMConformance(t *testing.T) {
-	conformance.Conformance(t, localTarget())
+	conformance.Run(t, localTarget())
 }
 
 // A third-party Model runs the conformance suite from a test function
 // with a Target describing it; see TestLocalLLMConformance.
-func ExampleConformance() {
+func ExampleRun() {
 	var t *testing.T // the test function's argument
-	conformance.Conformance(t, localTarget())
+	conformance.Run(t, localTarget())
 }

@@ -15,7 +15,7 @@
 // members the schema does not name, none of its required members missing,
 // no null where the schema does not allow one, then [Call.Validate]. A
 // reply that is not JSON, or cannot be decoded, is repaired once
-// ([Call.Repair]) and, when [Call.Attempts] allows, asked for again.
+// ([Call.Repair]) and, when [Call.Retries] allows, asked for again.
 // Whatever happens, the error carries the usage of every attempt: see
 // [Error].
 //
@@ -133,11 +133,11 @@ type Call struct {
 	Repair RepairFunc
 	// DisableRepair turns off repair, including the mode's default.
 	DisableRepair bool
-	// Attempts is how many times the call may be sent when replies fail,
-	// the first included. Any value below one means one: no retry. Each retry
-	// resends the identical request. ModeAuto's one fallback is not an
-	// attempt of this budget, though Result.Attempts counts it.
-	Attempts int
+	// Retries is how many more times the call may be sent when replies
+	// fail; zero (or less) means one call and no retry. Each retry resends
+	// the identical request. ModeAuto's one fallback is not a retry of this
+	// budget, though Result.Attempts counts it.
+	Retries int
 	// Validate checks the decoded object's JSON, for rules a schema cannot
 	// state. A non-nil error fails the attempt like a malformed reply.
 	Validate func(jsontext.Value) error
@@ -173,13 +173,11 @@ var ErrNoObject = errors.New("object: no object generated")
 // same request would be cut off again.
 var ErrTruncated = errors.New("object: reply cut off by the token limit")
 
-// ErrContentFilter is the Cause of a reply the provider blocked.
-var ErrContentFilter = errors.New("object: reply blocked by the content filter")
-
 // Error is the failure of a call. errors.Is(err, ErrNoObject) holds for
 // every Error; Cause is the specific reason (the last attempt's), found
-// with errors.Is and errors.As too: an API *fantasy.Error, ErrTruncated,
-// a context error, or what decoding or Validate said. A failure never
+// with errors.Is and errors.As too: an API *fantasy.Error, one of kind
+// ErrContentFilter for a reply the provider blocked, ErrTruncated, a
+// context error, or what decoding or Validate said. A failure never
 // loses the cost: Usage sums every attempt.
 type Error struct {
 	// Raw is the last reply as the model sent it (the text, or the tool

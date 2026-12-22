@@ -3,6 +3,7 @@ package fantasy
 import (
 	"encoding/json/jsontext"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,12 +22,7 @@ const (
 
 var roleNames = [...]string{RoleUser: "user", RoleAssistant: "assistant", RoleTool: "tool"}
 
-func (r Role) String() string {
-	if int(r) < len(roleNames) && roleNames[r] != "" {
-		return roleNames[r]
-	}
-	return fmt.Sprintf("Role(%d)", r)
-}
+func (r Role) String() string { return nameOf(roleNames[:], uint8(r), "Role") }
 
 // MarshalText writes the role's name. The zero Role, which is what an
 // unknown name decodes to, is written as ""; any other value without a
@@ -102,12 +98,7 @@ var partKindNames = [...]string{
 	PartProvider:   "provider",
 }
 
-func (k PartKind) String() string {
-	if int(k) < len(partKindNames) && partKindNames[k] != "" {
-		return partKindNames[k]
-	}
-	return fmt.Sprintf("PartKind(%d)", k)
-}
+func (k PartKind) String() string { return nameOf(partKindNames[:], uint8(k), "PartKind") }
 
 // MarshalText writes the kind's name. The zero PartKind, which is what
 // an unknown name decodes to, is written as ""; any other value without a
@@ -129,13 +120,13 @@ func (k *PartKind) UnmarshalText(b []byte) error {
 // Kind says which of the other fields is meaningful. Text is used by
 // PartText; the pointer fields by their matching kinds.
 type Part struct {
-	Kind       PartKind    `json:"kind"`
-	Text       string      `json:"text,omitzero"`
-	Reasoning  *Reasoning  `json:"reasoning,omitzero"`
-	File       *File       `json:"file,omitzero"`
-	ToolCall   *ToolCall   `json:"tool_call,omitzero"`
-	ToolResult *ToolResult `json:"tool_result,omitzero"`
-	Provider   *Provider   `json:"provider,omitzero"`
+	Kind       PartKind       `json:"kind"`
+	Text       string         `json:"text,omitzero"`
+	Reasoning  *Reasoning     `json:"reasoning,omitzero"`
+	File       *File          `json:"file,omitzero"`
+	ToolCall   *ToolCall      `json:"tool_call,omitzero"`
+	ToolResult *ToolResult    `json:"tool_result,omitzero"`
+	Provider   *ProviderBlock `json:"provider,omitzero"`
 	// Cache marks the end of a cacheable prefix. APIs without explicit
 	// cache breakpoints ignore it.
 	Cache *CacheHint `json:"cache,omitzero"`
@@ -185,7 +176,7 @@ func (r *Reasoning) From(api, model string) bool { return producedBy(r.Producer,
 
 // From reports whether p was produced by api and, unless model is empty,
 // that model. A "#tag" suffix on Producer is ignored.
-func (p *Provider) From(api, model string) bool { return producedBy(p.Producer, api, model) }
+func (p *ProviderBlock) From(api, model string) bool { return producedBy(p.Producer, api, model) }
 
 func producedBy(producer, api, model string) bool {
 	p, _, _ := strings.Cut(producer, "#")
@@ -225,6 +216,18 @@ type ToolCall struct {
 	Invalid bool           `json:"invalid,omitzero"`
 }
 
+// RawInput returns the arguments as the model wrote them: for an Invalid
+// call the text Input holds as a JSON string, unquoted, and otherwise
+// Input itself.
+func (c ToolCall) RawInput() string {
+	if c.Invalid {
+		if s, err := jsontext.AppendUnquote(nil, c.Input); err == nil {
+			return string(s)
+		}
+	}
+	return string(c.Input)
+}
+
 // ToolResult answers a ToolCall. Parts holds text and file parts.
 type ToolResult struct {
 	CallID  string `json:"call_id"`
@@ -233,10 +236,10 @@ type ToolResult struct {
 	IsError bool   `json:"is_error,omitzero"`
 }
 
-// Provider is an API-specific block fantasy does not model, such as a web
+// ProviderBlock is an API-specific block fantasy does not model, such as a web
 // search result. It is replayed verbatim to the same API and model
 // (Producer) and dropped elsewhere.
-type Provider struct {
+type ProviderBlock struct {
 	Producer string         `json:"producer"`
 	Type     string         `json:"type"`
 	Data     jsontext.Value `json:"data"`
@@ -290,6 +293,14 @@ func (a *Annotation) From(api, model string) bool { return producedBy(a.Producer
 // encoding/json and encoding/json/v2 (see cachehint.go).
 type CacheHint struct {
 	TTL time.Duration
+}
+
+// nameOf returns names[v], or "what(v)" for a value without a name.
+func nameOf(names []string, v uint8, what string) string {
+	if int(v) < len(names) && names[v] != "" {
+		return names[v]
+	}
+	return what + "(" + strconv.Itoa(int(v)) + ")"
 }
 
 // marshalName writes names[v]. Index 0 is the zero value, the one used

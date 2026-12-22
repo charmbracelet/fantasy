@@ -26,7 +26,7 @@ const cassettes = "../../testdata/cassettes/v2/anthropic"
 // go test -tags live -run Conformance ./api/messages.
 func TestConformance(t *testing.T) {
 	testenv.Live(t)
-	conformance.Conformance(t, conformance.Target{
+	conformance.Run(t, conformance.Target{
 		Dir:   cassettes,
 		API:   messages.API,
 		Model: "claude-haiku-4-5-20251001",

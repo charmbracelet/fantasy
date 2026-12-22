@@ -125,7 +125,7 @@ func toParts(t *testing.T, blocks []wireBlock, producer string) []fantasy.Part {
 		case "tool_use":
 			parts = append(parts, fantasy.ToolCallPart(fantasy.ToolCall{ID: b.ID, Name: b.Name, Input: b.Input}))
 		default:
-			parts = append(parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: b.Type, Data: b.Raw}})
+			parts = append(parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: b.Type, Data: b.Raw}})
 		}
 	}
 	return parts
@@ -319,8 +319,8 @@ func compareEvents(t *testing.T, got *fantasy.Response, want expected) {
 			if !semanticEqual(t, g.Provider.Data, w.Provider.Data) {
 				t.Errorf("part %d data %s, want %s", i, g.Provider.Data, w.Provider.Data)
 			}
-			g.Provider = &fantasy.Provider{Producer: g.Provider.Producer, Type: g.Provider.Type}
-			w.Provider = &fantasy.Provider{Producer: w.Provider.Producer, Type: w.Provider.Type}
+			g.Provider = &fantasy.ProviderBlock{Producer: g.Provider.Producer, Type: g.Provider.Type}
+			w.Provider = &fantasy.ProviderBlock{Producer: w.Provider.Producer, Type: w.Provider.Type}
 		}
 		if g.Kind == fantasy.PartToolCall && w.Kind == fantasy.PartToolCall {
 			if !semanticEqual(t, g.ToolCall.Input, w.ToolCall.Input) {

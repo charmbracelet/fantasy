@@ -25,7 +25,7 @@ type scenario struct {
 	// skip, when set, says why tg cannot run the scenario. It is checked
 	// before anything records or replays, so a skip needs no cassette.
 	skip func(tg *Target) string
-	// optIn marks a scenario outside the default set, which Conformance
+	// optIn marks a scenario outside the default set, which Run
 	// runs only for a Target that lists it in OptIn.
 	optIn bool
 }

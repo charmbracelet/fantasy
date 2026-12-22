@@ -199,10 +199,10 @@ func (e *enc) serverUsage(u fantasy.Usage) {
 }
 
 // serverStop is the stopReason for a finish. The API's own reason is kept
-// when it maps to the same finish, so a reason this version does not know
-// survives a gateway.
+// when it maps to the same finish, or the finish is unset or unknown, so a
+// reason this version does not know survives a gateway.
 func serverStop(finish fantasy.FinishReason, raw string) string {
-	if raw != "" && (finish == fantasy.FinishUnknown || finishReason(raw) == finish) {
+	if raw != "" && (finish <= fantasy.FinishUnknown || finishReason(raw) == finish) {
 		return raw
 	}
 	switch finish {

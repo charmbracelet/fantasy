@@ -178,8 +178,8 @@ func TestEncodeResponse(t *testing.T) {
 		}, `"stop_reason":"tool_use"`, ""},
 		{"server tool block", []fantasy.Event{
 			{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "msg_3", Model: "claude-x"}},
-			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: fantasy.ProducerOf(API, "claude-x"), Type: "server_tool_use"}}},
-			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: fantasy.ProducerOf(API, "claude-x"), Type: "server_tool_use", Data: jsontext.Value(`{"type":"server_tool_use","id":"toolu_9","name":"web_search","input":{"query":"x"}}`)}}},
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: fantasy.ProducerOf(API, "claude-x"), Type: "server_tool_use"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: fantasy.ProducerOf(API, "claude-x"), Type: "server_tool_use", Data: jsontext.Value(`{"type":"server_tool_use","id":"toolu_9","name":"web_search","input":{"query":"x"}}`)}}},
 			{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText}},
 			{Kind: fantasy.EventTextDelta, Index: 1, Delta: "done"},
 			{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "done"}},
@@ -396,12 +396,12 @@ func TestEncodeResponseSkipsParts(t *testing.T) {
 	}{
 		{"nil reasoning", []fantasy.Part{{Kind: fantasy.PartReasoning}}},
 		{"nil tool call", []fantasy.Part{{Kind: fantasy.PartToolCall}}},
-		{"provider without data", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block"}}}},
-		{"provider with a null", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`null`)}}}},
-		{"provider with an array", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`[]`)}}}},
-		{"provider with a string", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`"x"`)}}}},
-		{"another API's provider block", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: gemini, Type: "gemini_grounding", Data: jsontext.Value(`{"type":"gemini_grounding","x":1}`)}}}},
-		{"producerless provider block", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: "web_search_tool_result", Data: jsontext.Value(`{"type":"web_search_tool_result","content":[]}`)}}}},
+		{"provider without data", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block"}}}},
+		{"provider with a null", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block", Data: jsontext.Value(`null`)}}}},
+		{"provider with an array", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block", Data: jsontext.Value(`[]`)}}}},
+		{"provider with a string", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block", Data: jsontext.Value(`"x"`)}}}},
+		{"another API's provider block", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: gemini, Type: "gemini_grounding", Data: jsontext.Value(`{"type":"gemini_grounding","x":1}`)}}}},
+		{"producerless provider block", []fantasy.Part{{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Type: "web_search_tool_result", Data: jsontext.Value(`{"type":"web_search_tool_result","content":[]}`)}}}},
 		{"gemini reasoning", []fantasy.Part{{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: gemini, Text: "thought", Signature: []byte("Z2Vt")}}}},
 		{"openai encrypted reasoning", []fantasy.Part{{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: openai, Encrypted: []byte("enc")}}}},
 		{"producerless reasoning", []fantasy.Part{{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "thought", Signature: sig}}}},
@@ -440,7 +440,7 @@ func TestEncodeResponseSkipsParts(t *testing.T) {
 		// Redacted thinking that also carries text is the data alone.
 		{"redacted thinking with text", fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Producer: ours, Text: "summary", Encrypted: []byte("ZW5j")}},
 			`{"type":"redacted_thinking","data":"ZW5j"}`},
-		{"provider block", fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`{"type":"future_block","x":1}`)}},
+		{"provider block", fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block", Data: jsontext.Value(`{"type":"future_block","x":1}`)}},
 			`{"type":"future_block","x":1}`},
 		{"text", fantasy.Part{Kind: fantasy.PartText, Text: "hi"}, `{"type":"text","text":"hi"}`},
 	} {

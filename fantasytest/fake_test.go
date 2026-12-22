@@ -83,7 +83,7 @@ func TestFakeFollowsContract(t *testing.T) {
 			fantasy.TextPart("calling"),
 			fantasy.ToolCallPart(call),
 			fantasy.ToolCallPart(fantasy.ToolCall{Name: "noop"}),
-			{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: "web_search_tool_result", Data: jsontext.Value(`{}`)}},
+			{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Type: "web_search_tool_result", Data: jsontext.Value(`{}`)}},
 		}},
 		{Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{ID: "c3", Name: "note", Input: jsontext.Value(`{"text":"1,2,`), Invalid: true})}, Finish: fantasy.FinishLength},
 		{Parts: []fantasy.Part{fantasy.TextPart("partial")}, Err: errors.New("connection reset")},
@@ -274,6 +274,18 @@ func TestCheckStreamCatches(t *testing.T) {
 		t.Errorf("a well-formed stream: %q", rec.errs)
 	}
 
+	// FinishUnknown is a finish; the zero FinishReason is a missing one.
+	rec = &tb{TB: t}
+	drain(CheckStream(rec, "fake", "m", events(startEv, fantasy.Event{Kind: fantasy.EventFinish, Finish: fantasy.FinishUnknown})))
+	if len(rec.errs) > 0 {
+		t.Errorf("FinishUnknown: %q", rec.errs)
+	}
+	rec = &tb{TB: t}
+	drain(CheckStream(rec, "fake", "m", events(startEv, fantasy.Event{Kind: fantasy.EventFinish})))
+	if !rec.failed("EventFinish without a Finish") {
+		t.Errorf("finish without a reason: %q", rec.errs)
+	}
+
 	rec = &tb{TB: t}
 	drain(CheckStream(rec, "fake", "m", func(yield func(fantasy.Event, error) bool) { yield(fantasy.Event{}, errors.New("plain")) }))
 	if !rec.failed("not *fantasy.Error") {
@@ -397,6 +409,9 @@ func TestFakeInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := r.Info
+	if r.Finish != fantasy.FinishUnknown {
+		t.Errorf("scripted FinishUnknown came out as %v", r.Finish)
+	}
 	if i.ID != "fake-1" || i.Model != "m" || i.Header.Get("X-Prism-Model-Id") != "m" || i.FinishRaw != "MALFORMED_FUNCTION_CALL" || i.FinishMessage != "bad call" {
 		t.Errorf("info %+v", i)
 	}

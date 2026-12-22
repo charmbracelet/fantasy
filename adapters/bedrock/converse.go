@@ -23,7 +23,7 @@ func NewConverse(region string, auth transport.Authorizer) *converse.Client {
 // ConverseAdapter returns the Bedrock hooks for a converse.Client built by
 // hand: eventstream framing and AWS error classification.
 func ConverseAdapter() converse.Adapter {
-	return converse.Adapter{Events: converseEvents, Error: converseStatus}
+	return converse.Adapter{Name: Name, Events: converseEvents, Error: converseStatus}
 }
 
 func converseEvents(resp *http.Response) sse.Source {

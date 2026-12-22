@@ -411,7 +411,7 @@ func TestServerStreamRejectsBadEvents(t *testing.T) {
 		"end without part":   {Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
 		"tool without call":  {Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartToolCall}},
 		"provider without data": {Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider,
-			Provider: &fantasy.Provider{Producer: fantasy.ProducerOf(API, "gpt-x"), Type: "web_search_call"}}},
+			Provider: &fantasy.ProviderBlock{Producer: fantasy.ProducerOf(API, "gpt-x"), Type: "web_search_call"}}},
 		"unknown part kind": {Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartKind(99)}},
 	} {
 		e := NewStreamEncoder(io.Discard, StreamOptions{})
@@ -434,7 +434,7 @@ func TestServerStreamRejectsBadEvents(t *testing.T) {
 // refused by default; with SkipForeignProvider it is skipped without an
 // output item, the output indexes stay dense, and the stream finishes.
 func TestServerStreamSkipForeignProvider(t *testing.T) {
-	foreign := &fantasy.Provider{
+	foreign := &fantasy.ProviderBlock{
 		Producer: fantasy.ProducerOf("messages", "claude-x"),
 		Type:     "web_search_tool_result",
 		Data:     jsontext.Value(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}`),

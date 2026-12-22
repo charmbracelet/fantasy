@@ -28,7 +28,7 @@ func TestNewToolStrictInput(t *testing.T) {
 	})
 	run := func(tool Tool, input string) (fantasy.ToolResult, error) {
 		c := fantasy.ToolCall{ID: "1", Name: tool.Name, Input: jsontext.Value(input)}
-		b := (&Agent{Tools: []Tool{tool}}).RunTools(t.Context(), []fantasy.ToolCall{c}, nil)
+		b := runTools(t, &Agent{Tools: []Tool{tool}}, []fantasy.ToolCall{c}, nil)
 		if len(b.Results) != 1 {
 			return fantasy.ToolResult{}, fmt.Errorf("results %+v", b.Results)
 		}

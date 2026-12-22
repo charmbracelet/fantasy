@@ -36,7 +36,7 @@ func rank(name string) (fantasy.Effort, bool) {
 			return s.e, true
 		}
 	}
-	return fantasy.EffortDefault, false
+	return fantasy.EffortAuto, false
 }
 
 // TestLevelNames walks both sides: every fantasy.Effort against the name
@@ -48,7 +48,7 @@ func TestLevelNames(t *testing.T) {
 	// Max last; pin it so a new level inserted upstream cannot silently
 	// reorder the clamp.
 	for i, s := range scale {
-		if want := fantasy.EffortDefault + fantasy.Effort(i+1); s.e != want {
+		if want := fantasy.EffortAuto + fantasy.Effort(i+1); s.e != want {
 			t.Errorf("scale[%d] %q = %d, want %d (fantasy.Effort order changed)", i, s.name, s.e, want)
 		}
 	}
@@ -176,7 +176,7 @@ func TestCatalogClamp(t *testing.T) {
 			// like a toggleable one, so the general rules below cover it.
 			// One that lists none takes none, and Reasoning says the same.
 			if m.Reasoning.Thinking == catwalk.ThinkingAlways && len(levels) == 0 {
-				if got, ok := Effort(m, fantasy.EffortMax); got != fantasy.EffortDefault || ok {
+				if got, ok := Effort(m, fantasy.EffortMax); got != fantasy.EffortAuto || ok {
 					t.Errorf("%s/%s always thinks without levels: Effort(Max) = %d, %v; want Default, false", p.ID, m.ID, got, ok)
 				}
 				continue
@@ -193,7 +193,7 @@ func TestCatalogClamp(t *testing.T) {
 				}
 				continue
 			}
-			hi, lo := fantasy.EffortDefault, fantasy.EffortMax
+			hi, lo := fantasy.EffortAuto, fantasy.EffortMax
 			for _, name := range levels {
 				e := mustRank(t, name)
 				hi, lo = max(hi, e), min(lo, e)
@@ -205,7 +205,7 @@ func TestCatalogClamp(t *testing.T) {
 			if got, ok := Effort(m, fantasy.EffortNone); got != lo || ok != wantOK {
 				t.Errorf("%s/%s %v: Effort(None) = %d, %v; want %d, %v", p.ID, m.ID, levels, got, ok, lo, wantOK)
 			}
-			if got, ok := Effort(m, fantasy.EffortDefault); got != catalogDefault(t, m) || !ok {
+			if got, ok := Effort(m, fantasy.EffortAuto); got != catalogDefault(t, m) || !ok {
 				t.Errorf("%s/%s %v: Effort(Default) = %d, %v; want %d, true", p.ID, m.ID, levels, got, ok, catalogDefault(t, m))
 			}
 			// Every level the model lists is reachable unchanged.
@@ -221,12 +221,12 @@ func TestCatalogClamp(t *testing.T) {
 
 // catalogDefault reads a model's default off the catalog by hand: the
 // declared default when the model lists it, else its first level, else
-// EffortDefault for a model with no levels at all.
+// EffortAuto for a model with no levels at all.
 func catalogDefault(t *testing.T, m catwalk.Model) fantasy.Effort {
 	t.Helper()
 	levels := m.ReasoningEffortLevels()
 	if len(levels) == 0 {
-		return fantasy.EffortDefault
+		return fantasy.EffortAuto
 	}
 	if d := m.Reasoning.DefaultEffortLevel; d != "" && slices.Contains(levels, d) {
 		return mustRank(t, d)

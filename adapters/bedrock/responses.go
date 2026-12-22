@@ -12,5 +12,8 @@ import (
 // only on NewChatCompletions. Streams end with "data: [DONE]" and errors
 // are OpenAI-shaped, both of which responses handles unaided.
 func NewResponses(region string, auth transport.Authorizer) *responses.Client {
-	return &responses.Client{Transport: transport.Client{BaseURL: BaseURL(regionOf(region, auth)) + chatPath, Auth: auth}}
+	return &responses.Client{
+		Transport: transport.Client{BaseURL: BaseURL(regionOf(region, auth)) + chatPath, Auth: auth},
+		Adapter:   responses.Adapter{Name: Name},
+	}
 }

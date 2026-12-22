@@ -18,7 +18,7 @@ import (
 // request with an optional cache and returns a copy of the body.
 type Encoder struct {
 	API     string
-	Model   fantasy.Model // for EncodeCache.Bind
+	Model   fantasy.Model // for NewEncodeCache
 	Convert func(*fantasy.Request) (any, error)
 	Encode  func(wire any, ec *fantasy.EncodeCache) ([]byte, error)
 }
@@ -33,8 +33,8 @@ type Encoder struct {
 // and sometimes reused for the next request instead of converted anew.
 func Diff(t *testing.T, data []byte, e Encoder) {
 	g := NewGen(data, e.API)
-	ec := new(fantasy.EncodeCache)
-	if !ec.Bind(e.Model) {
+	ec := fantasy.NewEncodeCache(e.Model)
+	if ec == nil {
 		t.Fatalf("%T cannot use an EncodeCache", e.Model)
 	}
 	var w any
@@ -199,7 +199,7 @@ func (g *Gen) part(role fantasy.Role) fantasy.Part {
 			}
 			p = fantasy.ToolCallPart(c)
 		default:
-			p = fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: g.producer(), Type: "server_tool_use", Data: jsontext.Value(`{"type":"server_tool_use","id":"x"}`)}}
+			p = fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: g.producer(), Type: "server_tool_use", Data: jsontext.Value(`{"type":"server_tool_use","id":"x"}`)}}
 		}
 	case fantasy.RoleTool:
 		r := fantasy.ToolResult{CallID: "call_" + strconv.Itoa(g.Intn(g.n+1)), Name: "view", IsError: g.Intn(5) == 0}

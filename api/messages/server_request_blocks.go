@@ -292,7 +292,7 @@ func (d *requestDecoder) part(where string, role fantasy.Role, b *ContentBlock) 
 		if !only(fantasy.RoleAssistant) {
 			return fantasy.Part{}, false
 		}
-		return fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: b.Type, Data: b.Raw}}, true
+		return fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Type: b.Type, Data: b.Raw}}, true
 	}
 	if d.Err != nil || p.Kind == 0 {
 		return fantasy.Part{}, false // a failed block, or empty text

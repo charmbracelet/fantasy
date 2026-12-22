@@ -17,7 +17,7 @@ import (
 // go test -tags live -run Conformance ./adapters/bedrock.
 func TestConformance(t *testing.T) {
 	testenv.Live(t)
-	conformance.Conformance(t, conformance.Target{
+	conformance.Run(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/bedrock",
 		API:   messages.API,
 		Model: "us.anthropic.claude-haiku-4-5-20251001-v1:0",

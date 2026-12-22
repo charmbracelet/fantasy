@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -141,7 +140,7 @@ func Framing(h http.Header, body io.Reader, sniff bool) (io.Reader, bool) {
 	br := bufio.NewReaderSize(body, 512)
 	for n := 1; n <= br.Size(); n++ {
 		b, err := br.Peek(n)
-		if stream, done := sse.Sniff(b, err != nil); done {
+		if stream, done := sniffSSE(b, err != nil); done {
 			return br, stream
 		}
 		if err != nil {

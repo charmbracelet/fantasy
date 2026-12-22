@@ -2,10 +2,11 @@ package generatecontent
 
 import (
 	"charm.land/fantasy/v2/internal/enccache"
+	"charm.land/fantasy/v2/internal/encstate"
 )
 
 // cache writes r's contents, or its tools, from an encodeCache. It is
-// a func value made only by EncodeState, so programs that never bind a
+// a func value made only by EncodeState, so programs that never make a
 // fantasy.EncodeCache link none of the caching code; a func type, not
 // an interface, because asserting to it costs encode a pointer compare
 // and the binary one small type, where an interface needs an itab.
@@ -20,13 +21,9 @@ type encodeCache struct {
 	tools    enccache.List[Tool]
 }
 
-// EncodeState implements fantasy.EncodeCache's hook for encoders.
-func (c *Client) EncodeState(prev any) any {
-	if s, ok := prev.(cache); ok {
-		return s
-	}
-	return new(encodeCache).write
-}
+// EncodeState is fantasy.NewEncodeCache's hook for encoders, of no use
+// elsewhere: its result is internal.
+func (c *Client) EncodeState() encstate.State { return new(encodeCache).write }
 
 func (c *encodeCache) write(e *enc, r *Request, tools bool) {
 	if tools {

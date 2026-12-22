@@ -389,7 +389,7 @@ func (d *requestDecoder) providerPart(where string, v jsontext.Value, other map[
 	if isResponse {
 		typ = "functionResponse"
 	}
-	m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: decodedProducer, Type: typ, Data: v}})
+	m.Parts = append(m.Parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: decodedProducer, Type: typ, Data: v}})
 }
 
 // systemInstruction maps a system instruction: its text parts become

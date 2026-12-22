@@ -188,7 +188,7 @@ func thinking(g *GenerationConfig, r *fantasy.Request, opts *Options) error {
 				b = max(c.min, min(b, c.max))
 			}
 			t.ThinkingBudget = &b
-		case c.levels != 0 && rc.Effort != fantasy.EffortDefault:
+		case c.levels != 0 && rc.Effort != fantasy.EffortAuto:
 			t.ThinkingLevel = effortLevel(rc.Effort, c.levels)
 		case rc.Budget > 0:
 			b := rc.Budget

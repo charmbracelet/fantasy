@@ -37,6 +37,8 @@ type State struct {
 	// previous step sent (see fantasy.EncodeCache). It is not persisted;
 	// copies of a State share it, which is safe, merely slower.
 	encode *fantasy.EncodeCache
+	// encodeAPI is the wire API encode was made for.
+	encodeAPI string
 	// running guards against two Runs or Steps on one State at once. It is
 	// a pointer, allocated on first use, so copies of a State share it:
 	// a copy taken during a Run is busy until the original ends (then
@@ -66,14 +68,11 @@ func (s *State) release() {
 	}
 }
 
-// encodeCache returns s's encode cache bound to m, or nil when m's
-// encoder cannot use one.
+// encodeCache returns s's encode cache, made anew when the app switched to
+// a model of another API, or nil when m's encoder cannot use one.
 func (s *State) encodeCache(m fantasy.Model) *fantasy.EncodeCache {
-	if s.encode == nil {
-		s.encode = new(fantasy.EncodeCache)
-	}
-	if !s.encode.Bind(m) {
-		return nil
+	if api := fantasy.Describe(m).API; s.encode == nil || s.encodeAPI != api {
+		s.encode, s.encodeAPI = fantasy.NewEncodeCache(m), api
 	}
 	return s.encode
 }
@@ -92,12 +91,14 @@ func (s *State) Resolve(id string, r Result, err error) error {
 // its results answer their calls, and its Pending becomes s.Pending,
 // carrying any input Policy rewrote, and repaired calls replace theirs in
 // the assistant message. Answering the last call writes the tool message.
+// A batch that leaves out some of s.Pending, as the empty one RunTools
+// returns with an error does, is refused: its calls would be lost.
 func (s *State) Apply(b Batch) error {
-	if b.Err != nil {
-		return b.Err
-	}
 	if err := s.checkPending(b.Results, b.Pending); err != nil {
 		return err
+	}
+	if n := len(s.Pending) - len(b.Results) - len(b.Pending); n > 0 {
+		return fmt.Errorf("agent: the batch leaves out %d pending tool calls", n)
 	}
 	if err := s.recordCalls(b.Repaired, "repaired"); err != nil {
 		return err

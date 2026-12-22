@@ -222,7 +222,6 @@ func (d *driver) run(ctx context.Context) (out outcome, err error) {
 	if auto {
 		mode = ModeNative
 	}
-	budget := max(d.c.Attempts, 1)
 	failures := 0
 	var raw jsontext.Value
 	repaired := false
@@ -247,7 +246,11 @@ func (d *driver) run(ctx context.Context) (out outcome, err error) {
 		var called bool
 		raw, called = d.reply(resp, mode)
 		if resp.Finish == fantasy.FinishContentFilter {
-			return fail(ErrContentFilter)
+			msg := "reply blocked by the content filter"
+			if m := resp.Info.FinishMessage; m != "" {
+				msg += ": " + m
+			}
+			return fail(&fantasy.Error{Kind: fantasy.ErrContentFilter, API: fantasy.Describe(d.m).API, Message: msg})
 		}
 		if resp.Finish == fantasy.FinishLength {
 			// Cut off by the limit: the same request would be cut off
@@ -285,7 +288,7 @@ func (d *driver) run(ctx context.Context) (out outcome, err error) {
 			mode, auto = ModeTool, false
 			continue
 		}
-		if failures++; failures >= budget {
+		if failures++; failures > d.c.Retries {
 			return fail(cause)
 		}
 	}
@@ -346,14 +349,7 @@ func (d *driver) reply(resp *fantasy.Response, mode Mode) (raw jsontext.Value, c
 		if p.Kind != fantasy.PartToolCall || p.ToolCall.Name != d.name {
 			continue
 		}
-		in := p.ToolCall.Input
-		if p.ToolCall.Invalid {
-			// A call cut off or not JSON keeps its raw text as a JSON string.
-			if s, err := jsontext.AppendUnquote(nil, in); err == nil {
-				return jsontext.Value(s), true
-			}
-		}
-		return slices.Clone(in), true
+		return jsontext.Value(p.ToolCall.RawInput()), true
 	}
 	return nil, false
 }

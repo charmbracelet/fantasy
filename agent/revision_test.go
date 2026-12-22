@@ -173,7 +173,7 @@ func TestNextRequest(t *testing.T) {
 	if _, err := a.Step(t.Context(), s, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(a.RunTools(t.Context(), s.Pending, nil)); err != nil {
+	if err := s.Apply(runTools(t, a, s.Pending, nil)); err != nil {
 		t.Fatal(err)
 	}
 	want = append(want, a.NextRequest(s))

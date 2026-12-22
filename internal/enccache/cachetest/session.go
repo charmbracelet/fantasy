@@ -31,14 +31,14 @@ func (c *capture) RoundTrip(r *http.Request) (*http.Response, error) {
 // Session checks a client end to end over a growing agent session (the
 // benchfixture conversation, one tool turn per step, with a cache hint
 // that moves to the newest message as apps place it): with an
-// EncodeCache bound to the client, every request posts the body it posts
+// EncodeCache for the client, every request posts the body it posts
 // without one.
 func Session(t *testing.T, model string, newClient func(*http.Client) fantasy.Model) {
 	t.Helper()
 	cp := &capture{}
 	m := newClient(&http.Client{Transport: cp})
-	ec := new(fantasy.EncodeCache)
-	if !ec.Bind(m) {
+	ec := fantasy.NewEncodeCache(m)
+	if ec == nil {
 		t.Fatalf("%T cannot use an EncodeCache", m)
 	}
 	send := func(req *fantasy.Request) []byte {
@@ -78,7 +78,7 @@ func SessionRequests(model string, n int) []*fantasy.Request {
 	return reqs
 }
 
-// Held returns the heap bytes an EncodeCache bound to m still holds
+// Held returns the heap bytes an EncodeCache for m still holds
 // after run has encoded requests with it: the kept copies and encodings,
 // which is the memory a cached conversation costs between requests.
 func Held(m fantasy.Model, run func(*fantasy.EncodeCache)) float64 {
@@ -89,8 +89,7 @@ func Held(m fantasy.Model, run func(*fantasy.EncodeCache)) float64 {
 		runtime.ReadMemStats(s)
 	}
 	gc(&before)
-	ec := new(fantasy.EncodeCache)
-	ec.Bind(m)
+	ec := fantasy.NewEncodeCache(m)
 	run(ec)
 	gc(&after)
 	runtime.KeepAlive(ec)

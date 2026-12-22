@@ -48,8 +48,7 @@ suffix.) The steps, once v2 is tagged:
 ## Response Extra
 
 `WithMetadata` passes `ResponseInfo.Extra` through, but v1 requests cannot
-ask for it: a bridge user sees it only if they construct the v2 model with
-`CaptureExtra` set on its Options.
+ask for it: set `CaptureExtra` on the v2 request in `WithPrepare`.
 
 ## Cost
 

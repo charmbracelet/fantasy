@@ -151,7 +151,7 @@ func expectFrom(t *testing.T, in *cassette.Interaction, producer string) expecte
 			calls++
 			e.parts = append(e.parts, fantasy.ToolCallPart(fantasy.ToolCall{ID: it.CallID, ItemID: it.ID, Name: it.Name, Input: jsontext.Value(it.Arguments)}))
 		default:
-			e.parts = append(e.parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: it.Type, Data: raw}})
+			e.parts = append(e.parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: it.Type, Data: raw}})
 		}
 	}
 	switch {
@@ -213,8 +213,8 @@ func compare(t *testing.T, got *fantasy.Response, want expected) {
 			if d := cassette.BodyDiff(g.Provider.Data, w.Provider.Data); len(d) > 0 {
 				t.Errorf("part %d data: %v", i, d)
 			}
-			g.Provider = &fantasy.Provider{Producer: g.Provider.Producer, Type: g.Provider.Type}
-			w.Provider = &fantasy.Provider{Producer: w.Provider.Producer, Type: w.Provider.Type}
+			g.Provider = &fantasy.ProviderBlock{Producer: g.Provider.Producer, Type: g.Provider.Type}
+			w.Provider = &fantasy.ProviderBlock{Producer: w.Provider.Producer, Type: w.Provider.Type}
 		}
 		if !reflect.DeepEqual(g, w) {
 			t.Errorf("part %d:\n got %s\nwant %s", i, mustJSON(g), mustJSON(w))

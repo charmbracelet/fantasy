@@ -34,6 +34,9 @@ type Call struct {
 // Adapter supplies what the Converse payloads leave to the host: the
 // eventstream framing and AWS error classification (adapters/bedrock).
 type Adapter struct {
+	// Name is the provider's name ("openrouter", "bedrock"), which
+	// Describe reports as Description.Provider. It changes nothing sent.
+	Name string
 	// Prepare may edit the Call before the body is encoded. An error that
 	// is not a *fantasy.Error is reported as ErrInvalidRequest.
 	Prepare func(ctx context.Context, c *Call) error
@@ -68,7 +71,7 @@ var (
 
 // Describe implements fantasy.Describer.
 func (c *Client) Describe() fantasy.Description {
-	return fantasy.Description{API: API, BaseURL: c.Transport.BaseURL}
+	return fantasy.Description{Provider: c.Adapter.Name, API: API, BaseURL: c.Transport.BaseURL}
 }
 
 // Path is the Converse path for modelID. The id is escaped as one path
@@ -113,8 +116,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			return
 		}
 		defer resp.Body.Close()
-		opts := options(req, &c.Options)
-		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: opts.CaptureExtra}
+		s := &stream{model: req.Model, header: resp.Header, resp: resp, capture: req.CaptureExtra}
 		// A streaming request answered with a plain JSON body is replayed,
 		// not framed: the non-streaming endpoint answers with one, whatever
 		// its Content-Type says.
@@ -155,7 +157,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if err != nil {
 		return nil, err
 	}
-	h := transport.MergeHeader(make(http.Header, len(c.Transport.Header)+len(req.Header)), c.Transport.Header, req.Header)
+	h := wire.MergeHeader(make(http.Header, len(c.Transport.Header)+len(req.Header)), c.Transport.Header, req.Header)
 	call := Call{Src: req, Request: w, Header: h, Path: Path(w.ModelID, c.Adapter.Events != nil)}
 	if c.Adapter.Prepare != nil {
 		if err := c.Adapter.Prepare(ctx, &call); err != nil {
@@ -166,7 +168,7 @@ func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response
 	if err != nil {
 		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err}
 	}
-	resp, err := c.Transport.PostPrepared(ctx, API, call.Path, body, call.Header, release)
+	resp, err := c.Transport.Post(ctx, API, call.Path, body, call.Header, release)
 	if err != nil {
 		return nil, c.httpError(err)
 	}

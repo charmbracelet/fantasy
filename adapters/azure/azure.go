@@ -1,7 +1,11 @@
 // Package azure runs Azure OpenAI deployments over the v1 API,
-// https://<resource>.openai.azure.com/openai/v1, authorized with an
-// Api-Key header: Chat Completions with New, the Responses API with
-// NewResponses. Request.Model names the deployment.
+// https://<resource>.openai.azure.com/openai/v1: Chat Completions with
+// NewChatCompletions, the Responses API with NewResponses. Request.Model
+// names the deployment.
+//
+// Both take a transport.Authorizer: APIKey for a resource key, or for
+// Entra ID anything that sends a bearer token, such as transport.Bearer
+// with a current token or a transport.AuthFunc that refreshes one.
 package azure
 
 import (
@@ -15,27 +19,34 @@ import (
 const (
 	// EnvAPIKey is the conventional variable for the key.
 	EnvAPIKey = "AZURE_OPENAI_API_KEY"
-	// Name is the provider's name.
+	// Name is the provider's name, as fantasy.Describe reports it.
 	Name = "azure"
 )
 
-// New returns a Chat Completions client for endpoint, which is a resource
-// name, an Azure resource host or URL in any of its forms, or another base
-// URL used as is (see BaseURL). An empty apiKey sends no Api-Key header.
-func New(endpoint, apiKey string) *chatcompletions.Client {
-	return &chatcompletions.Client{Transport: transport.Client{BaseURL: BaseURL(endpoint), Auth: auth(apiKey)}}
+// NewChatCompletions returns a Chat Completions client for endpoint, which
+// is a resource name, an Azure resource host or URL in any of its forms, or
+// another base URL used as is (see BaseURL). A nil auth sends no
+// credentials.
+func NewChatCompletions(endpoint string, auth transport.Authorizer) *chatcompletions.Client {
+	return &chatcompletions.Client{
+		Transport: transport.Client{BaseURL: BaseURL(endpoint), Auth: auth},
+		Adapter:   chatcompletions.Adapter{Name: Name},
+	}
 }
 
-// NewResponses returns a Responses API client for endpoint, as New does
-// for Chat Completions: Azure serves that API under the same base URL, as
-// OpenAI does, so the client needs no adapter.
-func NewResponses(endpoint, apiKey string) *responses.Client {
-	return &responses.Client{Transport: transport.Client{BaseURL: BaseURL(endpoint), Auth: auth(apiKey)}}
+// NewResponses returns a Responses API client for endpoint, as
+// NewChatCompletions does for Chat Completions: Azure serves that API under
+// the same base URL, as OpenAI does.
+func NewResponses(endpoint string, auth transport.Authorizer) *responses.Client {
+	return &responses.Client{
+		Transport: transport.Client{BaseURL: BaseURL(endpoint), Auth: auth},
+		Adapter:   responses.Adapter{Name: Name},
+	}
 }
 
-// auth sends "Api-Key: apiKey"; an empty key sends no header, as the api
-// packages' New("") does.
-func auth(apiKey string) transport.Authorizer { return transport.Header("Api-Key", apiKey) }
+// APIKey authorizes with a resource key, sent as "Api-Key: key". An empty
+// key authorizes nothing: it returns nil, so no empty header is sent.
+func APIKey(key string) transport.Authorizer { return transport.Header("Api-Key", key) }
 
 // hosts are the Azure domains whose resources serve the OpenAI v1 API.
 var hosts = [...]string{".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"}

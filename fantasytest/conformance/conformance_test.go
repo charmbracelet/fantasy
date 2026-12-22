@@ -55,7 +55,7 @@ func (t *tb) run(f func()) {
 // capable model would. It proves the suite asserts on fantasy-level
 // requests and responses, not on wire bodies.
 func TestConformanceFake(t *testing.T) {
-	Conformance(t, Target{
+	Run(t, Target{
 		API:    "fake",
 		Model:  "fake-1",
 		Direct: true,
@@ -218,7 +218,7 @@ func TestConformancePreconditionsNeedNoCassette(t *testing.T) {
 	skip := map[string]string{}
 	for _, sc := range scenarios() {
 		if sc.optIn {
-			continue // Conformance runs it only for a Target that lists it
+			continue // Run runs it only for a Target that lists it
 		}
 		if sc.skip == nil {
 			skip[sc.name] = "not under test"
@@ -228,6 +228,6 @@ func TestConformancePreconditionsNeedNoCassette(t *testing.T) {
 	if len(skip) != len(scenarios())-4 {
 		t.Fatalf("want 3 scenarios with preconditions, skip %v", skip)
 	}
-	Conformance(t, Target{Dir: dir, API: "fake", Model: "m", Skip: skip,
+	Run(t, Target{Dir: dir, API: "fake", Model: "m", Skip: skip,
 		New: func(string, http.RoundTripper) fantasy.Model { return &fantasytest.Fake{} }})
 }

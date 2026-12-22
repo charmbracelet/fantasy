@@ -393,8 +393,8 @@ func TestServerStreamEmptyProviderAndBadEvents(t *testing.T) {
 		{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
-		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}}},
-		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
 	e := NewStreamEncoder(StreamOptions{})
@@ -537,7 +537,7 @@ func TestEncodeResponse(t *testing.T) {
 			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Encrypted: []byte{1, 2, 3}, Producer: producer}},
 			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "unsigned", Producer: producer}},
 			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "foreign", Signature: []byte("x"), Producer: fantasy.ProducerOf("other", "m")}},
-			{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}},
+			{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: "x", Data: []byte(`{"a":1}`)}},
 			fantasy.ToolCallPart(fantasy.ToolCall{ID: "tooluse_1", Name: "f", Input: []byte(`{"a":1}`)}),
 		}},
 	}

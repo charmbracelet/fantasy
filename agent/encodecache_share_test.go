@@ -109,7 +109,7 @@ func clients() []client {
 
 // TestEncodeCacheMiddlewareAndSwitch sends one growing session through
 // rewriting middleware, switching api package every few steps, with a
-// single EncodeCache: rebound on some switches and not on others, so
+// EncodeCache made anew on some switches and kept on others, so
 // encoders also meet another package's state. Every body must equal the
 // one sent without a cache.
 func TestEncodeCacheMiddlewareAndSwitch(t *testing.T) {
@@ -124,12 +124,12 @@ func TestEncodeCacheMiddlewareAndSwitch(t *testing.T) {
 		cached = append(cached, target{fantasy.Wrap(c.new(&http.Client{Transport: cb}), func(m fantasy.Model) fantasy.Model { return &rewriter{next: m} }), cb})
 		plain = append(plain, target{fantasy.Wrap(c.new(&http.Client{Transport: pb}), func(m fantasy.Model) fantasy.Model { return &rewriter{next: m} }), pb})
 	}
-	ec := new(fantasy.EncodeCache)
+	var ec *fantasy.EncodeCache
 	for i, req := range cachetest.SessionRequests("gemini-2.5-flash", 30) {
 		k := (i / 3) % len(cs)
-		if i%3 == 0 && i%2 == 0 { // rebind on every other switch
-			if !ec.Bind(cached[k].m) {
-				t.Fatalf("Bind did not find %s's encoder through the middleware", cs[k].name)
+		if i%3 == 0 && i%2 == 0 { // a new cache on every other switch
+			if ec = fantasy.NewEncodeCache(cached[k].m); ec == nil {
+				t.Fatalf("NewEncodeCache did not find %s's encoder through the middleware", cs[k].name)
 			}
 		}
 		want := post(t, plain[k].m, plain[k].c, req)
@@ -160,9 +160,9 @@ func TestEncodeCacheConcurrent(t *testing.T) {
 					t.FailNow()
 				}
 			}
-			ec := new(fantasy.EncodeCache)
-			if !ec.Bind(pm) {
-				t.Fatal("cannot bind")
+			ec := fantasy.NewEncodeCache(pm)
+			if ec == nil {
+				t.Fatal("no cache")
 			}
 			var wg sync.WaitGroup
 			for g := range 4 {

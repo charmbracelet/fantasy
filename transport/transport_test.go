@@ -34,15 +34,15 @@ func TestPost(t *testing.T) {
 		w.Write([]byte("ok"))
 	}))
 	defer srv.Close()
-	c := &Client{BaseURL: srv.URL + "/v1/", Header: http.Header{"X-App": {"a"}}, Auth: Bearer("k")}
+	c := &Client{BaseURL: srv.URL + "/v1/", Auth: Bearer("k")}
 
-	resp, err := c.Post(t.Context(), "test", "/chat", []byte(`{}`), nil, nil)
+	resp, err := c.Post(t.Context(), "test", "/chat", []byte(`{}`), http.Header{"X-App": {"a"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 
-	_, err = c.Post(t.Context(), "test", "/chat", []byte(`{}`), http.Header{"X-Fail": {"1"}}, nil)
+	_, err = c.Post(t.Context(), "test", "/chat", []byte(`{}`), http.Header{"X-App": {"a"}, "X-Fail": {"1"}}, nil)
 	se, ok := errors.AsType[*StatusError](err)
 	if !ok {
 		t.Fatalf("got %T %v", err, err)
@@ -60,33 +60,32 @@ func TestPost(t *testing.T) {
 // Each outcome is the same whenever the timer fires (before the headers,
 // in the body, or before the request is even sent), so the timers are a
 // few milliseconds: nothing here depends on how long the server takes.
-// TestPostPrepared: the header a caller prepared is the whole header. Post
-// merges Client.Header under it; PostPrepared leaves out what is not there,
-// as an adapter's Prepare removed it, and still sends what it kept.
-func TestPostPrepared(t *testing.T) {
+// TestPostSendsOnlyItsHeader: the header a caller prepared is the whole
+// header. What Adapter.Prepare removed is not put back from Client.Header,
+// and neither header is written to.
+func TestPostSendsOnlyItsHeader(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Kept") != "k" || r.Header.Get("X-App") != "" {
+		if r.Header.Get("X-Kept") != "k" || r.Header.Get("X-App") != "" || r.Header.Get("Authorization") != "Bearer k" {
 			t.Errorf("bad request header: %v", r.Header)
 		}
 		w.Write([]byte("ok"))
 	}))
 	defer srv.Close()
-	c := &Client{BaseURL: srv.URL, Header: http.Header{"X-App": {"a"}}}
-	h := MergeHeader(make(http.Header), c.Header, http.Header{"X-Kept": {"k"}})
-	h.Del("X-App") // what Prepare decided; Post would add it back
-
-	resp, err := c.PostPrepared(t.Context(), "test", "/chat", []byte(`{}`), h, nil)
+	c := &Client{BaseURL: srv.URL, Header: http.Header{"X-App": {"a"}}, Auth: Bearer("k")}
+	h := http.Header{"X-Kept": {"k"}}
+	resp, err := c.Post(t.Context(), "test", "/chat", []byte(`{}`), h, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if c.Header.Get("X-App") != "a" {
-		t.Errorf("PostPrepared changed Client.Header: %v", c.Header)
+	if len(c.Header) != 1 || c.Header.Get("X-App") != "a" || len(h) != 1 {
+		t.Errorf("Post changed a header it was given: client %v, call %v", c.Header, h)
 	}
+}
 
-	c.Auth = Bearer("")
-	if c.Auth != nil {
-		t.Errorf("Bearer(\"\") is %T, want nil", c.Auth)
+func TestBearerEmpty(t *testing.T) {
+	if a := Bearer(""); a != nil {
+		t.Errorf("Bearer(\"\") is %T, want nil", a)
 	}
 }
 
@@ -204,32 +203,6 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
-// TestMergeHeader: later sources win per canonical key, and values are
-// clipped so appending to the result never writes into a source.
-func TestMergeHeader(t *testing.T) {
-	shared := make([]string, 1, 4)
-	shared[0] = "client"
-	h := MergeHeader(http.Header{"Accept": {"default"}},
-		http.Header{"x-a": shared, "x-b": {"client"}},
-		http.Header{"X-B": {"request"}, "accept": {"request"}})
-	h.Add("X-A", "added")
-	if got := h.Values("X-A"); len(got) != 2 || got[0] != "client" || got[1] != "added" {
-		t.Errorf("X-A = %q", got)
-	}
-	if shared[:2][1] != "" {
-		t.Errorf("Add wrote into the source's array: %q", shared[:2])
-	}
-	if got := h.Values("X-B"); len(got) != 1 || got[0] != "request" {
-		t.Errorf("X-B = %q, want the later source's", got)
-	}
-	if got := h.Values("Accept"); len(got) != 1 || got[0] != "request" {
-		t.Errorf("Accept = %q, want the later source's", got)
-	}
-	if len(h) != 3 {
-		t.Errorf("keys %v, want canonical Accept, X-A, X-B only", h)
-	}
-}
-
 // TestPostRejectsTarget: an empty or relative BaseURL, one that is not
 // http or https, one with a query or fragment, and a path that is empty or
 // lacks its leading "/" are ErrInvalidRequest, sent nowhere, and release
@@ -288,47 +261,6 @@ func TestPostRejectsTarget(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-// TestErrorWrapperTypedNil: a typed nil *fantasy.Error first in a joined
-// chain does not hide a real one behind it; errors.AsType alone stops at
-// the nil pointer, so the api packages' httpError classified such a result
-// as the default error instead of the adapter's.
-func TestErrorWrapperTypedNil(t *testing.T) {
-	quota := &fantasy.Error{Kind: fantasy.ErrQuota, API: "test"}
-	boom := errors.New("boom")
-	for _, tc := range []struct {
-		name  string
-		err   error
-		found bool // whether the quota error must be found in the result
-	}{
-		{"real", quota, true},
-		{"wrapped real", fmt.Errorf("a: %w", quota), true},
-		{"typed nil", (*fantasy.Error)(nil), false},
-		{"wrapped typed nil", fmt.Errorf("a: %w", (*fantasy.Error)(nil)), false},
-		{"join typed nil then real", errors.Join((*fantasy.Error)(nil), quota), true},
-		{"join typed nil then wrapper", errors.Join((*fantasy.Error)(nil), fmt.Errorf("b: %w", quota)), true},
-		{"join other then typed nil", errors.Join(boom, (*fantasy.Error)(nil)), false},
-		{"wrap join with typed nil first", fmt.Errorf("a: %w", errors.Join((*fantasy.Error)(nil), quota)), true},
-		{"join typed nil then other", errors.Join((*fantasy.Error)(nil), boom), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := ErrorWrapper(tc.err)
-			if !tc.found {
-				if got != nil {
-					t.Fatalf("ErrorWrapper = %v, want nil", got)
-				}
-				return
-			}
-			if got == nil {
-				t.Fatal("ErrorWrapper = nil, want the error carrying quota")
-			}
-			fe, ok := errors.AsType[*fantasy.Error](got)
-			if !ok || fe != quota {
-				t.Fatalf("ErrorWrapper = %v (%T), want the wrapper of quota", got, got)
-			}
-		})
-	}
-}
 
 // chainMock is a stand-in compressor: it tags the body with "<enc>:" so
 // the server can tell encodings apart and recover the plain body without

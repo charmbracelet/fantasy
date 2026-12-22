@@ -20,10 +20,6 @@ const defaultMaxTokens = 4096
 type Options struct {
 	// Betas are sent in the anthropic-beta header.
 	Betas []string
-	// ParallelToolCalls false sends disable_parallel_tool_use, limiting
-	// the model to one tool call per turn; nil and true leave the API
-	// default, which allows several.
-	ParallelToolCalls *bool
 	// AdaptiveThinking sends thinking type "adaptive" with
 	// output_config.effort instead of a token budget; newer models require it.
 	AdaptiveThinking bool
@@ -34,17 +30,12 @@ type Options struct {
 	// Tools are sent verbatim after the request's tools: server tools such
 	// as {"type":"web_search_20250305","name":"web_search"}.
 	Tools []Tool
-	// CaptureExtra copies response-level members that no typed field carries
-	// into ResponseInfo.Extra. It is off by default because every response
-	// that reports such members costs allocations to capture them; set it
-	// when the caller wants those members.
-	CaptureExtra bool
 }
 
 func (*Options) API() string { return API }
 
 // effortBudget maps a fantasy.Effort to Anthropic thinking tokens, shared
-// with Converse's Claude models (wire.AnthropicBudget). EffortDefault means
+// with Converse's Claude models (wire.AnthropicBudget). EffortAuto means
 // the caller asked for reasoning without a level.
 func effortBudget(e fantasy.Effort) int { return wire.AnthropicBudget(e) }
 
@@ -88,6 +79,9 @@ func options(r *fantasy.Request, defaults *Options) *Options {
 // version could not decode) are skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	opts = options(r, opts)
+	if err := wire.CheckReasoning(API, r); err != nil {
+		return nil, err
+	}
 	w := &Request{
 		Model:         r.Model,
 		MaxTokens:     r.MaxTokens,
@@ -123,7 +117,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 		w.Tools = append(w.Tools, Tool{Name: t.Name, Description: t.Description, InputSchema: t.Schema, CacheControl: cacheControl(t.Cache), Extra: maps.Clone(t.Extra)})
 	}
 	w.Tools = append(w.Tools, opts.Tools...)
-	if err := toolChoice(w, r.ToolChoice, opts); err != nil {
+	if err := toolChoice(w, r); err != nil {
 		return nil, err
 	}
 	if err := thinking(w, r, opts); err != nil {
@@ -141,7 +135,8 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	return w, nil
 }
 
-func toolChoice(w *Request, c fantasy.ToolChoice, opts *Options) error {
+func toolChoice(w *Request, r *fantasy.Request) error {
+	c := r.ToolChoice
 	var tc ToolChoice
 	switch c.Mode {
 	case fantasy.ToolAuto:
@@ -162,7 +157,7 @@ func toolChoice(w *Request, c fantasy.ToolChoice, opts *Options) error {
 	default:
 		return invalid("tool_choice", "unknown tool choice mode")
 	}
-	tc.DisableParallelToolUse = opts.ParallelToolCalls != nil && !*opts.ParallelToolCalls
+	tc.DisableParallelToolUse = r.ParallelToolCalls != nil && !*r.ParallelToolCalls
 	w.ToolChoice = &tc
 	return nil
 }

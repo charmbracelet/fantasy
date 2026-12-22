@@ -57,7 +57,7 @@ func NewMessages(region string, auth transport.Authorizer) *messages.Client {
 // hand (another base URL, a custom http.Client): InvokeModel paths and
 // body, eventstream framing and AWS error classification.
 func MessagesAdapter() messages.Adapter {
-	return messages.Adapter{Prepare: prepare, Events: messagesEvents, Error: messagesStatus}
+	return messages.Adapter{Name: Name, Prepare: prepare, Events: messagesEvents, Error: messagesStatus}
 }
 
 func messagesEvents(resp *http.Response) sse.Source {

@@ -538,10 +538,10 @@ func TestDisableParallelToolUse(t *testing.T) {
 	c := NewMessages("", transport.Bearer("k"))
 	c.Transport.HTTP = &http.Client{Transport: sp}
 	_, err := fantasy.Generate(t.Context(), c, &fantasy.Request{
-		Model:    "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-		Messages: []fantasy.Message{fantasy.User("hi")},
-		Tools:    []fantasy.ToolSpec{{Name: "t", Schema: jsontext.Value(`{"type":"object"}`)}},
-		Options:  []fantasy.Option{&messages.Options{ParallelToolCalls: new(false)}},
+		Model:             "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+		Messages:          []fantasy.Message{fantasy.User("hi")},
+		Tools:             []fantasy.ToolSpec{{Name: "t", Schema: jsontext.Value(`{"type":"object"}`)}},
+		ParallelToolCalls: new(false),
 	})
 	if err != nil {
 		t.Fatal(err)

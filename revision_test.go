@@ -111,11 +111,11 @@ func TestEnumJSON(t *testing.T) {
 		if err := c.unmarshal([]byte(`{"role":"system","kind":"citation","finish":"pause_turn"}`), &r); err != nil {
 			t.Fatalf("%s: unknown names must decode: %v", c.name, err)
 		}
-		if r != (rec{}) {
-			t.Errorf("%s: unknown names decoded to %+v, want zero", c.name, r)
+		if r != (rec{Finish: FinishUnknown}) {
+			t.Errorf("%s: unknown names decoded to %+v, want zero and FinishUnknown", c.name, r)
 		}
-		b, err := c.marshal(r)
-		if err != nil || string(b) != `{"role":"","kind":"","finish":"unknown"}` {
+		b, err := c.marshal(rec{})
+		if err != nil || string(b) != `{"role":"","kind":"","finish":""}` {
 			t.Errorf("%s: zero values marshal to %s %v", c.name, b, err)
 		}
 		if err := c.unmarshal(b, &r); err != nil || r != (rec{}) {
@@ -270,7 +270,7 @@ func TestIdleTimeoutKeepalive(t *testing.T) {
 		ka := step{ev: Event{Kind: EventKeepalive}, wait: d / 2}
 		steps := []step{ev(EventStart), ka, ka, ka, ka, {ev: Event{Kind: EventFinish}, wait: d / 2}}
 		start := time.Now()
-		kinds, err := drain(WithIdleTimeout(d, d)(&script{attempts: [][]step{steps}}), t.Context(), &Request{})
+		kinds, err := drain(WithIdleTimeout(IdleTimeout{First: d, Between: d})(&script{attempts: [][]step{steps}}), t.Context(), &Request{})
 		if err != nil {
 			t.Fatal(err)
 		}

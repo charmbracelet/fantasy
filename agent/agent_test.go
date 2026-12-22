@@ -322,7 +322,7 @@ func TestTruncationGuard(t *testing.T) {
 		{"tool_calls with unfinished call", turn{openLast: true, calls: []fantasy.ToolCall{call("1", "t", `{}`), call("2", "t", `{"a`)}}, false},
 		{"length", turn{finish: fantasy.FinishLength, calls: []fantasy.ToolCall{call("1", "t", `{}`)}}, false},
 		{"content_filter", turn{finish: fantasy.FinishContentFilter, calls: []fantasy.ToolCall{call("1", "t", `{}`)}}, false},
-		{"unknown", turn{finish: fantasy.FinishUnknown + 99, calls: []fantasy.ToolCall{call("1", "t", `{}`)}}, false},
+		{"unknown", turn{finish: fantasy.FinishUnknown, calls: []fantasy.ToolCall{call("1", "t", `{}`)}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -615,7 +615,7 @@ func TestBuildingBlocks(t *testing.T) {
 			}
 			break
 		}
-		b := a.RunTools(t.Context(), s.Pending, nil)
+		b := runTools(t, a, s.Pending, nil)
 		if len(b.Results) != 2 || b.Results[1].CallID != "2" || len(b.Pending) != 0 {
 			t.Fatalf("batch %+v", b)
 		}
@@ -658,5 +658,13 @@ func TestNewToolSchema(t *testing.T) {
 	want := `{"type":"object","properties":{"path":{"type":"string","description":"file to read"},"limit":{"type":"integer"}},"required":["path"],"additionalProperties":false}`
 	if string(tool.Schema) != want {
 		t.Fatalf("schema:\n got %s\nwant %s", tool.Schema, want)
+	}
+}
+
+func TestVerdictString(t *testing.T) {
+	for v, want := range map[Verdict]string{Deny: "deny", Allow: "allow", Defer: "defer", 9: "Verdict(9)"} {
+		if got := v.String(); got != want {
+			t.Errorf("%d: %q, want %q", uint8(v), got, want)
+		}
 	}
 }

@@ -43,7 +43,7 @@ import (
 )
 
 const (
-	// Name names this adapter, as Description and logs may want it;
+	// Name names this adapter, as fantasy.Describe reports it;
 	// errors report the wire API instead.
 	Name = "vertex"
 	// Scope is the OAuth scope Vertex AI tokens need.
@@ -175,7 +175,7 @@ func GenerateContentAdapter(project, location string) generatecontent.Adapter {
 // generateContentAdapter builds the hooks; express leaves the project out
 // of the model path.
 func generateContentAdapter(project, location string, express bool) generatecontent.Adapter {
-	return generatecontent.Adapter{Prepare: func(_ context.Context, c *generatecontent.Call) error {
+	return generatecontent.Adapter{Name: Name, Prepare: func(_ context.Context, c *generatecontent.Call) error {
 		w := c.Request
 		name, err := resource(generatecontent.API, project, location, "google", w.Model, express)
 		if err != nil {
@@ -228,7 +228,7 @@ func generation(model string) int {
 // a header, which Vertex reads. As with NewMessages, a model id that is not
 // a full "projects/..." resource name needs the project.
 func MessagesAdapter(project, location string) messages.Adapter {
-	return messages.Adapter{Error: anthropicError, Prepare: func(_ context.Context, c *messages.Call) error {
+	return messages.Adapter{Name: Name, Error: anthropicError, Prepare: func(_ context.Context, c *messages.Call) error {
 		w := c.Request
 		name, err := resource(messages.API, project, location, "anthropic", w.Model, false)
 		if err != nil {

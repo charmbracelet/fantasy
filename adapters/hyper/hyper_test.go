@@ -86,7 +86,7 @@ func TestPrepareReasoning(t *testing.T) {
 		wire     any
 		thinking any
 	}{
-		{fantasy.EffortDefault, nil, nil, nil},
+		{fantasy.EffortAuto, nil, nil, nil},
 		{fantasy.EffortNone, nil, "none", false},
 		{fantasy.EffortMinimal, nil, "low", true},
 		{fantasy.EffortLow, nil, "low", true},

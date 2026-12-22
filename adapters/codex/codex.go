@@ -24,7 +24,7 @@ import (
 	"charm.land/fantasy/v2/transport"
 )
 
-// Name names this adapter, as Description and logs may want it; errors
+// Name names this adapter, as fantasy.Describe reports it; errors
 // report the wire API ("responses") instead.
 const Name = "codex"
 
@@ -69,7 +69,7 @@ func New(o Config) *responses.Client {
 }
 
 // Adapter returns the Codex hooks, for clients built by hand.
-func Adapter() responses.Adapter { return responses.Adapter{Prepare: prepare} }
+func Adapter() responses.Adapter { return responses.Adapter{Name: Name, Prepare: prepare} }
 
 // prepare drops the members the backend refuses and forces store false.
 func prepare(_ context.Context, c *responses.Call) error {

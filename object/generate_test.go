@@ -228,7 +228,7 @@ func TestTruncatedIsNeverRepairedOrRetried(t *testing.T) {
 	for _, mode := range []Mode{ModeNative, ModeText, ModeAuto} {
 		f := newFake(cut, textTurn(aliceJSON))
 		repaired := false
-		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: mode, Attempts: 5,
+		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: mode, Retries: 4,
 			Repair: func(context.Context, jsontext.Value, error) (jsontext.Value, bool) {
 				repaired = true
 				return nil, false
@@ -243,7 +243,7 @@ func TestTruncatedIsNeverRepairedOrRetried(t *testing.T) {
 	}
 	// A tool call cut off keeps its raw input.
 	f := newFake(fantasytest.Turn{Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{Name: "object", Input: jsontext.Value(`{"name":"Al`), Invalid: true})}, Finish: fantasy.FinishLength})
-	_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeTool, Attempts: 3})
+	_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeTool, Retries: 2})
 	if e := asError(t, err); !errors.Is(err, ErrTruncated) || string(e.Raw) != `{"name":"Al` {
 		t.Errorf("tool: %v raw %q", err, e.Raw)
 	}
@@ -251,7 +251,7 @@ func TestTruncatedIsNeverRepairedOrRetried(t *testing.T) {
 
 func TestContentFilter(t *testing.T) {
 	f := newFake(fantasytest.Turn{Parts: []fantasy.Part{fantasy.TextPart("")}, Finish: fantasy.FinishContentFilter, Usage: usage1})
-	_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeAuto, Attempts: 3})
+	_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeAuto, Retries: 2})
 	if e := asError(t, err); e.Finish != fantasy.FinishContentFilter || e.Attempts != 1 || !strings.Contains(err.Error(), "content filter") || len(f.Requests()) != 1 {
 		t.Errorf("%v (attempts %d, %d requests)", err, e.Attempts, len(f.Requests()))
 	}
@@ -261,7 +261,7 @@ func TestRetries(t *testing.T) {
 	bad := textTurn(`{"name":"A"}`)
 	t.Run("succeeds on the third", func(t *testing.T) {
 		f := newFake(bad, textTurn("nope {"), textTurn(aliceJSON))
-		res, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Attempts: 3})
+		res, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Retries: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -275,22 +275,22 @@ func TestRetries(t *testing.T) {
 	})
 	t.Run("exhausted", func(t *testing.T) {
 		f := newFake(bad, bad, bad, textTurn(aliceJSON))
-		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Attempts: 3})
+		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Retries: 2})
 		e := asError(t, err)
 		if e.Attempts != 3 || e.Usage != sum(3) || len(f.Requests()) != 3 || !strings.Contains(e.Cause.Error(), "missing required") {
 			t.Errorf("attempts %d usage %+v requests %d cause %v", e.Attempts, e.Usage, len(f.Requests()), e.Cause)
 		}
 	})
-	for _, n := range []int{0, 1, -4} {
+	for _, n := range []int{0, -4} {
 		f := newFake(bad, textTurn(aliceJSON))
-		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Attempts: n})
+		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Retries: n})
 		if e := asError(t, err); e.Attempts != 1 || len(f.Requests()) != 1 {
-			t.Errorf("Attempts %d made %d calls", n, len(f.Requests()))
+			t.Errorf("Retries %d made %d calls", n, len(f.Requests()))
 		}
 	}
 	t.Run("api error after a bad reply keeps the cost", func(t *testing.T) {
 		f := newFake(bad, fantasytest.Turn{Err: &fantasy.Error{Kind: fantasy.ErrRateLimit, Message: "slow down"}})
-		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Attempts: 3})
+		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeNative, Retries: 2})
 		e := asError(t, err)
 		var fe *fantasy.Error
 		if !errors.As(err, &fe) || fe.Kind != fantasy.ErrRateLimit || fantasy.KindOf(err) != fantasy.ErrRateLimit {
@@ -302,7 +302,7 @@ func TestRetries(t *testing.T) {
 	})
 	t.Run("validate retried", func(t *testing.T) {
 		n := 0
-		c := Call{Request: template(), Mode: ModeNative, Attempts: 2, Validate: func(v jsontext.Value) error {
+		c := Call{Request: template(), Mode: ModeNative, Retries: 1, Validate: func(v jsontext.Value) error {
 			if n++; n == 1 {
 				return errors.New("try again")
 			}
@@ -370,7 +370,7 @@ func TestAutoFallsBackWhenOutputIsIgnored(t *testing.T) {
 		f := newFake(textTurn("prose"), textTurn(""), toolTurn("object", `{"name":"A"}`), toolTurn("object", aliceJSON))
 		// native: prose -> fallback to tool (free); tool reply 1 is a text turn with no
 		// call (a failure, attempt 1 of 2), then a bad call (attempt 2): fail.
-		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeAuto, Attempts: 2})
+		_, err := Generate[person](t.Context(), f, Call{Request: template(), Mode: ModeAuto, Retries: 1})
 		e := asError(t, err)
 		if e.Attempts != 3 || e.Usage != sum(3) {
 			t.Errorf("attempts %d usage %+v", e.Attempts, e.Usage)
@@ -397,7 +397,7 @@ func TestNeverZeroWithNilError(t *testing.T) {
 				turns[1] = rawToolTurn("object", r)
 			}
 			for _, turn := range turns {
-				res, err := Generate[person](t.Context(), newFake(turn, turn), Call{Request: template(), Mode: mode, Attempts: 2})
+				res, err := Generate[person](t.Context(), newFake(turn, turn), Call{Request: template(), Mode: mode, Retries: 1})
 				if (res == nil) == (err == nil) {
 					t.Fatalf("mode %v reply %q: result %+v with error %v", mode, r, res, err)
 				}

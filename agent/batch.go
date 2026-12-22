@@ -12,10 +12,6 @@ import (
 
 // Batch is the outcome of RunTools.
 type Batch struct {
-	// Err is set when RunTools rejected the Agent before running anything,
-	// because a tool name is empty or ambiguous (see Agent.Run). Results,
-	// Pending and the other fields are empty then.
-	Err error
 	// Results answers every call that is not pending, in call order.
 	Results []fantasy.ToolResult
 	// Pending holds calls the Policy deferred or whose tool has no Run.
@@ -62,14 +58,18 @@ type batch struct {
 // calling goroutine; a slow consumer holds back tools when they report
 // progress. If yield returns false or ctx ends, nothing is left pending:
 // unanswered calls are answered as canceled.
-func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield func(Event) bool) Batch {
+//
+// The error reports an Agent whose tool names are empty or ambiguous (see
+// Agent.Run), before anything ran: the Batch is then empty and must not be
+// applied. A failed call is not an error of the batch but a result in it.
+func (a *Agent) RunTools(ctx context.Context, calls []fantasy.ToolCall, yield func(Event) bool) (Batch, error) {
 	if err := a.validateTools(); err != nil {
-		return Batch{Err: err}
+		return Batch{}, err
 	}
 	if yield == nil {
 		yield = func(Event) bool { return true }
 	}
-	return a.runToolsMany(ctx, calls, yield)
+	return a.runToolsMany(ctx, calls, yield), nil
 }
 
 func (a *Agent) runToolsMany(ctx context.Context, calls []fantasy.ToolCall, yield func(Event) bool) Batch {

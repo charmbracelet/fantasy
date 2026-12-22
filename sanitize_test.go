@@ -15,7 +15,7 @@ func TestSanitize(t *testing.T) {
 		return Part{Kind: PartReasoning, Reasoning: &Reasoning{Text: "think", Producer: producer}}
 	}
 	provider := func(producer string) Part {
-		return Part{Kind: PartProvider, Provider: &Provider{Producer: producer, Type: "web_search", Data: []byte(`{}`)}}
+		return Part{Kind: PartProvider, Provider: &ProviderBlock{Producer: producer, Type: "web_search", Data: []byte(`{}`)}}
 	}
 	redacted := Part{Kind: PartReasoning, Reasoning: &Reasoning{Encrypted: []byte("e"), Producer: "chatcompletions:x"}}
 	textOnly := Part{Kind: PartReasoning, Reasoning: &Reasoning{Text: "t", Producer: "chatcompletions:x"}}
@@ -91,7 +91,7 @@ func TestSanitizeCopyOnWrite(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { Sanitize(in, "messages", "m") }); n != 0 {
 		t.Fatalf("%v allocs on clean input", n)
 	}
-	in = append(in, Message{Role: RoleAssistant, Parts: []Part{{Kind: PartProvider, Provider: &Provider{Producer: "x:y"}}, TextPart("b")}})
+	in = append(in, Message{Role: RoleAssistant, Parts: []Part{{Kind: PartProvider, Provider: &ProviderBlock{Producer: "x:y"}}, TextPart("b")}})
 	out := Sanitize(in, "messages", "m")
 	if &out[0].Parts[0] != &in[0].Parts[0] {
 		t.Fatal("unchanged message parts were copied")

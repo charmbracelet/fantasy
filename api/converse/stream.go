@@ -37,7 +37,7 @@ type stream struct {
 
 	started  bool
 	producer string
-	capture  bool                      // Options.CaptureExtra; off costs nothing
+	capture  bool                      // Request.CaptureExtra; off costs nothing
 	extra    map[string]jsontext.Value // bounded response-level members so far
 	blocks   []block
 	nparts   int

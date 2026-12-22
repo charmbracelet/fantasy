@@ -16,7 +16,8 @@ import (
 //     EventPartStart takes the next one.
 //   - Every EventPartStart is matched by exactly one EventPartEnd carrying
 //     the complete part; deltas for a part come only between the two.
-//   - EventFinish comes last, once, after every part has ended.
+//   - EventFinish comes last, once, after every part has ended, with
+//     Finish set: FinishUnknown for a reason fantasy has no name for.
 //   - An error ends the stream: no EventFinish follows it. An error before
 //     any output is the first item, with a zero Event.
 //   - EventKeepalive may come anywhere before the end and carries nothing.
@@ -71,25 +72,16 @@ func (f dynamicModel) Stream(ctx context.Context, req *Request) iter.Seq2[Event,
 // through it; a ModelFunc hides what it wraps.
 type Middleware func(Model) Model
 
-// Wrap applies mw to m; the first middleware is the outermost.
+// Wrap applies mw to m in the order given; the first middleware is the
+// outermost.
 //
-// When that would leave an idle-timeout wrapper directly outside a retry
-// wrapper (WithIdleTimeout listed before WithRetry, say), Wrap swaps the
-// two so retry wraps idle. Only that order lets an idle attempt be
-// retried: any other way, WithRetry would see the timeout as the
-// attempt's own result, after the timer had already ended it. Middleware
-// between the two hides the pair from this correction, so list WithRetry
-// first, then WithIdleTimeout.
+// An idle timeout must sit inside retries to be retried: set
+// RetryPolicy.IdleTimeout, or list WithRetry before WithIdleTimeout. The
+// other way round one timer spans all attempts and their waits, and ends
+// the whole call.
 func Wrap(m Model, mw ...Middleware) Model {
 	for _, w := range slices.Backward(mw) {
 		m = w(m)
-		// WithIdleTimeout applied outside a retry wrapper that is already
-		// in place: put the retry outside, where it can retry the timeout.
-		if im, ok := m.(*idleModel); ok {
-			if rm, ok := im.next.(*retryModel); ok {
-				m = &retryModel{next: &idleModel{next: rm.next, first: im.first, between: im.between}, p: rm.p}
-			}
-		}
 	}
 	return m
 }
@@ -206,11 +198,25 @@ func Generate(ctx context.Context, m Model, req *Request) (*Response, error) {
 	return Collect(m.Stream(ctx, req))
 }
 
-// Text asks m for a reply to req and returns its text.
+// ErrTruncated means Text got a reply cut off by the token limit
+// (FinishLength).
+var ErrTruncated = errors.New("fantasy: reply cut off by the token limit")
+
+// Text asks m for a reply to req and returns its text. A nil error means
+// the text is all the model had to say: a reply cut off by the token limit
+// fails with ErrTruncated and one the provider blocked with an Error of
+// Kind ErrContentFilter. Both still return the text that arrived; any
+// other error returns "". Use Generate to accept such replies.
 func Text(ctx context.Context, m Model, req *Request) (string, error) {
 	r, err := Generate(ctx, m, req)
 	if err != nil {
 		return "", err
 	}
-	return r.Text(), nil
+	switch r.Finish {
+	case FinishLength:
+		err = ErrTruncated
+	case FinishContentFilter:
+		err = &Error{Kind: ErrContentFilter, API: Describe(m).API, Message: r.Info.FinishMessage}
+	}
+	return r.Text(), err
 }

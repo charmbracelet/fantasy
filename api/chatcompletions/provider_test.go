@@ -9,7 +9,7 @@ import (
 )
 
 func providerPart(api, typ, data string) fantasy.Part {
-	return fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: fantasy.ProducerOf(api, "m"), Type: typ, Data: jsontext.Value(data)}}
+	return fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: fantasy.ProducerOf(api, "m"), Type: typ, Data: jsontext.Value(data)}}
 }
 
 // TestForeignProviderPartsDropped: a provider part replays only to the API
@@ -19,7 +19,7 @@ func providerPart(api, typ, data string) fantasy.Part {
 func TestForeignProviderPartsDropped(t *testing.T) {
 	own := providerPart(API, "custom", `{"id":"own","type":"custom","custom":{"name":"g"}}`)
 	foreign := providerPart("messages", "server_tool_use", `{"type":"server_tool_use","id":"srv","name":"web_search"}`)
-	unknown := fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: "x", Data: jsontext.Value(`{"id":"nobody"}`)}}
+	unknown := fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Type: "x", Data: jsontext.Value(`{"id":"nobody"}`)}}
 	r, err := NewRequest(&fantasy.Request{Model: "m", Messages: []fantasy.Message{
 		{Role: fantasy.RoleUser, Parts: []fantasy.Part{fantasy.TextPart("hi"), foreign, unknown, providerPart(API, "input_audio", `{"type":"input_audio","input_audio":{"data":"YQ=="}}`)}},
 		{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{fantasy.TextPart("ok"), foreign, unknown, own}},

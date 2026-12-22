@@ -40,7 +40,8 @@ type Turn struct {
 	// Usage is reported in an EventUsage when it is not zero.
 	Usage fantasy.Usage
 	// Finish is the reason in EventFinish; zero means FinishToolCalls when
-	// Parts hold a tool call and FinishStop otherwise.
+	// Parts hold a tool call and FinishStop otherwise. FinishUnknown is
+	// sent as such.
 	Finish fantasy.FinishReason
 	// FinishInfo is the Info of EventFinish, as given: FinishRaw,
 	// FinishMessage, trailers. Nil means none.
@@ -278,7 +279,7 @@ func (t Turn) events(api, model string, n int) ([]fantasy.Event, *fantasy.Error)
 	}
 	if t.Err == nil {
 		fin := t.Finish
-		if fin == fantasy.FinishUnknown {
+		if fin == 0 {
 			fin = fantasy.FinishStop
 			if calls {
 				fin = fantasy.FinishToolCalls

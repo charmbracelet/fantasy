@@ -120,8 +120,7 @@ func TestConverseNoExtra(t *testing.T) {
 
 // TestConverseCaptureExtraOff: with CaptureExtra off (the default), a
 // response carrying unmodeled members yields no ResponseInfo.Extra and the
-// same events as the capture-on decode; the flag works from Options on the
-// request and on the client.
+// same events as the capture-on decode.
 func TestConverseCaptureExtraOff(t *testing.T) {
 	evs := []ev{
 		evStart,
@@ -131,16 +130,11 @@ func TestConverseCaptureExtraOff(t *testing.T) {
 		{EventMetadata, `{"usage":{"inputTokens":1,"outputTokens":1},"metrics":{"latencyMs":546},"trace":{"x":2},"serviceTier":"standard"}`},
 	}
 	reply := `{"output":{"message":{"role":"assistant","content":[{"text":"hi"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1},"metrics":{"latencyMs":1},"trace":{"x":1},"serviceTier":"priority"}`
-	// Request Options on the stream path, client Options on the reply path.
-	off := converseStreamEvents(t, evs, nil, nil)
-	on := converseStreamEvents(t, evs, &Options{CaptureExtra: true}, nil)
-	checkCaptureExtraOff(t, off, on)
-	off = converseReplyEvents(t, reply, nil, nil)
-	on = converseReplyEvents(t, reply, nil, &Options{CaptureExtra: true})
-	checkCaptureExtraOff(t, off, on)
+	checkCaptureExtraOff(t, converseStreamEvents(t, evs, false), converseStreamEvents(t, evs, true))
+	checkCaptureExtraOff(t, converseReplyEvents(t, reply, false), converseReplyEvents(t, reply, true))
 }
 
-func converseStreamEvents(t *testing.T, evs []ev, reqOpts, clientOpts *Options) []fantasy.Event {
+func converseStreamEvents(t *testing.T, evs []ev, capture bool) []fantasy.Event {
 	t.Helper()
 	c := &Client{
 		Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -149,23 +143,18 @@ func converseStreamEvents(t *testing.T, evs []ev, reqOpts, clientOpts *Options) 
 		})}},
 		Adapter: Adapter{Events: func(*http.Response) sse.Source { return &source{evs: evs} }},
 	}
-	return converseEvents(t, c, reqOpts, clientOpts)
+	return converseEvents(t, c, capture)
 }
 
-func converseReplyEvents(t *testing.T, body string, reqOpts, clientOpts *Options) []fantasy.Event {
+func converseReplyEvents(t *testing.T, body string, capture bool) []fantasy.Event {
 	t.Helper()
-	return converseEvents(t, jsonClient(200, nil, body, nil), reqOpts, clientOpts)
+	return converseEvents(t, jsonClient(200, nil, body, nil), capture)
 }
 
-func converseEvents(t *testing.T, c *Client, reqOpts, clientOpts *Options) []fantasy.Event {
+func converseEvents(t *testing.T, c *Client, capture bool) []fantasy.Event {
 	t.Helper()
-	if clientOpts != nil {
-		c.Options = *clientOpts
-	}
 	req := &fantasy.Request{Model: "us.amazon.nova-micro-v1:0", MaxTokens: 16, Messages: []fantasy.Message{fantasy.User("hi")}}
-	if reqOpts != nil {
-		req.Options = []fantasy.Option{reqOpts}
-	}
+	req.CaptureExtra = capture
 	var evs []fantasy.Event
 	for ev, err := range c.Stream(t.Context(), req) {
 		if err != nil {

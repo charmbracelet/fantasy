@@ -278,8 +278,8 @@ func TestServerStreamEmptyAndProviderParts(t *testing.T) {
 		// An empty text part carries nothing: no block is written for it.
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
-		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "web_search_tool_result"}}},
-		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producer, Type: "web_search_tool_result", Data: jsontext.Value(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://x","title":"t","encrypted_content":"e","page_age":null}]}`)}}},
+		{Kind: fantasy.EventPartStart, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: "web_search_tool_result"}}},
+		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producer, Type: "web_search_tool_result", Data: jsontext.Value(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://x","title":"t","encrypted_content":"e","page_age":null}]}`)}}},
 		{Kind: fantasy.EventPartStart, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartText}},
 		{Kind: fantasy.EventPartEnd, Index: 2, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "found it", Annotations: []fantasy.Annotation{
 			{Producer: producer, Type: "web_search_result_location", URL: "https://x", Title: "t", Start: -1, End: -1, Raw: jsontext.Value(`{"type":"web_search_result_location","url":"https://x","title":"t","encrypted_index":"e","cited_text":"found"}`)},
@@ -583,8 +583,8 @@ func TestServerStreamForeignParts(t *testing.T) {
 			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "summary", Encrypted: []byte("b3BlbmFpLWVuYw=="), Producer: openai}}},
 		}},
 		{"gemini provider block", []fantasy.Event{
-			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: gemini, Type: "gemini_grounding"}}},
-			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: gemini, Type: "gemini_grounding", Data: jsontext.Value(`{"type":"gemini_grounding","x":1}`)}}},
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: gemini, Type: "gemini_grounding"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: gemini, Type: "gemini_grounding", Data: jsontext.Value(`{"type":"gemini_grounding","x":1}`)}}},
 		}},
 		// Reasoning with no producer at all is nobody's to replay: as the
 		// client converter drops it, the stream writes no block.
@@ -596,12 +596,12 @@ func TestServerStreamForeignParts(t *testing.T) {
 		// A provider block of this API that carries nothing, or not an
 		// object, is no block.
 		{"empty provider block", []fantasy.Event{
-			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block"}}},
-			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block"}}},
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block"}}},
 		}},
 		{"non-object provider block", []fantasy.Event{
-			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block"}}},
-			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: ours, Type: "future_block", Data: jsontext.Value(`[]`)}}},
+			{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block"}}},
+			{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: ours, Type: "future_block", Data: jsontext.Value(`[]`)}}},
 		}},
 	}
 	withIndexes := func(events []fantasy.Event, from int) []fantasy.Event {

@@ -6,6 +6,7 @@ import (
 	"iter"
 	"slices"
 	"sync"
+	"testing"
 
 	"charm.land/fantasy/v2"
 )
@@ -106,7 +107,7 @@ func (t turn) events() []fantasy.Event {
 	}
 	if t.err == nil {
 		fin := t.finish
-		if fin == fantasy.FinishUnknown {
+		if fin == 0 {
 			fin = fantasy.FinishStop
 			if len(t.calls) > 0 {
 				fin = fantasy.FinishToolCalls
@@ -115,6 +116,16 @@ func (t turn) events() []fantasy.Event {
 		evs = append(evs, fantasy.Event{Kind: fantasy.EventFinish, Finish: fin})
 	}
 	return evs
+}
+
+// runTools runs one batch of an Agent whose tools are valid.
+func runTools(t testing.TB, a *Agent, calls []fantasy.ToolCall, yield func(Event) bool) Batch {
+	t.Helper()
+	b, err := a.RunTools(t.Context(), calls, yield)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func call(id, name, input string) fantasy.ToolCall {

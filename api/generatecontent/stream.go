@@ -61,7 +61,7 @@ type stream struct {
 
 	started  bool
 	producer string
-	capture  bool                      // Options.CaptureExtra; off costs nothing
+	capture  bool                      // Request.CaptureExtra; off costs nothing
 	extra    map[string]jsontext.Value // bounded response-level members so far
 	nparts   int
 
@@ -347,7 +347,7 @@ func (s *stream) provider(p *Part, yield func(fantasy.Event, error) bool) bool {
 	if p.FunctionResponse != nil {
 		typ = "functionResponse"
 	}
-	return s.whole(&fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: s.producer, Type: typ, Data: data}}, yield)
+	return s.whole(&fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: s.producer, Type: typ, Data: data}}, yield)
 }
 
 // end closes the open part and emits finish, or the error that

@@ -92,7 +92,7 @@ func TestChatExtraReply(t *testing.T) {
 	}
 }
 
-// collectCapture is collect with Options.CaptureExtra set as given.
+// collectCapture is collect with Request.CaptureExtra set as given.
 func collectCapture(body string, capture bool) (*fantasy.Response, []item, error) {
 	var items []item
 	stream := events(sse.NewReader(strings.NewReader(body)), "m", nil, capture)
@@ -131,8 +131,7 @@ func TestChatNoExtra(t *testing.T) {
 
 // TestChatCaptureExtraOff: with CaptureExtra off (the default), a response
 // carrying unmodeled members yields no ResponseInfo.Extra and the same
-// events as the capture-on decode; the flag works from Options on the
-// request and on the client.
+// events as the capture-on decode.
 func TestChatCaptureExtraOff(t *testing.T) {
 	stream := sseBody(
 		`{"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}],"service_tier":"priority","prompt_filter_results":[{"x":1}]}`,
@@ -144,29 +143,18 @@ func TestChatCaptureExtraOff(t *testing.T) {
 		{"reply", "application/json", reply},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Request Options on the stream path, client Options on the reply path.
-			off := chatStream(t, tc.ctype, tc.body, nil, nil)
-			var on []fantasy.Event
-			if tc.name == "reply" {
-				on = chatStream(t, tc.ctype, tc.body, nil, &Options{CaptureExtra: true})
-			} else {
-				on = chatStream(t, tc.ctype, tc.body, &Options{CaptureExtra: true}, nil)
-			}
+			off := chatStream(t, tc.ctype, tc.body, false)
+			on := chatStream(t, tc.ctype, tc.body, true)
 			checkCaptureExtraOff(t, off, on)
 		})
 	}
 }
 
-func chatStream(t *testing.T, ctype, body string, reqOpts, clientOpts *Options) []fantasy.Event {
+func chatStream(t *testing.T, ctype, body string, capture bool) []fantasy.Event {
 	t.Helper()
 	c := &Client{Transport: transport.Client{BaseURL: "http://x/v1", HTTP: &http.Client{Transport: reply(200, ctype, body)}}}
-	if clientOpts != nil {
-		c.Options = *clientOpts
-	}
 	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}
-	if reqOpts != nil {
-		req.Options = []fantasy.Option{reqOpts}
-	}
+	req.CaptureExtra = capture
 	var evs []fantasy.Event
 	for ev, err := range c.Stream(t.Context(), req) {
 		if err != nil {

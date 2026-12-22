@@ -33,7 +33,7 @@ func TestCloneDeep(t *testing.T) {
 			{Kind: PartToolResult, ToolResult: &ToolResult{CallID: "1", Name: "t", Parts: []Part{
 				{Kind: PartFile, File: &File{MediaType: "text/plain", Data: []byte("res")}},
 			}}},
-			{Kind: PartProvider, Provider: &Provider{Producer: "p:m", Type: "web", Data: jsontext.Value(`[1]`)}},
+			{Kind: PartProvider, Provider: &ProviderBlock{Producer: "p:m", Type: "web", Data: jsontext.Value(`[1]`)}},
 		}}},
 		Tools: []ToolSpec{{
 			Name:   "t",
@@ -196,21 +196,35 @@ func TestRetryWrappedError(t *testing.T) {
 	}
 }
 
+// Wrap applies middleware as listed: an idle timer inside the retries, by
+// order or by RetryPolicy.IdleTimeout, gives each attempt its own; one
+// outside them ends the whole call.
 func TestWrapIdleRetryOrder(t *testing.T) {
-	const d = 50 * time.Millisecond
+	idle := IdleTimeout{First: 50 * time.Millisecond, Between: 50 * time.Millisecond}
+	both := fast
+	both.IdleTimeout = idle
 	for _, tc := range []struct {
-		name string
-		mw   []Middleware
+		name  string
+		mw    []Middleware
+		calls int
 	}{
-		{"retry first", []Middleware{WithRetry(fast), WithIdleTimeout(d, d)}},
-		{"idle first", []Middleware{WithIdleTimeout(d, d), WithRetry(fast)}},
+		{"policy", []Middleware{WithRetry(both)}, 3},
+		{"retry first", []Middleware{WithRetry(fast), WithIdleTimeout(idle)}, 3},
+		{"idle first", []Middleware{WithIdleTimeout(idle), WithRetry(fast)}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := &script{attempts: [][]step{{ev(EventStart), hang}, {ev(EventStart), hang}, finishSteps()}}
 				r, err := Generate(t.Context(), Wrap(s, tc.mw...), &Request{})
-				if err != nil || s.calls() != 3 || r.Finish != FinishStop {
-					t.Fatalf("calls %d, err %v, finish %v", s.calls(), err, r.Finish)
+				if s.calls() != tc.calls {
+					t.Errorf("%d calls, want %d", s.calls(), tc.calls)
+				}
+				if tc.calls == 1 {
+					if !errors.Is(err, ErrIdleTimeout) {
+						t.Errorf("err %v, want the idle timeout", err)
+					}
+				} else if err != nil || r.Finish != FinishStop {
+					t.Errorf("err %v, finish %v", err, r.Finish)
 				}
 			})
 		})
@@ -226,6 +240,7 @@ func TestRequestValidate(t *testing.T) {
 		{"negative max tokens", &Request{MaxTokens: -1}, "max_tokens"},
 		{"output without schema", &Request{Output: &OutputSchema{Name: "x"}}, "output.schema"},
 		{"empty stop", &Request{Stop: []string{"ok", ""}}, "stop"},
+		{"budget with thinking off", &Request{Reasoning: &ReasoningConfig{Effort: EffortNone, Budget: 1}}, "reasoning"},
 	} {
 		err := tc.req.Validate()
 		e, _ := errors.AsType[*Error](err)
@@ -240,6 +255,8 @@ func TestRequestValidate(t *testing.T) {
 	for _, r := range []*Request{
 		nil,
 		{},
+		{Reasoning: &ReasoningConfig{Effort: EffortNone}},
+		{Reasoning: &ReasoningConfig{Effort: EffortHigh, Budget: 2048}},
 		{Model: "", MaxTokens: 0, Output: &OutputSchema{Schema: jsontext.Value(`{}`)}, Stop: []string{"a"}},
 	} {
 		if err := r.Validate(); err != nil {

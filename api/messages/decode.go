@@ -23,7 +23,7 @@ func (e *StreamEvent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	return e.decode(d, &scratch, false)
 }
 
-// capture is Options.CaptureExtra: it copies unmodeled members into
+// capture is Request.CaptureExtra: it copies unmodeled members into
 // infoExtra for ResponseInfo.Extra; off skips them unread.
 func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 	*e = StreamEvent{}
@@ -57,7 +57,7 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error
 
 // decode reads a message. The stream (message_start) wants only the
 // header; full also reads content, stop details and unknown members.
-// capture is Options.CaptureExtra: it also copies unmodeled members into
+// capture is Request.CaptureExtra: it also copies unmodeled members into
 // infoExtra for ResponseInfo.Extra.
 // Not inlined: each inlined copy would duplicate the member closure.
 //

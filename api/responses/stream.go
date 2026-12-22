@@ -47,7 +47,7 @@ type stream struct {
 
 	started  bool
 	producer string
-	capture  bool                      // Options.CaptureExtra; off costs nothing
+	capture  bool                      // Request.CaptureExtra; off costs nothing
 	extra    map[string]jsontext.Value // bounded response-level members so far
 	items    []item
 	nparts   int
@@ -194,7 +194,7 @@ func (s *stream) itemAdded(i int, it *Item, yield func(fantasy.Event, error) boo
 		// Built-in tool items (web_search_call, ...) are replayed verbatim.
 		p.Kind = fantasy.PartProvider
 		b.typ, b.raw = it.Type, it.Raw
-		p.Provider = &fantasy.Provider{Producer: s.producer, Type: it.Type}
+		p.Provider = &fantasy.ProviderBlock{Producer: s.producer, Type: it.Type}
 	}
 	b.kind = p.Kind
 	b.part = s.nparts
@@ -272,7 +272,7 @@ func (s *stream) itemDone(i int, it *Item, complete bool, yield func(fantasy.Eve
 		if len(data) == 0 {
 			data = b.raw
 		}
-		p.Provider = &fantasy.Provider{Producer: s.producer, Type: b.typ, Data: data}
+		p.Provider = &fantasy.ProviderBlock{Producer: s.producer, Type: b.typ, Data: data}
 	}
 	b.text, b.raw, b.annots = nil, nil, nil // ownership moved to the part
 	return yield(fantasy.Event{Kind: fantasy.EventPartEnd, Index: b.part, Part: p}, nil)

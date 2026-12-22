@@ -311,7 +311,7 @@ type wireEvent struct {
 	Message string `json:"message,omitzero"`
 	// infoExtra holds bounded unmodeled top-level members (metrics, trace,
 	// additionalModelResponseFields, ...) for ResponseInfo.Extra, only with
-	// Options.CaptureExtra.
+	// Request.CaptureExtra.
 	infoExtra map[string]jsontext.Value
 }
 

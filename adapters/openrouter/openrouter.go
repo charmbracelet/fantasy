@@ -24,8 +24,8 @@ const (
 	DefaultBaseURL = "https://openrouter.ai/api/v1"
 	// EnvAPIKey is the conventional variable for the key.
 	EnvAPIKey = "OPENROUTER_API_KEY"
-	// Name is the Options API name and the gateway in reasoning
-	// Producers: "openrouter/<format>:<model>".
+	// Name is the provider's name, the Options API name and the gateway
+	// in reasoning Producers: "openrouter/<format>:<model>".
 	Name = "openrouter"
 )
 
@@ -63,6 +63,7 @@ func Producer(format, model string) string { return gateway.Producer(Name, forma
 // request's own Options replace them whole, not field by field.
 func Adapter(defaults *Options) chatcompletions.Adapter {
 	return chatcompletions.Adapter{
+		Name: Name,
 		Prepare: func(_ context.Context, c *chatcompletions.Call) error {
 			o, ok := fantasy.OptionFor[*Options](c.Src)
 			if !ok {

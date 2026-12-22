@@ -82,8 +82,7 @@ func BenchmarkEncodeSession(b *testing.B) {
 			for b.Loop() {
 				var ec *fantasy.EncodeCache
 				if cached {
-					ec = new(fantasy.EncodeCache)
-					ec.Bind(&Client{})
+					ec = fantasy.NewEncodeCache(&Client{})
 				}
 				for _, w := range wires {
 					if _, err := encodeBytesNoCopy(w, ec); err != nil {
@@ -108,8 +107,7 @@ func BenchmarkEncodeSession(b *testing.B) {
 				var ec *fantasy.EncodeCache
 				if cached {
 					b.StopTimer()
-					ec = new(fantasy.EncodeCache)
-					ec.Bind(&Client{})
+					ec = fantasy.NewEncodeCache(&Client{})
 					encodeBytesNoCopy(wires[len(wires)-2], ec)
 					b.StartTimer()
 				}

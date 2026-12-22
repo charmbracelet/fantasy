@@ -27,7 +27,7 @@ type fast struct {
 	i       int
 	depth   int
 	bad     bool
-	capture bool // Options.CaptureExtra; off skips unmodeled members unread
+	capture bool // Request.CaptureExtra; off skips unmodeled members unread
 	scratch []byte
 
 	// The last ids and model: every lifecycle event repeats the

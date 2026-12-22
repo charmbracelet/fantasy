@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/encstate"
 	"charm.land/fantasy/v2/internal/jsonw"
 )
 
@@ -18,7 +19,7 @@ var encodePool jsonw.Pool
 func encode(r *Request, ec *fantasy.EncodeCache) (body []byte, release func(), err error) {
 	eb := encodePool.Get()
 	e := enc{Enc: jsonw.Enc{B: eb.Reset()}}
-	st, unlock, cached := ec.Lock()
+	st, unlock, cached := (*encstate.Cache)(ec).Lock()
 	if cached {
 		e.c, _ = st.(cache)
 		defer unlock()

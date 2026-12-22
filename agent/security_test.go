@@ -36,7 +36,7 @@ func TestPolicyZeroDecisionDenies(t *testing.T) {
 				Policy: func(context.Context, fantasy.ToolCall) Decision { return tc.d },
 			}
 			var done ToolDone
-			b := a.RunTools(t.Context(), []fantasy.ToolCall{call("1", "t", `{}`)}, func(ev Event) bool {
+			b := runTools(t, a, []fantasy.ToolCall{call("1", "t", `{}`)}, func(ev Event) bool {
 				if d, ok := ev.(ToolDone); ok {
 					done = d
 				}
@@ -323,7 +323,7 @@ func TestNegativeMaxParallel(t *testing.T) {
 				return Text("ok"), nil
 			}}},
 		}
-		b := a.RunTools(t.Context(), []fantasy.ToolCall{call("1", "t", `{}`), call("2", "t", `{}`)}, nil)
+		b := runTools(t, a, []fantasy.ToolCall{call("1", "t", `{}`), call("2", "t", `{}`)}, nil)
 		if ran.Load() != 2 || len(b.Results) != 2 || b.Results[0].IsError || b.Results[1].IsError {
 			t.Fatalf("MaxParallel %d: ran %d batch %+v", maxParallel, ran.Load(), b)
 		}

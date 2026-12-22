@@ -41,7 +41,7 @@ type stream struct {
 	started bool
 	stopped bool // the consumer broke out, or an error ended the stream
 
-	capture   bool                      // Options.CaptureExtra; off costs nothing
+	capture   bool                      // Request.CaptureExtra; off costs nothing
 	extra     map[string]jsontext.Value // bounded top-level chunk members
 	parts     []*part
 	ended     int // parts[:ended] have had PartEnd

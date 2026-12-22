@@ -122,7 +122,7 @@ func TestRequestIsFullyPerRun(t *testing.T) {
 	nr.Tools[len(nr.Tools)-1].Schema[0] = 'Y'
 	nr.Tools[len(nr.Tools)-1].Cache.TTL = 0
 	nr.Extra["k"][0] = '8'
-	if err := s.Apply(a.RunTools(t.Context(), nil, nil)); err != nil {
+	if err := s.Apply(runTools(t, a, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runAll(t, a, t.Context(), s); err != nil {
@@ -326,20 +326,20 @@ func TestRunToolsValidatesTools(t *testing.T) {
 			a := &Agent{Tools: tools, Request: fantasy.Request{Tools: tc.request}}
 			calls := []fantasy.ToolCall{call("1", "x", `{}`)}
 			events := 0
-			b := a.RunTools(t.Context(), calls, func(Event) bool { events++; return true })
-			if b.Err == nil {
+			b, err := a.RunTools(t.Context(), calls, func(Event) bool { events++; return true })
+			if err == nil {
 				t.Fatal("RunTools accepted invalid tools")
 			}
-			if !errors.Is(b.Err, fantasy.ErrInvalidRequest) || fantasy.KindOf(b.Err) != fantasy.ErrInvalidRequest {
-				t.Fatalf("err %v is not ErrInvalidRequest", b.Err)
+			if !errors.Is(err, fantasy.ErrInvalidRequest) || fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
+				t.Fatalf("err %v is not ErrInvalidRequest", err)
 			}
 			var fe *fantasy.Error
-			if !errors.As(b.Err, &fe) || fe.Kind != fantasy.ErrInvalidRequest {
-				t.Fatalf("err %v is not *fantasy.Error", b.Err)
+			if !errors.As(err, &fe) || fe.Kind != fantasy.ErrInvalidRequest {
+				t.Fatalf("err %v is not *fantasy.Error", err)
 			}
-			if tc.name == "empty tool name" && !strings.Contains(b.Err.Error(), "empty name") ||
-				tc.name != "empty tool name" && !strings.Contains(b.Err.Error(), tc.want) {
-				t.Fatalf("err %v does not contain %q", b.Err, tc.want)
+			if tc.name == "empty tool name" && !strings.Contains(err.Error(), "empty name") ||
+				tc.name != "empty tool name" && !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v does not contain %q", err, tc.want)
 			}
 			if ran || events != 0 || len(b.Results) != 0 || len(b.Pending) != 0 {
 				t.Fatalf("ran %v events %d batch %+v", ran, events, b)
@@ -350,8 +350,9 @@ func TestRunToolsValidatesTools(t *testing.T) {
 				}}}},
 				Pending: calls,
 			}
-			if err := s.Apply(b); !errors.Is(err, fantasy.ErrInvalidRequest) {
-				t.Fatalf("Apply err %v", err)
+			// Applying the batch despite the error must not lose the calls.
+			if err := s.Apply(b); err == nil || len(s.Pending) != 1 {
+				t.Fatalf("Apply err %v, pending %+v", err, s.Pending)
 			}
 		})
 	}

@@ -39,6 +39,9 @@ type Call struct {
 // Adapter customizes the client for one provider. The zero Adapter speaks
 // plain OpenAI-compatible SSE.
 type Adapter struct {
+	// Name is the provider's name ("openrouter", "bedrock"), which
+	// Describe reports as Description.Provider. It changes nothing sent.
+	Name string
 	// Prepare edits the call before the body is encoded. An error that is
 	// not a *fantasy.Error is wrapped in one of Kind ErrInvalidRequest.
 	Prepare func(ctx context.Context, c *Call) error
@@ -109,7 +112,7 @@ var (
 
 // Describe implements fantasy.Describer.
 func (c *Client) Describe() fantasy.Description {
-	return fantasy.Description{API: API, BaseURL: c.Transport.BaseURL}
+	return fantasy.Description{Provider: c.Adapter.Name, API: API, BaseURL: c.Transport.BaseURL}
 }
 
 // Stream sends req and streams the response events. Nothing happens until
@@ -140,13 +143,13 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: API, Message: "encoding request", Cause: err})
 			return
 		}
-		resp, err := c.Transport.PostPrepared(ctx, API, call.Path, body.Bytes(), call.Header, body.Release)
+		resp, err := c.Transport.Post(ctx, API, call.Path, body.Bytes(), call.Header, body.Release)
 		if err != nil {
 			yield(fantasy.Event{}, c.httpError(err))
 			return
 		}
 		defer resp.Body.Close()
-		s := newStream(req.Model, resp.Header, yield, opts.CaptureExtra)
+		s := newStream(req.Model, resp.Header, yield, req.CaptureExtra)
 		s.dec.Member = h.Member
 		if h.Producer != "" {
 			s.producer = h.Producer
@@ -185,7 +188,7 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 func (c *Client) header(req *fantasy.Request) http.Header {
 	h := make(http.Header, 1+len(c.Transport.Header)+len(req.Header))
 	h.Set("Accept", "text/event-stream")
-	return transport.MergeHeader(h, c.Transport.Header, req.Header)
+	return wire.MergeHeader(h, c.Transport.Header, req.Header)
 }
 
 // httpError classifies a failed Post, through Adapter.Error when set.

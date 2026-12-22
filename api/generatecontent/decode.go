@@ -31,7 +31,7 @@ func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 
 // decode reads a response into r, reusing r's slices; strings equal to
 // the previous chunk's are kept rather than reallocated. full also keeps
-// the members the stream ignores. capture is Options.CaptureExtra: it
+// the members the stream ignores. capture is Request.CaptureExtra: it
 // copies unmodeled top-level members into infoExtra for ResponseInfo.Extra.
 //
 //go:noinline

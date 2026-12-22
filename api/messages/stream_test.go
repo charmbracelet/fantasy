@@ -106,7 +106,7 @@ func TestStreamBlocks(t *testing.T) {
 	want := []fantasy.Part{
 		{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "hm", Signature: []byte("c2ln\x00"), Producer: "messages:req-model"}},
 		{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Encrypted: []byte("ENC"), Producer: "messages:req-model"}},
-		{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: "messages:req-model", Type: "server_tool_use",
+		{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: "messages:req-model", Type: "server_tool_use",
 			Data: jsontext.Value(`{"type":"server_tool_use","id":"s","name":"web_search","input":{"q":"x"}}`)}},
 		fantasy.TextPart(`a"b`),
 		// Never closed by content_block_stop: cut off even though the
@@ -461,7 +461,7 @@ func TestStreamJSONParity(t *testing.T) {
 			e.Info = nil // headers differ by Content-Type
 			if e.Part != nil && e.Part.Provider != nil {
 				p := *e.Part
-				p.Provider = &fantasy.Provider{Producer: p.Provider.Producer, Type: p.Provider.Type, Data: jsontext.Value(canon(p.Provider.Data))}
+				p.Provider = &fantasy.ProviderBlock{Producer: p.Provider.Producer, Type: p.Provider.Type, Data: jsontext.Value(canon(p.Provider.Data))}
 				e.Part = &p
 			}
 			out = append(out, mustJSON(e))

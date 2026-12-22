@@ -270,21 +270,21 @@ func hasGoMod(dir string) bool {
 // one only for growth that buys measured speed or a fix, and re-measure.
 var budgets = map[string]int64{
 	"core":                  36 << 10,  // 35.30 KiB
-	"chatcompletions":       356 << 10, // 349 KiB
+	"chatcompletions":       360 << 10, // 357 KiB
 	"messages":              346 << 10, // 340 KiB
 	"bedrock":               376 << 10, // 370 KiB
-	"bedrock-chat":          356 << 10, // 346.08 KiB
+	"bedrock-chat":          362 << 10, // 359 KiB
 	"converse":              370 << 10, // 363 KiB
 	"generatecontent":       372 << 10, // 362.93 KiB
 	"responses":             390 << 10, // 383 KiB
-	"vertex-gemini":         380 << 10, // 370.77 KiB
+	"vertex-gemini":         384 << 10, // 381 KiB
 	"vertex-anthropic":      356 << 10, // 348 KiB
 	"azure":                 360 << 10, // 353 KiB
 	"openrouter":            392 << 10, // 386 KiB
-	"vercel":                388 << 10, // 382 KiB
+	"vercel":                392 << 10, // 389 KiB
 	"hyper":                 358 << 10, // 352 KiB
 	"server":                470 << 10, // 464 KiB
-	"servermessages":        480 << 10, // 472 KiB
+	"servermessages":        487 << 10, // 484 KiB
 	"serverresponses":       544 << 10, // 537 KiB
 	"servergeneratecontent": 536 << 10, // 529 KiB
 	"serverconverse":        536 << 10, // 530 KiB

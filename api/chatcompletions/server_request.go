@@ -197,7 +197,7 @@ func (d *requestDecoder) request() {
 		case "stop":
 			d.stop()
 		case "parallel_tool_calls":
-			d.opts.ParallelToolCalls = d.optBool("parallel_tool_calls")
+			d.req.ParallelToolCalls = d.optBool("parallel_tool_calls")
 		case "stream", "stream_options":
 			d.topExtra(name)
 		case "reasoning_effort":

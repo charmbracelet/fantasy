@@ -413,7 +413,7 @@ func ParseEffort(s string) (fantasy.Effort, bool) {
 	case "xhigh":
 		return fantasy.EffortXHigh, true
 	}
-	return fantasy.EffortDefault, false
+	return fantasy.EffortAuto, false
 }
 
 // StrictState tracks the function tools' strict declarations. The wire has

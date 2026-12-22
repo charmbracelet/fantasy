@@ -22,8 +22,8 @@ const (
 	DefaultBaseURL = "https://ai-gateway.vercel.sh/v1"
 	// EnvAPIKey is the conventional variable for the key.
 	EnvAPIKey = "AI_GATEWAY_API_KEY"
-	// Name is the Options API name and the gateway in reasoning
-	// Producers: "vercel/<format>:<model>".
+	// Name is the provider's name, the Options API name and the gateway
+	// in reasoning Producers: "vercel/<format>:<model>".
 	Name = "vercel"
 )
 
@@ -61,6 +61,7 @@ func Producer(format, model string) string { return gateway.Producer(Name, forma
 // Options replace them whole, not field by field.
 func Adapter(defaults *Options) chatcompletions.Adapter {
 	return chatcompletions.Adapter{
+		Name: Name,
 		Prepare: func(_ context.Context, c *chatcompletions.Call) error {
 			o, ok := fantasy.OptionFor[*Options](c.Src)
 			if !ok {

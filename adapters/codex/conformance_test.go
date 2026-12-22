@@ -30,7 +30,7 @@ func TestConformance(t *testing.T) {
 	if fantasytest.Recording() {
 		account = testenv.Key(t, "FANTASY_OPENAI_OAUTH_ACCOUNT_ID")
 	}
-	conformance.Conformance(t, conformance.Target{
+	conformance.Run(t, conformance.Target{
 		Dir:   "../../testdata/cassettes/v2/codex-gpt-6-luna",
 		API:   responses.API,
 		Model: "gpt-6-luna",

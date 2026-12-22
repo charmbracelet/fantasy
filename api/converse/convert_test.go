@@ -98,7 +98,7 @@ func TestConvertHistory(t *testing.T) {
 				{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Encrypted: []byte{1, 2, 3}, Producer: producerFor(model)}},
 				{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "other", Signature: []byte("x"), Producer: "messages:" + model}},
 				{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "unsigned", Producer: producerFor(model)}},
-				{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: producerFor(model), Type: "x", Data: []byte(`{}`)}},
+				{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Producer: producerFor(model), Type: "x", Data: []byte(`{}`)}},
 				fantasy.TextPart(""),
 				fantasy.ToolCallPart(call),
 				fantasy.ToolCallPart(fantasy.ToolCall{ID: "t2", Name: "add", Input: jsontext.Value(`"{\"a\""`), Invalid: true}),
@@ -354,7 +354,7 @@ func TestEncodeEmpty(t *testing.T) {
 // level cannot fall through to the default unnoticed.
 func TestEffortScale(t *testing.T) {
 	want := map[fantasy.Effort]string{
-		fantasy.EffortDefault: "8192 medium",
+		fantasy.EffortAuto:    "8192 medium",
 		fantasy.EffortNone:    "8192 medium",
 		fantasy.EffortMinimal: "1024 low",
 		fantasy.EffortLow:     "2048 low",
@@ -363,7 +363,7 @@ func TestEffortScale(t *testing.T) {
 		fantasy.EffortXHigh:   "24576 high",
 		fantasy.EffortMax:     "32768 high",
 	}
-	for e := fantasy.EffortDefault; e <= fantasy.EffortMax; e++ {
+	for e := fantasy.EffortAuto; e <= fantasy.EffortMax; e++ {
 		w, ok := want[e]
 		if !ok {
 			t.Fatalf("effort %d has no expectation", e)

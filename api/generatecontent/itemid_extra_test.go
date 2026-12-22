@@ -168,8 +168,7 @@ func TestGenerateContentExtra(t *testing.T) {
 
 // TestGenerateContentCaptureExtraOff: with CaptureExtra off (the default),
 // a response carrying unmodeled members yields no ResponseInfo.Extra and
-// the same events as the capture-on decode; the flag works from Options on
-// the request and on the client.
+// the same events as the capture-on decode.
 func TestGenerateContentCaptureExtraOff(t *testing.T) {
 	stream := sseBody(`{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2},"modelVersion":"gemini-x","promptFeedback":{"safetyRatings":[{"category":"HARM","probability":"LOW"}]},"serviceTier":"standard"}`)
 	reply := `{"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2},"modelVersion":"gemini-r","promptFeedback":{"safetyRatings":[]}}`
@@ -178,32 +177,21 @@ func TestGenerateContentCaptureExtraOff(t *testing.T) {
 		{"reply", "application/json", reply},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Request Options on the stream path, client Options on the reply path.
-			off := generateContentEvents(t, tc.ctype, tc.body, nil, nil)
-			var on []fantasy.Event
-			if tc.name == "reply" {
-				on = generateContentEvents(t, tc.ctype, tc.body, nil, &Options{CaptureExtra: true})
-			} else {
-				on = generateContentEvents(t, tc.ctype, tc.body, &Options{CaptureExtra: true}, nil)
-			}
+			off := generateContentEvents(t, tc.ctype, tc.body, false)
+			on := generateContentEvents(t, tc.ctype, tc.body, true)
 			checkCaptureExtraOff(t, off, on)
 		})
 	}
 }
 
-func generateContentEvents(t *testing.T, ctype, body string, reqOpts, clientOpts *Options) []fantasy.Event {
+func generateContentEvents(t *testing.T, ctype, body string, capture bool) []fantasy.Event {
 	t.Helper()
 	c := &Client{Transport: transport.Client{BaseURL: "http://x", HTTP: &http.Client{Transport: fantasyRT(func(r *http.Request) (*http.Response, error) {
 		r.Body.Close()
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {ctype}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})}}}
-	if clientOpts != nil {
-		c.Options = *clientOpts
-	}
 	req := &fantasy.Request{Model: "gemini-x", Messages: []fantasy.Message{fantasy.User("hi")}}
-	if reqOpts != nil {
-		req.Options = []fantasy.Option{reqOpts}
-	}
+	req.CaptureExtra = capture
 	var evs []fantasy.Event
 	for ev, err := range c.Stream(t.Context(), req) {
 		if err != nil {

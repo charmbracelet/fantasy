@@ -254,7 +254,7 @@ func decodeAssistantCall(raw []byte, where string, fail func(string, string)) *f
 		}
 	}
 	if typ != "" && typ != "function" {
-		return &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: typ, Data: raw}}
+		return &fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Type: typ, Data: raw}}
 	}
 	if !function || id == "" || name == "" {
 		fail(where, "function tool call requires id, type function, function name, and arguments")
@@ -444,7 +444,7 @@ func (d *requestDecoder) contentPart(c *serverContent, where string) {
 		f.Detail = image.Detail
 		c.Parts = append(c.Parts, fantasy.Part{Kind: fantasy.PartFile, File: f})
 	default:
-		c.Parts = append(c.Parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Type: typ, Data: raw}})
+		c.Parts = append(c.Parts, fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.ProviderBlock{Type: typ, Data: raw}})
 	}
 }
 

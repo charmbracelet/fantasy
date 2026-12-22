@@ -97,7 +97,8 @@ chatcompletions.New("http://localhost:11434/v1", "") // anything OpenAI-compatib
 
 openrouter.New(key)
 vercel.New(key)
-azure.New(endpoint, key)
+azure.NewChatCompletions(endpoint, azure.APIKey(key)) // or transport.Bearer(token) for Entra ID
+azure.NewResponses(endpoint, azure.APIKey(key))
 hyper.New(key)
 codex.New(codex.Config{AccessToken: accessToken, AccountID: accountID}) // ChatGPT sign-in
 
@@ -163,8 +164,8 @@ res, err := object.Generate[Dog](ctx, model, object.Call{
 		Model:    "gemini-3.1-flash-lite",
 		Messages: []fantasy.Message{fantasy.User("Describe a cute dog.")},
 	},
-	Name:     "dog",
-	Attempts: 2,
+	Name:    "dog",
+	Retries: 1, // ask once more if the reply does not fit
 })
 // res.Object is a Dog; res.Raw is the model's exact JSON; res.Usage sums all attempts.
 ```
@@ -176,7 +177,7 @@ stream := object.Stream[Dog](ctx, model, call)
 for partial, err := range stream.Partial() { /* progressively filled Dog */ }
 final, err := stream.Result()
 
-val, err := object.GenerateValue(ctx, model, object.Call{Request: req, Schema: runtimeSchema})
+val, err := object.GenerateValue(ctx, model, object.Call{Request: *req, Schema: runtimeSchema})
 ```
 
 ## Server-direction codecs
@@ -213,8 +214,11 @@ A model is one method, so wrapping one is easy:
 
 ```go
 model = fantasy.Wrap(model,
-	fantasy.WithRetry(fantasy.RetryPolicy{Attempts: 4}),
-	fantasy.WithIdleTimeout(5*time.Minute, 30*time.Second),
+	fantasy.WithRetry(fantasy.RetryPolicy{
+		Attempts: 4,
+		// Each attempt gets its own timer, so a stalled one is retried.
+		IdleTimeout: fantasy.IdleTimeout{First: 5 * time.Minute, Between: 30 * time.Second},
+	}),
 )
 ```
 

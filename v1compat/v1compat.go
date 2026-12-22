@@ -13,6 +13,11 @@
 // provider-executed tool calls. Call ids a conversation already holds are
 // replaced by UUIDs (see callID), and a v2 model that breaks the stream
 // contract ends the stream with an Error part.
+//
+// Citations (v2.Part.Annotations) with a URL become v1 sources, following
+// their text; Stream reports them once the text ends. A v1 source made here
+// carries only the URL and title: the cited passage and its location are
+// dropped, and so are annotations without a URL (of a document or file).
 package v1compat
 
 import (
@@ -134,6 +139,9 @@ func (l *lm) Generate(ctx context.Context, call v1.Call) (*v1.Response, error) {
 		if c, ok := contentOut(&parts[i], ids[i], toolID); ok {
 			out.Content = append(out.Content, c)
 		}
+		for _, s := range sources(&parts[i]) {
+			out.Content = append(out.Content, s)
+		}
 	}
 	if l.meta != nil {
 		l.meta(resp.Info, resp.Usage)
@@ -194,9 +202,8 @@ func (l *lm) Stream(ctx context.Context, call v1.Call) (v1.StreamResponse, error
 			return
 		}
 		var (
-			ids     []string // v1 id of each v2 part index
-			usage   v2.Usage
-			info    v2.ResponseInfo
+			ids     []string       // v1 id of each v2 part index
+			acc     v2.Accumulator // of Info and Usage, merged as in Generate
 			started bool
 			pend    *v2.Part // signature part whose End waits for the next part
 			pendID  string
@@ -241,9 +248,7 @@ func (l *lm) Stream(ctx context.Context, call v1.Call) (v1.StreamResponse, error
 			switch ev.Kind {
 			case v2.EventStart:
 				started = true
-				if ev.Info != nil {
-					info = *ev.Info
-				}
+				acc.Add(ev)
 			case v2.EventPartStart:
 				switch ev.Part.Kind {
 				case v2.PartText:
@@ -265,6 +270,9 @@ func (l *lm) Stream(ctx context.Context, call v1.Call) (v1.StreamResponse, error
 				switch {
 				case p.Kind == v2.PartText:
 					ok = send(v1.StreamPart{Type: v1.StreamPartTypeTextEnd, ID: id})
+					for _, s := range sources(p) {
+						ok = ok && send(v1.StreamPart{Type: v1.StreamPartTypeSource, ID: s.ID, SourceType: s.SourceType, URL: s.URL, Title: s.Title})
+					}
 				case sigOnly(p):
 					pend, pendID = p, id
 				case p.Kind == v2.PartReasoning:
@@ -276,21 +284,16 @@ func (l *lm) Stream(ctx context.Context, call v1.Call) (v1.StreamResponse, error
 					ok = send(v1.StreamPart{Type: v1.StreamPartTypeToolCall, ID: id, ToolCallName: p.Provider.Type, ToolCallInput: string(p.Provider.Data), ProviderExecuted: true, ProviderMetadata: metaOut(p, "")})
 				}
 			case v2.EventUsage:
-				usage = usage.Merge(*ev.Usage)
+				acc.Add(ev)
 			case v2.EventKeepalive:
 				ok = send(v1.StreamPart{Type: v1.StreamPartTypeKeepalive})
 			case v2.EventFinish:
-				if ev.Info != nil {
-					if ev.Info.Trailer != nil {
-						info.Trailer = ev.Info.Trailer
-					}
-					info.FinishRaw = ev.Info.FinishRaw
-					info.FinishMessage = ev.Info.FinishMessage
-				}
+				acc.Add(ev)
+				resp := acc.Response()
 				if l.meta != nil {
-					l.meta(info, usage)
+					l.meta(resp.Info, resp.Usage)
 				}
-				send(v1.StreamPart{Type: v1.StreamPartTypeFinish, ID: info.ID, FinishReason: finishOut(ev.Finish), Usage: usageOut(usage), ProviderMetadata: v1.ProviderMetadata{}})
+				send(v1.StreamPart{Type: v1.StreamPartTypeFinish, ID: resp.Info.ID, FinishReason: finishOut(ev.Finish), Usage: usageOut(resp.Usage), ProviderMetadata: v1.ProviderMetadata{}})
 				return
 			}
 			if !ok {

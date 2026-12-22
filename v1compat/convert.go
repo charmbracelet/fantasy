@@ -5,10 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
-	"errors"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	v1 "charm.land/fantasy"
 	v2 "charm.land/fantasy/v2"
@@ -289,6 +289,22 @@ func contentOut(p *v2.Part, id, toolID string) (v1.Content, bool) {
 	return nil, false
 }
 
+// sources is the v1 source of each citation of a text part that has a URL;
+// v1 has nothing for the others. The ids are fresh, as v1's OpenAI
+// provider's are: one URL may be cited many times.
+func sources(p *v2.Part) []v1.SourceContent {
+	if p.Kind != v2.PartText {
+		return nil
+	}
+	var out []v1.SourceContent
+	for _, a := range p.Annotations {
+		if a.URL != "" {
+			out = append(out, v1.SourceContent{SourceType: v1.SourceTypeURL, ID: uuid.NewString(), URL: a.URL, Title: a.Title})
+		}
+	}
+	return out
+}
+
 // usageOut counts as v1's Anthropic and OpenAI providers do: InputTokens is
 // the fresh input only, since v2's includes cache reads and writes, and
 // Crush's contextTokens adds the cache tokens back. v1's Google provider
@@ -378,17 +394,53 @@ func title(fe *v2.Error, status int, typ string) string {
 	return "provider request failed"
 }
 
+// maxChain bounds the walk of an error chain; a real one is a handful of
+// links.
+const maxChain = 64
+
+// classify returns the *v2.Error that says what err is: the first in its
+// chain with a known Kind, else the outermost, nil when there is none. So,
+// as with v2.KindOf, a middleware's unclassified wrapper does not hide a
+// rate limit. A nil *v2.Error is skipped, and a chain that loops is cut off,
+// which errors.Is and As would follow forever: hence noFinish, whether
+// v2.ErrNoFinish is in the chain, is found here too.
+func classify(err error) (fe *v2.Error, noFinish bool) {
+	var outer, known *v2.Error
+	queue := []error{err}
+	for n := 0; len(queue) > 0 && n < maxChain; n++ {
+		e := queue[0]
+		queue = queue[1:]
+		noFinish = noFinish || e == v2.ErrNoFinish
+		if x, ok := e.(*v2.Error); ok {
+			if x == nil {
+				continue
+			}
+			outer = cmp.Or(outer, x)
+			if x.Kind != v2.ErrUnknown {
+				known = cmp.Or(known, x)
+			}
+		}
+		switch x := e.(type) {
+		case interface{ Unwrap() error }:
+			queue = append(queue, x.Unwrap())
+		case interface{ Unwrap() []error }:
+			queue = append(queue, x.Unwrap()...)
+		}
+	}
+	return cmp.Or(known, outer), noFinish
+}
+
 // mapErr gives a v2 error the v1 shape: a *v1.ProviderError whose Cause
 // keeps the *v2.Error, so errors.Is(err, v2.ErrRateLimit) still works. A
 // cancellation returns as the bare context error, as v1's providers do.
 // midStream is an error after the response began: v1 reports those with
 // the 200 of the response that carried them.
 func mapErr(err error, midStream bool) error {
-	if errors.Is(err, v2.ErrNoFinish) {
+	fe, noFinish := classify(err)
+	if noFinish {
 		return v1.NewIncompleteStreamError()
 	}
-	fe, ok := errors.AsType[*v2.Error](err)
-	if !ok {
+	if fe == nil {
 		return err
 	}
 	if fe.Kind == v2.ErrCanceled && fe.Cause != nil {
@@ -407,6 +459,17 @@ func mapErr(err error, midStream bool) error {
 		if lk := strings.ToLower(k); lk != k {
 			hdr[lk] = v[len(v)-1]
 		}
+	}
+	// v1's retry reads only headers: give it a wait that came another way.
+	_, after := hdr["retry-after"]
+	_, afterMS := hdr["retry-after-ms"]
+	if fe.RetryAfter > 0 && !after && !afterMS {
+		secs := int64(fe.RetryAfter / time.Second)
+		if fe.RetryAfter%time.Second != 0 {
+			secs++
+		}
+		hdr["Retry-After"] = strconv.FormatInt(secs, 10)
+		hdr["retry-after"] = hdr["Retry-After"]
 	}
 	pe := &v1.ProviderError{
 		Title:              title(fe, status, typ),

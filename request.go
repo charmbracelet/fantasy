@@ -247,6 +247,8 @@ func (m ToolChoiceMode) String() string {
 	return nameOf(toolChoiceNames[:], uint8(m), "ToolChoiceMode")
 }
 
+// ToolChoice says whether the model may, must or must not call tools. The
+// zero value leaves it to the model. Name is the tool to call with ToolNamed.
 type ToolChoice struct {
 	Mode ToolChoiceMode
 	Name string

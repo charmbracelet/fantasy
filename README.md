@@ -63,19 +63,32 @@ for ev, err := range a.Run(ctx, s) {
 ```go
 model := messages.New(os.Getenv("ANTHROPIC_API_KEY"))
 
-text, err := fantasy.Text(ctx, model, &fantasy.Request{
+req := &fantasy.Request{
 	Model:     "claude-sonnet-4-5",
 	MaxTokens: 1024,
 	Messages:  []fantasy.Message{fantasy.User("Say hi to the dogs.")},
-})
+}
+
+text, err := fantasy.Text(ctx, model, req)
+if err != nil {
+	return err
+}
+fmt.Println(text)
 ```
 
 Want the whole response, or the raw stream?
 
 ```go
 resp, err := fantasy.Generate(ctx, model, req) // text, tool calls, reasoning, usage, finish
+if err != nil {
+	return err
+}
+fmt.Println(resp.Text(), resp.ToolCalls())
 
 for ev, err := range model.Stream(ctx, req) {
+	if err != nil {
+		return err
+	}
 	switch ev.Kind {
 	case fantasy.EventTextDelta:
 		fmt.Print(ev.Delta)

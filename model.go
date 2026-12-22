@@ -155,6 +155,9 @@ type Response struct {
 // Text joins the text parts of the response.
 func (r *Response) Text() string { return r.Message.Text() }
 
+// ToolCalls returns the tool calls of the response, in order.
+func (r *Response) ToolCalls() []ToolCall { return r.Message.ToolCalls() }
+
 // ErrNoFinish means a stream ended without EventFinish.
 var ErrNoFinish = errors.New("fantasy: stream ended before finish")
 

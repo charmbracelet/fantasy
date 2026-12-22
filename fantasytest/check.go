@@ -15,6 +15,9 @@ import (
 
 // Check wraps m so that every stream it returns is checked with
 // CheckStream, for the model named in each request.
+//
+// Describe and the optional interfaces of m are still found through the
+// returned Model's Unwrap method.
 func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
 	return &checkedModel{t: t, api: api, m: m}
 }
@@ -56,9 +59,6 @@ func Check(t testing.TB, api string, m fantasy.Model) fantasy.Model {
 //     the rules above ignore it.
 //
 // A consumer that stops early is not a violation.
-//
-// Check returns a Model that wraps m: Describe and the optional interfaces
-// of m are still found through its Unwrap method.
 func CheckStream(t testing.TB, api, model string, stream iter.Seq2[fantasy.Event, error]) iter.Seq2[fantasy.Event, error] {
 	return checkStream(t, api, model, stream)
 }

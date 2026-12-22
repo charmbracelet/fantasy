@@ -300,7 +300,7 @@ func (a *Annotation) From(api, model string) bool { return producedBy(a.Producer
 
 // CacheHint marks a cache breakpoint. A zero TTL means the API default.
 // In JSON the TTL is a duration string, {"ttl":"1h0m0s"}, under both
-// encoding/json and encoding/json/v2 (see cachehint.go).
+// encoding/json and encoding/json/v2.
 type CacheHint struct {
 	TTL time.Duration
 }

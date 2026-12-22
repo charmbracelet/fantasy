@@ -31,8 +31,9 @@ import (
 // reasoning writes the held text deltas, then a signature delta. A part
 // that ends with neither writes no block.
 //
-// A provider part has no Converse output shape: one made by this API is
-// left out, and one ending without its Provider is an invalid event.
+// A provider part has no Converse output shape: every one is left out,
+// whichever API made it, and one ending without its Provider is an invalid
+// event.
 //
 // A rune split across two deltas of one part is held until the rest
 // arrives, so it is not replaced on the wire; each part holds its own tail,

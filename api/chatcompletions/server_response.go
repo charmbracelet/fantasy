@@ -124,7 +124,10 @@ func EncodeResponse(resp *fantasy.Response, opts EncodeOptions) ([]byte, error) 
 		e.serverUsage(&u)
 	}
 	o.End()
-	return e.B, e.Err
+	if e.Err != nil {
+		return nil, e.Err // the bytes so far are not JSON
+	}
+	return e.B, nil
 }
 
 // EncodeError returns an OpenAI error response: the HTTP status implied by

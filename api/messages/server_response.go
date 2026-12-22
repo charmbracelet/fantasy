@@ -148,7 +148,10 @@ func serverUsage(u fantasy.Usage) Usage {
 
 // serverStop is the stop reason for a finish. The API's own reason is kept
 // when it maps to the same finish, or the finish is unset or unknown, so a
-// reason this version does not know survives a gateway.
+// reason this version does not know survives a gateway. A FinishUnknown with
+// no reason of its own is "unknown": the API has no such stop reason, but any
+// it does have would report the turn as something it was not, and clients
+// read one they do not know back as FinishUnknown.
 func serverStop(finish fantasy.FinishReason, raw string) string {
 	if raw != "" && (finish <= fantasy.FinishUnknown || finishReason(raw) == finish) {
 		return raw
@@ -160,6 +163,8 @@ func serverStop(finish fantasy.FinishReason, raw string) string {
 		return "tool_use"
 	case fantasy.FinishContentFilter:
 		return "refusal"
+	case fantasy.FinishUnknown:
+		return "unknown"
 	}
 	return "end_turn"
 }

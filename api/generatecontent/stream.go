@@ -280,7 +280,9 @@ func (s *stream) whole(p *fantasy.Part, yield func(fantasy.Event, error) bool) b
 	if !yield(fantasy.Event{Kind: fantasy.EventPartStart, Index: i, Part: start}, nil) {
 		return false
 	}
-	if p.ToolCall != nil && !yield(fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: i, Delta: string(p.ToolCall.Input)}, nil) {
+	// The arguments as the model wrote them: an Invalid call's Input holds
+	// them as a JSON string, which deltas are not.
+	if p.ToolCall != nil && !yield(fantasy.Event{Kind: fantasy.EventToolInputDelta, Index: i, Delta: p.ToolCall.RawInput()}, nil) {
 		return false
 	}
 	return yield(fantasy.Event{Kind: fantasy.EventPartEnd, Index: i, Part: p}, nil)

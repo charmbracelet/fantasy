@@ -37,6 +37,7 @@ type Options struct {
 	Extra map[string]jsontext.Value
 }
 
+// API implements fantasy.Option.
 func (*Options) API() string { return API }
 
 // effortBudget maps a fantasy.Effort to Anthropic thinking tokens, shared
@@ -96,9 +97,10 @@ func options(r *fantasy.Request, defaults *Options) *Options {
 
 // NewRequest converts r to a wire request, with r's own *Options laid over
 // opts (which may be nil), as over Client.Options. Stream is left false;
-// Client sets it. Reasoning is replayed only when another Messages model
+// Client sets it. Reasoning is replayed only when a Messages model
 // produced it, since the API rejects thinking blocks without a valid
-// signature. Messages of the zero Role and parts of the zero PartKind
+// signature. Tool-call IDs with characters the API rejects are rewritten,
+// the same way in a call and its result. Messages of the zero Role and parts of the zero PartKind
 // (names this version could not decode) are skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	return newRequest(r, options(r, opts))
@@ -249,6 +251,7 @@ func convertMessages(w *Request, msgs []fantasy.Message, model string) error {
 	if w.Messages == nil && len(msgs) > 0 {
 		w.Messages = make([]Message, 0, len(msgs))
 	}
+	ids := toolIDs{msgs: msgs}
 	for i := range msgs {
 		m := &msgs[i]
 		if m.Role == 0 {
@@ -267,7 +270,7 @@ func convertMessages(w *Request, msgs []fantasy.Message, model string) error {
 		before := len(blocks)
 		for j := range m.Parts {
 			var err error
-			if blocks, err = appendPart(blocks, &m.Parts[j], m.Role, model); err != nil {
+			if blocks, err = appendPart(blocks, &m.Parts[j], m.Role, model, &ids); err != nil {
 				return err
 			}
 		}
@@ -282,7 +285,7 @@ func convertMessages(w *Request, msgs []fantasy.Message, model string) error {
 	return nil
 }
 
-func appendPart(blocks Content, p *fantasy.Part, role fantasy.Role, model string) (Content, error) {
+func appendPart(blocks Content, p *fantasy.Part, role fantasy.Role, model string, ids *toolIDs) (Content, error) {
 	cc := cacheControl(p.Cache)
 	switch p.Kind {
 	case 0:
@@ -321,7 +324,7 @@ func appendPart(blocks Content, p *fantasy.Part, role fantasy.Role, model string
 		if c.Invalid || !isObject(input) {
 			input = jsontext.Value("{}") // the API requires an object; {} keeps the call paired with its result
 		}
-		return append(blocks, ContentBlock{Type: BlockToolUse, ID: c.ID, Name: c.Name, Input: input, CacheControl: cc}), nil
+		return append(blocks, ContentBlock{Type: BlockToolUse, ID: ids.id(c.ID), Name: c.Name, Input: input, CacheControl: cc}), nil
 	case fantasy.PartProvider:
 		pv := p.Provider
 		if role != fantasy.RoleAssistant || pv == nil || !pv.From(API, model) || !isObject(pv.Data) {
@@ -340,13 +343,13 @@ func appendPart(blocks Content, p *fantasy.Part, role fantasy.Role, model string
 		if res == nil {
 			return blocks, nil
 		}
-		b := ContentBlock{Type: BlockToolResult, ToolUseID: res.CallID, IsError: res.IsError, CacheControl: cc}
+		b := ContentBlock{Type: BlockToolResult, ToolUseID: ids.id(res.CallID), IsError: res.IsError, CacheControl: cc}
 		if len(res.Parts) > 0 {
 			b.Content = make(Content, 0, len(res.Parts))
 		}
 		for k := range res.Parts {
 			var err error
-			if b.Content, err = appendPart(b.Content, &res.Parts[k], fantasy.RoleTool, model); err != nil {
+			if b.Content, err = appendPart(b.Content, &res.Parts[k], fantasy.RoleTool, model, ids); err != nil {
 				return nil, err
 			}
 		}

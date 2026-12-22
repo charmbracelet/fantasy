@@ -68,10 +68,11 @@ type Options struct {
 	Tools []Tool
 	// Extra holds top-level body members this package does not model, by
 	// name. A member here replaces a modeled one of the same name, "model"
-	// and "messages" included.
+	// and "input" included.
 	Extra map[string]jsontext.Value
 }
 
+// API implements fantasy.Option.
 func (*Options) API() string { return API }
 
 // invalid reports a request the API cannot express; the server codecs

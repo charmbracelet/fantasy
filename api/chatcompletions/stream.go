@@ -183,14 +183,13 @@ func (s *stream) handle(c *Chunk) bool {
 		d := &ch.Delta
 		// Reasoning before content: batching servers put the reasoning tail
 		// and the first answer token in one delta.
-		if len(d.ReasoningParts) > 0 {
-			for j := range d.ReasoningParts {
-				if !s.settle() || !s.reasoningPiece(&d.ReasoningParts[j]) {
-					return false
-				}
-			}
-		} else if t := d.thinking(); t != "" && (!s.settle() || !s.appendText(fantasy.PartReasoning, t)) {
+		if t := d.thinking(); t != "" && !d.partsHaveText() && (!s.settle() || !s.appendText(fantasy.PartReasoning, t)) {
 			return false
+		}
+		for j := range d.ReasoningParts {
+			if !s.settle() || !s.reasoningPiece(&d.ReasoningParts[j]) {
+				return false
+			}
 		}
 		if d.Content != "" {
 			if s.tags != nil {

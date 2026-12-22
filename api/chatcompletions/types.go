@@ -250,11 +250,23 @@ type Delta struct {
 	// Extra: a key naming a modeled member replaces it; a nil or empty value deletes it, modeled members included; JSON null is sent as null.
 	Extra map[string]jsontext.Value `json:",embed"`
 	// ReasoningParts are reasoning pieces an adapter's MemberFunc decoded
-	// from vendor members (OpenRouter's reasoning_details). When set they
-	// replace the reasoning text fields: each piece's Text extends the open
-	// reasoning part with the same Producer, an ID names it, and a piece
-	// with Signature or Encrypted completes it.
+	// from vendor members (OpenRouter's reasoning_details). When any has
+	// Text they replace the reasoning text fields, which otherwise come
+	// first: each piece's Text extends the open reasoning part with the same
+	// Producer, an ID names it, and a piece with Signature or Encrypted
+	// completes it.
 	ReasoningParts []fantasy.Reasoning `json:"-"`
+}
+
+// partsHaveText reports whether ReasoningParts carry the reasoning text, so
+// the text fields only repeat it. Pieces that are all payload do not.
+func (d *Delta) partsHaveText() bool {
+	for i := range d.ReasoningParts {
+		if d.ReasoningParts[i].Text != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // thinking returns the reasoning text, whichever field carried it.

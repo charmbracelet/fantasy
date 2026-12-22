@@ -248,13 +248,14 @@ func (p *Part) decode(d *jsontext.Decoder, s *[]byte) error {
 
 // coldMember reads the members text deltas never carry.
 func (p *Part) coldMember(d *jsontext.Decoder, s *[]byte, name []byte) (err error) {
-	switch string(name) {
+	key := string(name) // PeekKind may refill the buffer name aliases
+	switch key {
 	case "functionCall", "functionResponse", "inlineData", "fileData":
 		if d.PeekKind() == 'n' {
 			return d.SkipValue() // a nil pointer, as reflection leaves it
 		}
 	}
-	switch string(name) {
+	switch key {
 	case "functionCall":
 		p.FunctionCall = new(FunctionCall)
 		err = p.FunctionCall.decode(d, s)

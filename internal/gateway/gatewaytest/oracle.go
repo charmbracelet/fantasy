@@ -84,10 +84,16 @@ func Oracle(t testing.TB, body string) Expected {
 			if !ok {
 				d, _ = ch["message"].(object)
 			}
-			if details, _ := d["reasoning_details"].([]any); len(details) > 0 {
+			details, _ := d["reasoning_details"].([]any)
+			// Details without text do not stand in for the plain reasoning.
+			detailText := ""
+			for _, x := range details {
+				detailText += str(x.(object), "text") + str(x.(object), "summary")
+			}
+			e.Reasoning += detailText
+			if len(details) > 0 {
 				for _, x := range details {
 					x := x.(object)
-					e.Reasoning += str(x, "text") + str(x, "summary")
 					format := str(x, "format")
 					if format == "" {
 						format = gateway.FormatUnknown
@@ -107,7 +113,8 @@ func Oracle(t testing.TB, body string) Expected {
 						e.Crypto = append(e.Crypto, "enc:"+str(x, "data")+"|"+str(x, "id"))
 					}
 				}
-			} else {
+			}
+			if detailText == "" {
 				for _, k := range []string{"reasoning_content", "reasoning", "reasoning_text"} {
 					if s := str(d, k); s != "" {
 						e.Reasoning += s

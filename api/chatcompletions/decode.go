@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json/jsontext"
 	"errors"
+	"math"
 	"strconv"
 
 	"charm.land/fantasy/v2/internal/jsonr"
@@ -336,13 +337,17 @@ func (d *ChunkDecoder) extra(in any, m *map[string]jsontext.Value, name []byte, 
 	}
 }
 
-// float reads a number; anything else reads as 0.
+// float reads a number; anything else reads as 0, one beyond float64
+// (1e999) included, since no JSON encoder downstream can write an infinity.
 func (s *scanner) float() float64 {
 	if c := s.peek(); c != '-' && (c < '0' || c > '9') {
 		s.skip()
 		return 0
 	}
-	f, _ := strconv.ParseFloat(string(s.number()), 64)
+	f, err := strconv.ParseFloat(string(s.number()), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
 	return f
 }
 

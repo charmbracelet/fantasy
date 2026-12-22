@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"strings"
 
 	"charm.land/fantasy/v2"
@@ -355,7 +356,12 @@ func serverFinish(reason fantasy.FinishReason) string {
 	}
 }
 
+// serverUsage is u on the wire. A cost JSON cannot hold (NaN or an
+// infinity) is left out, rather than failing the reply it came with.
 func serverUsage(u fantasy.Usage) Usage {
+	if math.IsNaN(u.CostUSD) || math.IsInf(u.CostUSD, 0) {
+		u.CostUSD = 0
+	}
 	return Usage{
 		PromptTokens:     u.InputTokens,
 		CompletionTokens: u.OutputTokens,

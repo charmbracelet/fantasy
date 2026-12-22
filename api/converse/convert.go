@@ -29,6 +29,7 @@ type Options struct {
 	Extra map[string]jsontext.Value
 }
 
+// API implements fantasy.Option.
 func (*Options) API() string { return API }
 
 // Model-dependent fields. Converse documents some request members for a
@@ -142,9 +143,10 @@ func options(r *fantasy.Request, defaults *Options) *Options {
 // NewRequest converts r to a wire request, with r's own *Options laid over
 // opts (which may be nil), as over Client.Options. Reasoning is replayed
 // only to the model that produced it, and only when signed or redacted,
-// since unsigned reasoning is not accepted back. Messages of the zero Role
-// and parts of the zero PartKind (names this version could not decode) are
-// skipped.
+// since unsigned reasoning is not accepted back. Tool-call IDs the API
+// rejects, for their characters or their length, are rewritten, the same way
+// in a call and its result. Messages of the zero Role and parts of the zero
+// PartKind (names this version could not decode) are skipped.
 func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 	opts = options(r, opts)
 	if err := wire.CheckReasoning(API, r); err != nil {
@@ -168,7 +170,7 @@ func NewRequest(r *fantasy.Request, opts *Options) (*Request, error) {
 			w.System = append(w.System, SystemBlock{CachePoint: cp})
 		}
 	}
-	c := converter{model: r.Model, fam: fam}
+	c := converter{model: r.Model, fam: fam, ids: toolIDs{msgs: r.Messages}}
 	if err := c.messages(w, r.Messages); err != nil {
 		return nil, err
 	}
@@ -334,6 +336,7 @@ type converter struct {
 	toolNames  []string // distinct tool names in the history, in order
 	toolSet    map[string]struct{}
 	docs       int
+	ids        toolIDs
 }
 
 // messages appends msgs to w, merging consecutive messages with the same
@@ -401,7 +404,7 @@ func (c *converter) part(blocks []ContentBlock, p *fantasy.Part, role fantasy.Ro
 				input = jsontext.Value("{}") // keeps the call paired with its result
 			}
 			c.tool(tc.Name)
-			blocks = append(blocks, ContentBlock{ToolUse: &ToolUseBlock{ToolUseID: tc.ID, Name: tc.Name, Input: input}})
+			blocks = append(blocks, ContentBlock{ToolUse: &ToolUseBlock{ToolUseID: c.ids.id(tc.ID), Name: tc.Name, Input: input}})
 		}
 	case fantasy.PartToolResult:
 		if res := p.ToolResult; res != nil {
@@ -456,7 +459,7 @@ func (c *converter) reasoning(r *fantasy.Reasoning) (ContentBlock, bool) {
 }
 
 func (c *converter) toolResult(res *fantasy.ToolResult) (ContentBlock, error) {
-	tr := &ToolResultBlock{ToolUseID: res.CallID, Content: []ToolResultContent{}}
+	tr := &ToolResultBlock{ToolUseID: c.ids.id(res.CallID), Content: []ToolResultContent{}}
 	if res.IsError && c.fam.takesToolStatus() {
 		tr.Status = ToolResultError
 	}

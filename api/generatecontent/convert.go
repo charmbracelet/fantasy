@@ -37,6 +37,7 @@ type Options struct {
 	Extra map[string]jsontext.Value
 }
 
+// API implements fantasy.Option.
 func (*Options) API() string { return API }
 
 // options returns defaults with the request's own *Options laid over them

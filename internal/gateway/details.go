@@ -70,7 +70,11 @@ type Decoder struct {
 	details []Detail
 
 	format, producer string // last producer, cached
-	summary          int    // index of the last summary, -1 if none
+	// The open reasoning part, as the stream splits them: its item id, ""
+	// until an element names one, and the index of its last summary, -1 if
+	// none.
+	id      string
+	summary int
 }
 
 // NewDecoder returns a decoder for gateway ("openrouter", "vercel") and the
@@ -111,13 +115,20 @@ func thinking(dl *chatcompletions.Delta) string {
 
 // piece maps one element; see the package doc.
 func (d *Decoder) piece(det *Detail) fantasy.Reasoning {
+	prev := d.producer
 	r := fantasy.Reasoning{Producer: d.producerOf(det.Format), ID: det.ID}
+	if r.Producer != prev || r.ID != "" && d.id != "" && r.ID != d.id {
+		d.id, d.summary = "", -1 // another part
+	}
+	if r.ID != "" {
+		d.id = r.ID
+	}
 	switch det.Type {
 	case TypeEncrypted:
 		if det.Data != "" {
 			r.Encrypted = []byte(det.Data)
 		}
-		d.summary = -1
+		d.id, d.summary = "", -1 // the payload ends the part
 	case TypeSummary:
 		r.Text = det.Summary
 		// Responses summaries are paragraphs of one item, joined.
@@ -129,6 +140,7 @@ func (d *Decoder) piece(det *Detail) fantasy.Reasoning {
 		r.Text = det.Text
 		if det.Signature != "" {
 			r.Signature = []byte(det.Signature)
+			d.id, d.summary = "", -1 // as does a signature
 		}
 	}
 	return r

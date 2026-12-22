@@ -1,8 +1,16 @@
 package fantasy
 
+import "strings"
+
 // Sanitize returns msgs made safe to send to model of api, with the same
 // matching as Reasoning.From: an empty model accepts any model of api, and
 // a "#tag" on Producer is ignored.
+//
+// For a gateway's model, pass the gateway's name as api ("openrouter",
+// "vercel": Describe(m).Provider, not its API): unlike From, Sanitize then
+// also keeps what that gateway produced, "gateway/format:model". The wire
+// API ("chatcompletions") does not match it, as it cannot tell one
+// gateway's signatures from another's.
 //
 // Reasoning from another producer loses Signature, Encrypted and ID, which
 // only its producer accepts; its Text stays, since some APIs take foreign
@@ -72,7 +80,7 @@ func sanitizeParts(parts []Part, api, model string) ([]Part, bool) {
 
 func sanitizePart(p Part, api, model string) (q Part, keep, changed bool) {
 	switch {
-	case p.Kind == PartReasoning && p.Reasoning != nil && !p.Reasoning.From(api, model):
+	case p.Kind == PartReasoning && p.Reasoning != nil && !replayable(p.Reasoning.Producer, api, model):
 		r := *p.Reasoning
 		if r.Signature == nil && r.Encrypted == nil && r.ID == "" {
 			return p, true, false // only text, already portable
@@ -83,8 +91,19 @@ func sanitizePart(p Part, api, model string) (q Part, keep, changed bool) {
 		r.Signature, r.Encrypted, r.ID = nil, nil, ""
 		p.Reasoning = &r
 		return p, true, true
-	case p.Kind == PartProvider && p.Provider != nil && !p.Provider.From(api, model):
+	case p.Kind == PartProvider && p.Provider != nil && !replayable(p.Provider.Producer, api, model):
 		return p, false, true
 	}
 	return p, true, false
+}
+
+// replayable is producedBy, also matching a gateway's name against its
+// "gateway/format:model" producers.
+func replayable(producer, api, model string) bool {
+	if producedBy(producer, api, model) {
+		return true
+	}
+	gateway, rest, ok := strings.Cut(producer, "/")
+	format, _, _ := strings.Cut(rest, ":")
+	return ok && gateway == api && format != "" && producedBy(rest, format, model)
 }

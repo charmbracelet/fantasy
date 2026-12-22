@@ -2,6 +2,7 @@ package jsonshape
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -47,7 +48,7 @@ func (c *checker) String() string {
 	}
 	var b strings.Builder
 	for i, e := range c.path {
-		if i > 0 && e[0] != '[' {
+		if i > 0 && !strings.HasPrefix(e, "[") {
 			b.WriteByte('.')
 		}
 		b.WriteString(e)
@@ -194,7 +195,7 @@ func (s *Shape) walkObject(v jsontext.Value, c *checker) error {
 		var missing []string
 		for i, ok := range seen {
 			if child, _ := s.Member([]byte(s.required[i])); !ok && (child == nil || !child.nullType) {
-				name := s.required[i]
+				name := cmp.Or(s.required[i], `""`)
 				if len(c.path) > 0 {
 					// Below the root the bare name does not say where it is.
 					name += " (" + c.at(name) + ")"
@@ -224,7 +225,7 @@ func (s *Shape) walkObject(v jsontext.Value, c *checker) error {
 		if err != nil {
 			return errNotJSON
 		}
-		c.path = append(c.path, name)
+		c.path = append(c.path, cmp.Or(name, `""`))
 		c.off = base + int(d.InputOffset()) - len(val)
 		err = child.walk(val, c)
 		c.path = c.path[:len(c.path)-1]

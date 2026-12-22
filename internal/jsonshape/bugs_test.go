@@ -1,0 +1,130 @@
+package jsonshape
+
+import (
+	"encoding/json/jsontext"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestEmptyMemberName: "" is a legal member name; naming the path of a
+// problem at or below it panicked.
+func TestEmptyMemberName(t *testing.T) {
+	sh := mustParse(t, `{"type":"object","additionalProperties":{"type":"object","additionalProperties":{"type":"string"}}}`)
+	for v, want := range map[string]string{
+		`{"m":{"":{}}}`: `m."": expected string, got object`,
+		`{"a":{"":1}}`:  `a."": expected string, got number`,
+		`{"":1}`:        `"": expected object, got number`,
+	} {
+		err := sh.Check(jsontext.Value(v), "input")
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %s", v, err, want)
+		}
+	}
+	req := mustParse(t, `{"type":"object","required":[""]}`)
+	if err := req.Check(jsontext.Value(`{}`), "input"); err == nil || err.Error() != `input: missing required member(s) ""` {
+		t.Errorf("missing empty name: %v", err)
+	}
+}
+
+func checkNull(t *testing.T, schema, value string, ok bool) {
+	t.Helper()
+	err := mustParse(t, schema).Check(jsontext.Value(value), "input")
+	if ok && err != nil {
+		t.Errorf("%s: %s rejected: %v", schema, value, err)
+	}
+	if !ok && (err == nil || !strings.Contains(err.Error(), "must not be null")) {
+		t.Errorf("%s: %s: %v, want a null rejection", schema, value, err)
+	}
+}
+
+// TestRecursiveRefNull: whether a recursive $ref allows null is what its
+// target says, not what the unfilled placeholder of the cycle did.
+func TestRecursiveRefNull(t *testing.T) {
+	const object = `{"$defs":{"A":{"type":"object","properties":{"child":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"string"}]}},"required":["child"]}},"$ref":"#/$defs/A"}`
+	checkNull(t, object, `{"child":null}`, false)
+	checkNull(t, object, `{"child":{"child":null}}`, false)
+	checkNull(t, object, `{"child":{"child":"x"}}`, true)
+
+	const allOf = `{"$defs":{"A":{"type":"object","properties":{"child":{"allOf":[{"$ref":"#/$defs/A"}]}}}},"$ref":"#/$defs/A"}`
+	checkNull(t, allOf, `{"child":null}`, false)
+
+	const union = `{"$defs":{"A":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"string"}]}},"$ref":"#/$defs/A"}`
+	checkNull(t, union, `null`, false)
+
+	// A nullable target is still nullable through the cycle.
+	const nullable = `{"$defs":{"A":{"type":["object","null"],"properties":{"child":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"string"}]}},"required":["child"]}},"$ref":"#/$defs/A"}`
+	checkNull(t, nullable, `{"child":null}`, true)
+	if err := mustParse(t, nullable).Check(jsontext.Value(`{}`), "input"); err != nil {
+		t.Errorf("omitted nullable member: %v", err)
+	}
+
+	// The null that grounds a mutual recursion may be found last.
+	const mutual = `{"$defs":{
+		"A":{"anyOf":[{"type":"object","properties":{"b":{"$ref":"#/$defs/B"}}},{"type":"null"}]},
+		"B":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"string"}]}
+	},"$ref":"#/$defs/A"}`
+	checkNull(t, mutual, `{"b":null}`, true)
+}
+
+// TestPureRefCycle: a loop of $refs alone constrains nothing.
+func TestPureRefCycle(t *testing.T) {
+	for _, schema := range []string{
+		`{"$defs":{"A":{"$ref":"#/$defs/A"}},"$ref":"#/$defs/A"}`,
+		`{"$defs":{"A":{"$ref":"#/$defs/B"},"B":{"$ref":"#/$defs/A"}},"$ref":"#/$defs/A"}`,
+		`{"$ref":"#"}`,
+	} {
+		sh := mustParse(t, schema)
+		for _, v := range []string{`null`, `1`, `{"a":[null]}`} {
+			if err := sh.Check(jsontext.Value(v), "input"); err != nil {
+				t.Errorf("%s: %s rejected: %v", schema, v, err)
+			}
+		}
+	}
+}
+
+// TestRefToRefKeepsTarget: a def that only names a def still being built
+// used to copy its empty placeholder and lose every constraint.
+func TestRefToRefKeepsTarget(t *testing.T) {
+	sh := mustParse(t, `{"$defs":{
+		"A":{"type":"object","properties":{"b":{"$ref":"#/$defs/B"}}},
+		"B":{"$ref":"#/$defs/A"}
+	},"$ref":"#/$defs/A"}`)
+	if err := sh.Check(jsontext.Value(`{"b":1}`), "input"); err == nil {
+		t.Error("a number was accepted where the schema wants an object")
+	}
+	if err := sh.Check(jsontext.Value(`{"b":{"b":{}}}`), "input"); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestAnyOfNullOrder: a null alternative makes a required member
+// omittable wherever it stands in anyOf.
+func TestAnyOfNullOrder(t *testing.T) {
+	for _, alts := range []string{
+		`{"type":"string"},{"type":"integer"},{"type":"null"}`,
+		`{"type":"null"},{"type":"string"},{"type":"integer"}`,
+		`{"type":"string"},{"type":"null"},{"type":"integer"}`,
+	} {
+		sh := mustParse(t, `{"type":"object","properties":{"a":{"anyOf":[`+alts+`]}},"required":["a"]}`)
+		for _, v := range []string{`{}`, `{"a":null}`, `{"a":1}`, `{"a":"x"}`} {
+			if err := sh.Check(jsontext.Value(v), "input"); err != nil {
+				t.Errorf("[%s] %s: %v", alts, v, err)
+			}
+		}
+	}
+}
+
+// TestDuplicateRequired: a name listed twice is required once.
+func TestDuplicateRequired(t *testing.T) {
+	sh := mustParse(t, `{"type":"object","properties":{"a":{"type":"string"}},"required":["a","b","a"]}`)
+	if err := sh.Check(jsontext.Value(`{"a":"x","b":1}`), "input"); err != nil {
+		t.Error(err)
+	}
+	if !slices.Equal(sh.required, []string{"a", "b"}) {
+		t.Errorf("required %q", sh.required)
+	}
+	if err := sh.Check(jsontext.Value(`{}`), "input"); err == nil || err.Error() != `input: missing required member(s) a, b` {
+		t.Errorf("missing: %v", err)
+	}
+}

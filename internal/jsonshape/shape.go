@@ -121,6 +121,15 @@ type builder struct {
 	memo  map[string]*Shape
 	nodes int
 	depth int
+	// combined are the schemas with combinators, in the order built.
+	combined []combined
+}
+
+// combined is a schema with anyOf or allOf and what its own keywords say
+// of null; settle derives the rest from the alternatives.
+type combined struct {
+	s                  *Shape
+	nullable, nullType bool
 }
 
 // maxShapeNodes bounds the work a hostile or runaway schema can cause.
@@ -161,7 +170,12 @@ func Parse(schema jsontext.Value) (*Shape, error) {
 		return nil, errTooDeep
 	}
 	b := &builder{root: root, memo: map[string]*Shape{}}
-	return b.build(root)
+	s, err := b.build(root)
+	if err != nil {
+		return nil, err
+	}
+	b.settle()
+	return s, nil
 }
 
 func (b *builder) build(sch jsontext.Value) (*Shape, error) {
@@ -253,22 +267,51 @@ func (b *builder) build(sch jsontext.Value) (*Shape, error) {
 		return b.ref(ref)
 	}
 	s.finish(enum, enumNull)
+	if len(s.anyOf) > 0 || len(s.allOf) > 0 {
+		b.combined = append(b.combined, combined{s, s.Nullable, s.nullType})
+		s.Nullable, s.nullType = false, false // until settle
+	}
 	return s, nil
 }
 
-// ref returns the shape ref points to, shared with every other use.
+// ref returns the shape ref points to, shared with every other use and
+// with every $ref that only leads to it.
 func (b *builder) ref(ref string) (*Shape, error) {
 	if s, ok := b.memo[ref]; ok {
 		return s, nil
 	}
-	target, err := b.lookup(ref)
-	if err != nil {
-		return nil, err
+	// A target that is itself a $ref is followed here, never built: that
+	// would copy a shape that may not be filled in yet.
+	s := &Shape{}
+	var names []string
+	var target jsontext.Value
+	for {
+		var err error
+		if target, err = b.lookup(ref); err != nil {
+			return nil, err
+		}
+		b.memo[ref] = s // before building, so a cycle finds it
+		names = append(names, ref)
+		next, ok := refOf(target)
+		if !ok {
+			break
+		}
+		if t, ok := b.memo[next]; ok {
+			if t == s {
+				// A loop of $refs alone says nothing about the value.
+				s.Nullable = true
+				return s, nil
+			}
+			for _, n := range names {
+				b.memo[n] = t
+			}
+			return t, nil
+		}
+		if b.nodes++; b.nodes > maxShapeNodes {
+			return nil, errors.New("schema too large")
+		}
+		ref = next
 	}
-	// The placeholder allows null until the target fills it in: a cycle of
-	// pure $refs resolves to this empty, unconstrained node.
-	s := &Shape{Nullable: true}
-	b.memo[ref] = s // before building, so a cycle finds it
 	depth := b.depth
 	b.depth = 0
 	t, err := b.build(target)
@@ -277,7 +320,56 @@ func (b *builder) ref(ref string) (*Shape, error) {
 		return nil, err
 	}
 	*s = *t
+	if n := len(b.combined); n > 0 && b.combined[n-1].s == t {
+		b.combined[n-1].s = s // settle the shared node, not the copy's source
+	}
 	return s, nil
+}
+
+// refOf returns the $ref of schema, beside which its other members say
+// nothing.
+func refOf(schema jsontext.Value) (string, bool) {
+	v, ok := member(schema, "$ref")
+	if !ok || v.Kind() != '"' {
+		return "", false
+	}
+	name := schemaTypes(v) // the one string
+	return name[0], name[0] != ""
+}
+
+// settle derives Nullable and nullType of every combinator schema: a union
+// over anyOf alternatives, and every allOf alternative must allow null
+// too. It waits until all $refs are filled in, and grows from what each
+// schema says itself, so a $ref loop allows null only if something in it
+// does.
+func (b *builder) settle() {
+	// Each pass only turns flags on, so stopping early rejects rather than
+	// accepts; the bound keeps a hostile schema from costing a pass a node.
+	for pass := range maxShapeDepth {
+		changed := false
+		for i := range b.combined {
+			// Every other pass runs backwards: a $ref back to an outer
+			// schema runs against the build order.
+			c := b.combined[i]
+			if pass&1 != 0 {
+				c = b.combined[len(b.combined)-1-i]
+			}
+			null, nullType := c.nullable, c.nullType
+			for _, a := range c.s.anyOf {
+				null = null || a.Nullable
+				nullType = nullType || a.nullType
+			}
+			for _, a := range c.s.allOf {
+				null = null && a.Nullable
+			}
+			if null != c.s.Nullable || nullType != c.s.nullType {
+				c.s.Nullable, c.s.nullType, changed = null, nullType, true
+			}
+		}
+		if !changed {
+			return
+		}
+	}
 }
 
 // readOne reads one schema value into *dst when it starts with one of
@@ -345,13 +437,17 @@ func readNames(d *jsontext.Decoder) ([]string, error) {
 	}
 	d.ReadToken()
 	var names []string
+	seen := map[string]bool{} // a name listed twice is required once
 	for d.PeekKind() != ']' {
 		t, err := d.ReadToken()
 		if err != nil {
 			return nil, err
 		}
 		if t.Kind() == '"' {
-			names = append(names, t.String())
+			if n := t.String(); !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
 		} else if k := t.Kind(); k == '{' || k == '[' {
 			return nil, errors.New("unexpected nesting in a list of names")
 		}
@@ -397,27 +493,23 @@ func (s *Shape) setTypes(v jsontext.Value) {
 	}
 }
 
-// finish folds the combinators into Kinds and Nullable: a union over
-// anyOf alternatives, and allOf's alternatives must all allow what the
-// schema itself does. A schema that names no type allows null, as JSON
-// Schema does, unless its enum leaves null out.
+// finish folds anyOf into Kinds and single (settle does Nullable for the
+// combinators). Without anyOf, a schema that names no type allows null, as
+// JSON Schema does, unless its enum leaves null out.
 func (s *Shape) finish(enum, enumNull bool) {
 	if len(s.anyOf) > 0 {
 		var u KindSet
-		nullable, constrained := false, true
+		constrained := true
 		for _, a := range s.anyOf {
 			if a.Kinds == 0 {
 				constrained = false
 			}
 			u |= a.Kinds
-			nullable = nullable || a.Nullable
 		}
 		if s.Kinds == 0 && constrained {
 			s.Kinds = u
 		}
-		s.Nullable = s.Nullable || nullable
 		for _, a := range s.anyOf {
-			s.nullType = s.nullType || a.nullType
 			if a.Kinds == KindNull {
 				continue
 			}
@@ -429,9 +521,6 @@ func (s *Shape) finish(enum, enumNull bool) {
 		}
 	} else if s.Kinds == 0 {
 		s.Nullable = !enum || enumNull
-	}
-	for _, a := range s.allOf {
-		s.Nullable = s.Nullable && a.Nullable
 	}
 }
 

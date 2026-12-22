@@ -137,3 +137,26 @@ func TestBearerAuth(t *testing.T) {
 		t.Errorf("headers %v", rt.header)
 	}
 }
+
+// TestBaseURLHostCaseAndPort: hosts match in any case, with a port or a
+// query.
+func TestBaseURLHostCaseAndPort(t *testing.T) {
+	const want = "https://res.openai.azure.com/openai/v1"
+	for _, in := range []string{
+		"https://RES.OpenAI.Azure.com",
+		"RES.OPENAI.AZURE.COM",
+		"https://res.openai.azure.com:443",
+		"res.openai.azure.com:443/openai/v1",
+		"https://Res.CognitiveServices.Azure.com:443/openai/deployments/d",
+		"https://res.Services.AI.azure.com?api-version=preview",
+		"https://res.openai.azure.com:443?api-version=preview",
+	} {
+		if got := azure.BaseURL(in); got != want {
+			t.Errorf("BaseURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// Other hosts keep their spelling and port.
+	if got := azure.BaseURL("https://Proxy.Example.com:8443/v1"); got != "https://Proxy.Example.com:8443/v1" {
+		t.Errorf("proxy: %q", got)
+	}
+}

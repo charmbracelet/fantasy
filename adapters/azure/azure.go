@@ -54,7 +54,8 @@ var hosts = [...]string{".openai.azure.com", ".cognitiveservices.azure.com", ".s
 // BaseURL maps a bare resource name ("res"), a resource host
 // ("res.openai.azure.com"), or an http or https URL on any openai,
 // cognitiveservices or services.ai host of resource res (with any path) to
-// https://res.openai.azure.com/openai/v1. Other endpoints are used as they
+// https://res.openai.azure.com/openai/v1; the host matches in any case,
+// and its port and a query are dropped. Other endpoints are used as they
 // are, without a trailing slash, with https:// added when they lack a
 // scheme: a single label with a path after it ("localhost/v1", "proxy/v1")
 // is a host and path, not a resource name. The scheme may be written in
@@ -68,8 +69,11 @@ func BaseURL(endpoint string) string {
 	if !scheme && host == rest && resource(host) {
 		res = host
 	}
+	name, _, _ := strings.Cut(host, "?")
+	name, _, _ = strings.Cut(name, ":")
+	name = strings.ToLower(name)
 	for _, h := range hosts {
-		if r, ok := strings.CutSuffix(host, h); ok && resource(r) {
+		if r, ok := strings.CutSuffix(name, h); ok && resource(r) {
 			res = r
 		}
 	}

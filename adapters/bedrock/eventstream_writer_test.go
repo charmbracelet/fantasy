@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -61,5 +62,19 @@ func TestEventStreamWriterExceptionAfterEvent(t *testing.T) {
 	fe, ok := errors.AsType[*fantasy.Error](d.Err())
 	if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.Code != "validationException" {
 		t.Fatalf("exception read back as %v", d.Err())
+	}
+}
+
+// TestEventStreamWriterDocumented: the type is this package's own, so go
+// doc lists its methods; an alias of an internal type showed none.
+func TestEventStreamWriterDocumented(t *testing.T) {
+	typ := reflect.TypeFor[*EventStreamWriter]()
+	if pkg := typ.Elem().PkgPath(); pkg != "charm.land/fantasy/v2/adapters/bedrock" {
+		t.Errorf("EventStreamWriter is declared in %s", pkg)
+	}
+	for _, name := range []string{"Write", "WriteException", "Flush"} {
+		if _, ok := typ.MethodByName(name); !ok {
+			t.Errorf("no method %s", name)
+		}
 	}
 }

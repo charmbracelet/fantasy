@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -94,5 +95,45 @@ func TestDropped(t *testing.T) {
 		if _, ok := c.body[param]; ok || c.body["store"] != false {
 			t.Errorf("%s: sent %v", param, c.body)
 		}
+	}
+}
+
+// TestDroppedFromExtra: Options.Extra cannot put back what the backend
+// refuses, turn off streaming, or reach the caller's map.
+func TestDroppedFromExtra(t *testing.T) {
+	extra := map[string]jsontext.Value{
+		"temperature":       jsontext.Value(`0.5`),
+		"top_p":             jsontext.Value(`0.5`),
+		"user":              jsontext.Value(`"u"`),
+		"safety_identifier": jsontext.Value(`"s"`),
+		"max_tool_calls":    jsontext.Value(`3`),
+		"stream":            jsontext.Value(`false`),
+		"store":             jsontext.Value(`false`),
+		"service_tier":      jsontext.Value(`"flex"`),
+	}
+	var c capture
+	m := New(Config{AccessToken: "tok", AccountID: "acct"})
+	m.Transport.HTTP = &http.Client{Transport: &c}
+	req := &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}, Options: []fantasy.Option{&responses.Options{Extra: extra}}}
+	if _, err := fantasy.Generate(t.Context(), m, req); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"temperature", "top_p", "user", "safety_identifier", "max_tool_calls"} {
+		if v, ok := c.body[k]; ok {
+			t.Errorf("sent %s %v", k, v)
+		}
+	}
+	if c.body["stream"] != true || c.body["store"] != false || c.body["service_tier"] != "flex" {
+		t.Errorf("body %v", c.body)
+	}
+	if len(extra) != 8 {
+		t.Errorf("caller's Extra changed: %v", extra)
+	}
+
+	c = capture{}
+	req.Options = []fantasy.Option{&responses.Options{Extra: map[string]jsontext.Value{"store": jsontext.Value(`true`)}}}
+	_, err := fantasy.Generate(t.Context(), m, req)
+	if fe, ok := errors.AsType[*fantasy.Error](err); !ok || fe.Param != "store" || c.req != nil {
+		t.Errorf("Extra store true: %v", err)
 	}
 }

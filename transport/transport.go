@@ -59,7 +59,8 @@ type Client struct {
 	// sets CheckRedirect, redirects to another origin are not followed:
 	// Go forwards custom headers such as x-api-key across hosts. A custom
 	// RoundTripper's response bodies must unblock a pending Read on Close:
-	// that is how a read for trailers is bounded.
+	// that is how a read for trailers, or of a refused reply before a
+	// resend, is bounded.
 	HTTP *http.Client
 	// Header is sent with every request a model makes: the api packages
 	// merge it with fantasy.Request.Header, which wins, before
@@ -113,8 +114,9 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	if err := checkTarget(c.BaseURL, path); err != nil {
 		return nil, &fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: api, Message: err.Error()}
 	}
-	// pending is a body not yet handed to the HTTP client, which would
-	// otherwise close it; this also runs if Compress or Auth panics.
+	// pending is a body nothing else would close: a request's not yet
+	// handed to the HTTP client, or a response's not yet returned. This
+	// runs if Compress, Auth or an Observer panics.
 	var pending io.Closer
 	defer func() {
 		if pending != nil {
@@ -183,7 +185,9 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 		}
 		retry := false
 		if obs != nil {
+			pending = resp.Body // Observe may panic
 			retry = obs.Observe(req, body, resp)
+			pending = nil
 		}
 		// The Observer may ask for a 400 or 415 to be resent (a dictionary
 		// miss); a compressed body answered 415 is resent whatever it says,
@@ -193,9 +197,7 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 		if !resend {
 			break
 		}
-		// Drain so the connection is reused for the resend.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
+		drain(resp.Body)
 		if retry && !retried {
 			retried = true
 		} else {
@@ -214,6 +216,19 @@ func (c *Client) Post(ctx context.Context, api, path string, body []byte, header
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return nil, &StatusError{Status: resp.StatusCode, Header: resp.Header, Body: b}
+}
+
+// drainWait is how long drain gives a refused request's reply to end.
+const drainWait = 250 * time.Millisecond
+
+// drain reads and closes a reply that is not wanted, so the connection is
+// reused for the resend. A server may hold the body open after its status:
+// closing it stops a read still waiting (see Client.HTTP).
+func drain(body io.ReadCloser) {
+	t := time.AfterFunc(drainWait, func() { _ = body.Close() })
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
+	t.Stop()
+	body.Close()
 }
 
 var (

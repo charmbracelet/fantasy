@@ -6,7 +6,8 @@
 // 2026): it requires stream true and store false, takes input only as a
 // list, and answers 400 "Unsupported parameter" to temperature, top_p,
 // user, safety_identifier and max_tool_calls. The adapter drops those
-// silently, so one request works against both hosts; a request that asks
+// silently, from Options.Extra too (as it does an Extra stream), so one
+// request works against both hosts; a request that asks
 // for store true is rejected locally with Param "store", since dropping it
 // would lose the persistence the caller asked for. Instructions are
 // optional; max_output_tokens, reasoning, include, text.format and
@@ -81,5 +82,10 @@ func prepare(_ context.Context, c *responses.Call) error {
 	w.Store = &no
 	w.Temperature, w.TopP = nil, nil
 	w.User, w.SafetyIdentifier, w.MaxToolCalls = "", "", 0
+	// An Extra member replaces the modeled one, so it would undo the above
+	// or turn off streaming.
+	for _, k := range [...]string{"temperature", "top_p", "user", "safety_identifier", "max_tool_calls", "stream", "store"} {
+		delete(w.Extra, k)
+	}
 	return nil
 }

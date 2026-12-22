@@ -155,3 +155,27 @@ func TestErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestPrismSavingsFinite: savings are finite numbers; an unreadable
+// trailer gives way to the header.
+func TestPrismSavingsFinite(t *testing.T) {
+	const name = HeaderDollarSavings
+	for _, bad := range []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "Infinity", "1e999", "abc", ""} {
+		info := fantasy.ResponseInfo{Trailer: http.Header{name: {bad}}}
+		if r, ok := Prism(info); ok || r.DollarSavings != nil {
+			t.Errorf("trailer %q read as %v", bad, *r.DollarSavings)
+		}
+		info = fantasy.ResponseInfo{Header: http.Header{name: {bad}}}
+		if r, ok := Prism(info); ok || r.DollarSavings != nil {
+			t.Errorf("header %q read as %v", bad, *r.DollarSavings)
+		}
+		info = fantasy.ResponseInfo{Header: http.Header{name: {"0.5"}}, Trailer: http.Header{name: {bad}}}
+		if r, _ := Prism(info); r.DollarSavings == nil || *r.DollarSavings != 0.5 {
+			t.Errorf("trailer %q hid the header: %v", bad, r.DollarSavings)
+		}
+	}
+	info := fantasy.ResponseInfo{Header: http.Header{name: {"0.5"}}, Trailer: http.Header{name: {"0.75"}}}
+	if r, _ := Prism(info); r.DollarSavings == nil || *r.DollarSavings != 0.75 {
+		t.Errorf("trailer does not win: %v", r.DollarSavings)
+	}
+}

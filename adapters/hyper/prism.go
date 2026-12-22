@@ -1,6 +1,7 @@
 package hyper
 
 import (
+	"math"
 	"strconv"
 
 	"charm.land/fantasy/v2"
@@ -40,15 +41,13 @@ func Prism(info fantasy.ResponseInfo) (r Route, ok bool) {
 	return r, r != Route{}
 }
 
-// savings reads a trailer, falling back to a header for unstreamed replies.
+// savings reads a trailer, falling back to a header for unstreamed replies
+// and when the trailer is not a finite number.
 func savings(info fantasy.ResponseInfo, name string) *float64 {
-	v := info.Trailer.Get(name)
-	if v == "" {
-		v = info.Header.Get(name)
+	for _, v := range [...]string{info.Trailer.Get(name), info.Header.Get(name)} {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return &f
+		}
 	}
-	f, err := strconv.ParseFloat(v, 64)
-	if err != nil {
-		return nil
-	}
-	return &f
+	return nil
 }

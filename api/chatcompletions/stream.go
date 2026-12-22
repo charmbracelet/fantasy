@@ -49,6 +49,7 @@ type stream struct {
 	reasoning int // open reasoning part, -1 if none
 	tools     tracker
 	finish    string
+	refused   bool         // the model streamed a refusal
 	tags      *tagSplitter // nil unless Options.ReasoningTags is set
 }
 
@@ -90,10 +91,11 @@ func (s *stream) fail(err error) {
 
 // run reads src to the end. With a nil src it handles reply instead: a
 // whole non-streamed body, which some servers send despite stream:true.
-// trailer, when set, is read after the body.
+// trailer, when set, is called once the stream ended well; it may read the
+// rest of the body.
 //
 // Comment lines from a source that reports them (sse.Commenter) become
-// EventKeepalive. Nothing is read after [DONE], so none follows the end.
+// EventKeepalive. No event is read after [DONE], so none follows the end.
 func (s *stream) run(src sse.Source, reply []byte, trailer func() http.Header) {
 	s.trailer = trailer
 	comments, _ := src.(sse.Commenter)
@@ -193,8 +195,11 @@ func (s *stream) handle(c *Chunk) bool {
 				return false
 			}
 		}
-		if d.Refusal != "" && (!s.settle() || !s.appendText(fantasy.PartText, d.Refusal)) {
-			return false
+		if d.Refusal != "" {
+			s.refused = true
+			if !s.settle() || !s.appendText(fantasy.PartText, d.Refusal) {
+				return false
+			}
 		}
 		for j := range d.ToolCalls {
 			if !s.settle() || !s.toolDelta(&d.ToolCalls[j]) {
@@ -458,6 +463,9 @@ func (s *stream) finishStream() {
 			s.fail(err)
 		}
 		return
+	}
+	if finish == fantasy.FinishStop && s.refused {
+		finish = fantasy.FinishContentFilter // the wire says "stop" after a refusal
 	}
 	if !s.closeText() {
 		return

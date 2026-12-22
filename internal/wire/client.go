@@ -114,9 +114,10 @@ func NoEventSource(api string) error {
 // provider's variant), Adapter.Events: it reads resp.Body itself, so the
 // body is never sniffed ahead of it. A nil result is NoEventSource. With
 // events nil and sniff set, an untrustworthy Content-Type is decided by the
-// body's first bytes (Framing), so SSE served as text/plain is a stream and
-// a gateway's HTML page a reply to quote; with sniff unset every reply is
-// read whole, as the non-streaming Converse endpoint needs.
+// body's first bytes (Framing), so SSE served as text/plain is a stream, and
+// a gateway's HTML page, or JSON served as text/event-stream, a reply; with
+// sniff unset every reply is read whole, as the non-streaming Converse
+// endpoint needs.
 func Body(api string, resp *http.Response, events func(*http.Response) sse.Source, sniff bool) (src sse.Source, reply []byte, err error) {
 	rbody, stream := Framing(resp.Header, resp.Body, sniff && events == nil)
 	switch {

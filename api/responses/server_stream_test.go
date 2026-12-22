@@ -424,10 +424,10 @@ func TestServerStreamRejectsBadEvents(t *testing.T) {
 	}
 }
 
-// TestServerStreamSkipForeignProvider: a provider part another API made is
-// refused by default; with SkipForeignProvider it is skipped without an
-// output item, the output indexes stay dense, and the stream finishes.
-func TestServerStreamSkipForeignProvider(t *testing.T) {
+// TestServerStreamForeignProvider: a provider part another API made is
+// skipped by default, without an output item: the output indexes stay dense
+// and the stream finishes. With RejectForeignProvider it is refused.
+func TestServerStreamForeignProvider(t *testing.T) {
 	foreign := &fantasy.ProviderBlock{
 		Producer: fantasy.ProducerOf("messages", "claude-x"),
 		Type:     "web_search_tool_result",
@@ -442,17 +442,17 @@ func TestServerStreamSkipForeignProvider(t *testing.T) {
 		{Kind: fantasy.EventPartEnd, Index: 1, Part: &fantasy.Part{Kind: fantasy.PartText, Text: "hi"}},
 		{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
 	}
-	// Default: the foreign provider part fails the stream.
-	e := NewStreamEncoder(io.Discard, EncodeOptions{})
+	// RejectForeignProvider: the foreign provider part fails the stream.
+	e := NewStreamEncoder(io.Discard, EncodeOptions{RejectForeignProvider: true})
 	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{ID: "resp_f", Model: "gpt-x"}}); err != nil {
 		t.Fatal(err)
 	}
 	err := e.Event(events[1])
 	if err == nil || fantasy.KindOf(err) != fantasy.ErrInvalidRequest {
-		t.Fatalf("default: foreign provider error = %v, want ErrInvalidRequest", err)
+		t.Fatalf("RejectForeignProvider: foreign provider error = %v, want ErrInvalidRequest", err)
 	}
-	// SkipForeignProvider: skipped, no item, output index stays dense.
-	wire, again := encodeEvents(t, events, EncodeOptions{SkipForeignProvider: true})
+	// Default: skipped, no item, output index stays dense.
+	wire, again := encodeEvents(t, events, EncodeOptions{})
 	if bytes.Contains(wire, []byte("web_search_tool_result")) || bytes.Contains(wire, []byte("srvtoolu_1")) {
 		t.Errorf("foreign provider item written:\n%s", wire)
 	}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -96,14 +97,28 @@ func classifyStatus(se *transport.StatusError) *fantasy.Error {
 }
 
 // streamError maps an error event or response.failed received after a
-// 2xx status. A code this package does not know stays ErrUnknown.
+// 2xx status. A code this package does not know stays ErrUnknown, unless
+// it is a number, the HTTP status some servers send there.
 func streamError(e *ErrorBody, data []byte) *fantasy.Error {
-	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: e.Message, Body: bytes.Clone(data)}
+	fe := &fantasy.Error{Kind: wire.CodeKind(e.Code), API: API, Message: e.Message, Body: bytes.Clone(data)}
 	classify(fe, e)
 	if fe.Message == "" {
 		fe.Message = streamErrorMessage
 	}
 	return fe
+}
+
+// eventError is the error of an SSE event named "error", or of a 200 reply
+// that is no Response, whatever the data: any body parseError reads, or text.
+func eventError(data []byte) *fantasy.Error {
+	e := parseError(data)
+	if e.Type == EventError { // the event's own type, not the error's
+		e.Type = ""
+	}
+	if e == (ErrorBody{}) {
+		e.Message = wire.Snippet(data)
+	}
+	return streamError(&e, data)
 }
 
 // streamErrorMessage is the message of an in-stream error that has none.

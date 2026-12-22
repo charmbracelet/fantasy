@@ -73,7 +73,10 @@ func Empty(api string) *fantasy.Error {
 
 // Framing says how to read a 200 body: as SSE (true) or as one JSON reply.
 //
-// The content type decides when it names JSON or an event stream. Any
+// The content type decides when it names JSON or an event stream, except
+// that with sniff set an event stream whose first byte past any whitespace
+// opens a JSON object or array is a reply: no SSE line starts so, and an SSE
+// reader would drop the error a gateway sent under the stream's type. Any
 // other type, or none (Codex streams without one), is not trusted: real
 // SSE endpoints are served as text/plain, application/octet-stream,
 // text/html and application/x-ndjson, and real error pages as the same.
@@ -87,22 +90,21 @@ func Empty(api string) *fantasy.Error {
 // more than it needs to decide, so the first event of a stream is not held
 // back.
 func Framing(h http.Header, body io.Reader, sniff bool) (io.Reader, bool) {
-	ct := h.Get("Content-Type")
-	if IsEventStream(ct) {
-		return body, true
-	}
+	typed := IsEventStream(h.Get("Content-Type"))
 	if !sniff || IsJSON(h) {
-		return body, false
+		return body, typed
 	}
 	br := bufio.NewReaderSize(body, 512)
 	for n := 1; n <= br.Size(); n++ {
 		b, err := br.Peek(n)
-		if stream, done := sniffSSE(b, err != nil); done {
+		stream, done := sniffSSE(b, err != nil)
+		if typed { // the first byte past any whitespace says; an error comes with fewer than n
+			done = err != nil || b[n-1] > ' '
+			stream = err != nil || b[n-1] != '{' && b[n-1] != '['
+		}
+		if done { // always, on an error
 			return br, stream
 		}
-		if err != nil {
-			break
-		}
 	}
-	return br, false
+	return br, typed
 }

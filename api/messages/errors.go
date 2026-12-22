@@ -1,7 +1,9 @@
 package messages
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json/jsontext"
 	"strings"
 
 	"charm.land/fantasy/v2"
@@ -36,10 +38,9 @@ func errorKind(kind fantasy.ErrorKind, typ, msg string) fantasy.ErrorKind {
 		case strings.Contains(m, "prompt is too long"),
 			strings.Contains(m, "exceed context limit"):
 			return fantasy.ErrContextOverflow
-		// Same test as Crush's thinking_replay.go: a replayed thinking block
-		// whose signature no longer verifies, or that was edited.
-		case strings.Contains(m, "thinking") &&
-			(strings.Contains(m, "signature") || strings.Contains(m, "cannot be modified")):
+		case strings.Contains(m, "credit balance is too low"):
+			return fantasy.ErrQuota
+		case wire.ThinkingRejected(m):
 			return fantasy.ErrReasoningRejected
 		}
 		return fantasy.ErrInvalidRequest
@@ -59,14 +60,28 @@ func statusError(se *transport.StatusError) *fantasy.Error {
 }
 
 // streamError is an error event received mid-stream, after a 2xx status.
-// A type this package does not know stays ErrUnknown.
+// A type this package does not know leaves the kind to a numeric code, the
+// HTTP status a gateway reports so, or ErrUnknown.
 func streamError(d *ErrorDetail) *fantasy.Error {
 	return &fantasy.Error{
-		Kind:    errorKind(fantasy.ErrUnknown, d.Type, d.Message),
+		Kind:    errorKind(wire.CodeKind(d.code), d.Type, d.Message),
 		API:     API,
 		Code:    d.Type,
 		Message: cmp.Or(d.Message, streamErrorMessage),
 	}
+}
+
+// parseDetail reads a bare error object or string; data that holds no
+// message is quoted.
+//
+//go:noinline // inlined copies cost binary size
+func parseDetail(b []byte) (d ErrorDetail) {
+	var s []byte
+	_ = d.decode(jsontext.NewDecoder(bytes.NewReader(b)), &s)
+	if d.Message == "" {
+		d.Message = wire.Snippet(b)
+	}
+	return d
 }
 
 // streamErrorMessage is the message of an in-stream error that has none.

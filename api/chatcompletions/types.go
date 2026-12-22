@@ -334,4 +334,7 @@ type ErrorBody struct {
 	Type    string `json:"type,omitzero"`
 	Code    string `json:"code,omitzero"`
 	Param   string `json:"param,omitzero"`
+	// raw is metadata.raw, the upstream's own error body (or text), which
+	// OpenRouter sends behind a message that says nothing.
+	raw string
 }

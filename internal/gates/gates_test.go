@@ -271,7 +271,7 @@ func hasGoMod(dir string) bool {
 var budgets = map[string]int64{
 	"core":                  36 << 10,  // 35.30 KiB
 	"chatcompletions":       366 << 10, // 361 KiB
-	"messages":              346 << 10, // 344 KiB
+	"messages":              354 << 10, // 347 KiB
 	"bedrock":               380 << 10, // 377 KiB
 	"bedrock-chat":          366 << 10, // 363 KiB
 	"converse":              370 << 10, // 368 KiB
@@ -279,10 +279,10 @@ var budgets = map[string]int64{
 	"responses":             394 << 10, // 391 KiB
 	"vertex-gemini":         384 << 10, // 381 KiB
 	"vertex-anthropic":      362 << 10, // 357 KiB
-	"azure":                 365 << 10, // 363 KiB
-	"openrouter":            398 << 10, // 396 KiB
-	"vercel":                397 << 10, // 395 KiB
-	"hyper":                 362 << 10, // 360 KiB
+	"azure":                 372 << 10, // 365 KiB
+	"openrouter":            404 << 10, // 399 KiB
+	"vercel":                404 << 10, // 398 KiB
+	"hyper":                 368 << 10, // 363 KiB
 	"server":                478 << 10, // 476 KiB
 	"servermessages":        487 << 10, // 487 KiB
 	"serverresponses":       544 << 10, // 543 KiB

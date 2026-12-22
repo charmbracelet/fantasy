@@ -36,7 +36,14 @@ func TestFraming(t *testing.T) {
 		name, ct, body string
 		sniff, stream  bool
 	}{
-		{"stream type", "text/event-stream", "{}", true, true},
+		{"stream type", "text/event-stream", "data: x\n\n", true, true},
+		{"stream type, odd first line", "text/event-stream", "<x>\ndata: x\n\n", true, true},
+		{"stream type, blank lines", "text/event-stream", "\r\n\ndata: {}\n\n", true, true},
+		{"stream type, empty", "text/event-stream", "", true, true},
+		{"stream type, only blank", "text/event-stream", "\n \n", true, true},
+		{"stream type, JSON object is a reply", "text/event-stream", `{"error":1}`, true, false},
+		{"stream type, JSON array is a reply", "text/event-stream; charset=utf-8", "\n\t [1]", true, false},
+		{"stream type, JSON, no sniff", "text/event-stream", "{}", false, true},
 		{"json type", "application/json", "data: x", true, false},
 		{"text/plain SSE is a stream", "text/plain", "data: x\n\n", true, true},
 		{"octet-stream SSE", "application/octet-stream", ": ping\n\ndata: x\n\n", true, true},

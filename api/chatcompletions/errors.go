@@ -2,10 +2,10 @@ package chatcompletions
 
 import (
 	"bytes"
-	"strconv"
 	"strings"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -52,13 +52,18 @@ func codeKind(code string) (fantasy.ErrorKind, bool) {
 }
 
 // overflowPhrases are how servers that send no code say the prompt is too
-// long (OpenAI, Alibaba, Baseten, Fireworks, Parasail, Vercel, vLLM).
+// long (OpenAI, Alibaba, Anthropic, Baseten, Bedrock, Fireworks, llama.cpp,
+// Parasail, Vercel, vLLM, xAI).
 var overflowPhrases = [...]string{
 	"maximum context length",
 	"context length exceeded",
 	"context_length_exceeded",
 	"prompt is too long",
 	"input too long",
+	"input is too long",
+	"exceed context limit",
+	"exceeds the available context size",
+	"maximum prompt length",
 	"exceeds the maximum allowed input length",
 	"range of input length",
 	"too many tokens",
@@ -125,8 +130,31 @@ func parseErrorBody(b []byte) (ErrorBody, bool) {
 	return ErrorBody{}, false
 }
 
+// upstream puts the upstream's own error in e when metadata.raw carries
+// one, as the message in front of it says nothing: its message, type and
+// code, or its type as the code. Text that is no error body is added to the
+// message, except a page of HTML.
+func (e *ErrorBody) upstream() {
+	if e.raw == "" || e.raw[0] == '<' {
+		return
+	}
+	in, ok := parseErrorBody([]byte(e.raw))
+	if !ok {
+		in.Message = e.Message + ": " + wire.Snippet([]byte(e.raw))
+	}
+	if in.Message != "" {
+		e.Message = in.Message
+	}
+	if in.Type != "" {
+		e.Type, e.Code = in.Type, in.Type
+	}
+	if in.Code != "" {
+		e.Code = in.Code
+	}
+}
+
 // classify sets Kind from the body's code or type, then the message.
-func classify(fe *fantasy.Error, e ErrorBody) {
+func classify(fe *fantasy.Error, e *ErrorBody) {
 	fe.Code = e.Code
 	if fe.Code == "" {
 		fe.Code = e.Type
@@ -146,6 +174,10 @@ func classify(fe *fantasy.Error, e ErrorBody) {
 			fe.Kind = fantasy.ErrContextOverflow
 			return
 		}
+		if fe.Kind != fantasy.ErrTransient && wire.ThinkingRejected(strings.ToLower(fe.Message)) {
+			fe.Kind = fantasy.ErrReasoningRejected
+			return
+		}
 	}
 	// A recognized code or type wins over the message.
 	switch fe.Kind {
@@ -159,6 +191,7 @@ func classify(fe *fantasy.Error, e ErrorBody) {
 // statusError maps a non-2xx response.
 func statusError(se *transport.StatusError) *fantasy.Error {
 	e, ok := parseErrorBody(se.Body)
+	e.upstream()
 	msg := e.Message
 	if !ok || msg == "" {
 		msg = strings.TrimSpace(string(se.Body))
@@ -167,7 +200,7 @@ func statusError(se *transport.StatusError) *fantasy.Error {
 		}
 	}
 	fe := se.Classify(API, "", msg)
-	classify(fe, e)
+	classify(fe, &e)
 	// OpenAI types its 503 "server_error"; the status says the service is
 	// unavailable, which is what ErrOverloaded means (retryable either way).
 	if se.Status == 503 && fe.Kind == fantasy.ErrTransient {
@@ -182,13 +215,11 @@ const streamErrorMessage = "error in stream"
 // chunkError maps an error object sent inside a 200 stream. An unknown
 // code leaves Kind ErrUnknown.
 func chunkError(e *ErrorBody, data []byte) error {
-	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: e.Message, Body: bytes.Clone(data)}
 	// OpenRouter reports the upstream HTTP status as a numeric code.
-	if n, err := strconv.Atoi(e.Code); err == nil && n >= 400 && n < 600 {
-		se := &transport.StatusError{Status: n}
-		fe.Kind = se.Classify(API, "", "").Kind
-	}
-	classify(fe, *e)
+	kind := wire.CodeKind(e.Code)
+	e.upstream()
+	fe := &fantasy.Error{Kind: kind, API: API, Message: e.Message, Body: bytes.Clone(data)}
+	classify(fe, e)
 	if fe.Message == "" {
 		fe.Message = streamErrorMessage
 	}

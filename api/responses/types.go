@@ -276,7 +276,8 @@ type StreamEvent struct {
 	Annotation      jsontext.Value
 	AnnotationIndex int
 	// Error is the error event's body, sent flat or nested under "error".
-	Error ErrorBody
+	Error  ErrorBody
+	failed bool // an error member that is not null was read
 }
 
 // ErrorResponse is the body of a failed request.

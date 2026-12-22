@@ -9,6 +9,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/transport"
 )
 
@@ -22,9 +23,14 @@ func statusError(se *transport.StatusError) *fantasy.Error {
 
 // statusFromBody is an error object received inside a 2xx stream. Its
 // code may be a gRPC code (3, 16), not an HTTP status, so Status stays 0 and the
-// canonical name goes in Code.
+// canonical name goes in Code; without a name, a code that can only be an
+// HTTP status gives the kind.
 func statusFromBody(st *Status) *fantasy.Error {
-	fe := &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Code: st.Status, Message: cmp.Or(st.Message, streamErrorMessage)}
+	kind := fantasy.ErrUnknown
+	if st.Status == "" {
+		kind = wire.StatusKind(st.Code)
+	}
+	fe := &fantasy.Error{Kind: kind, API: API, Code: st.Status, Message: cmp.Or(st.Message, streamErrorMessage)}
 	refine(fe, st)
 	return fe
 }

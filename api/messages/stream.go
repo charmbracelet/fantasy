@@ -1,7 +1,6 @@
 package messages
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
 	"net/http"
@@ -9,6 +8,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
+	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 	"charm.land/fantasy/v2/transport"
@@ -31,6 +31,10 @@ type block struct {
 	input []byte // the whole input of a tool call that content_block_start sent
 	typ   string
 }
+
+// blockCompaction is the opaque block whose deltas are its content, as
+// text, rather than the JSON of its input.
+const blockCompaction = "compaction"
 
 // stream turns wire events into fantasy events. It is shared by the SSE
 // path and the non-streaming path, which replays a Response through it.
@@ -171,7 +175,10 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 		s.done = true
 		yield(fantasy.Event{Kind: fantasy.EventFinish, Finish: finishReason(s.stop), Info: s.finishInfo(s.stop)}, nil)
 		return false
-	case EventError:
+	case EventError, "":
+		if e.Type == "" && !e.failed {
+			return true
+		}
 		s.err = streamError(&e.Error)
 		return false
 	case EventPing:
@@ -220,7 +227,8 @@ func (s *stream) blockStart(e *StreamEvent, yield func(fantasy.Event, error) boo
 			return true // request-only types (image, tool_result) never arrive here
 		}
 		// Opaque blocks become provider parts, replayed verbatim; any
-		// input_json_delta (server_tool_use) is patched in at the stop.
+		// input_json_delta (server_tool_use) or compaction_delta is patched
+		// in at the stop.
 		p.Kind = fantasy.PartProvider
 		b.raw, b.typ = cb.Raw, cb.Type
 		p.Provider = &fantasy.ProviderBlock{Producer: s.producer, Type: cb.Type}
@@ -260,8 +268,8 @@ func (s *stream) blockDelta(e *StreamEvent, yield func(fantasy.Event, error) boo
 			b.cites = append(b.cites, d.Citation)
 		}
 		return true
-	case d.Type == DeltaInputJSON && b.kind == fantasy.PartProvider:
-		b.text = jsonr.AppendGrow(b.text, d.PartialJSON)
+	case b.kind == fantasy.PartProvider && (d.Type == DeltaInputJSON || d.Type == DeltaCompaction):
+		b.text = jsonr.AppendGrow(b.text, d.PartialJSON+d.Content) // a delta has one
 		return true
 	default:
 		return true
@@ -310,9 +318,12 @@ func (s *stream) blockStop(i int, yield func(fantasy.Event, error) bool, complet
 		p.ToolCall = &fantasy.ToolCall{ID: b.id, Name: b.name}
 		wire.FinishToolCall(p.ToolCall, b.text, !complete)
 	case fantasy.PartProvider:
-		data := jsontext.Value(b.raw)
+		data, name := jsontext.Value(b.raw), "input"
+		if b.typ == blockCompaction && len(b.text) > 0 {
+			name, b.text = "content", jsonw.AppendQuote(nil, string(b.text))
+		}
 		if len(b.text) > 0 && jsontext.Value(b.text).IsValid() {
-			if d, err := setMember(data, "input", b.text); err == nil {
+			if d, err := setMember(data, name, b.text); err == nil {
 				data = d
 			}
 		}
@@ -340,7 +351,12 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 		if wire.Blank(src.Data()) {
 			continue // an empty data line, sent as a keepalive
 		}
-		if err := dec.decode(src.Data(), &ev); err != nil {
+		err := dec.decode(src.Data(), &ev)
+		if string(src.Event()) == EventError && (err != nil || !ev.failed) {
+			// Not Anthropic's envelope: a gateway's bare error, or text.
+			ev.Type, ev.Error, err = EventError, parseDetail(src.Data()), nil
+		}
+		if err != nil {
 			s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed stream event", Body: clone(src.Data()), Cause: err}
 			break
 		}
@@ -433,7 +449,7 @@ func clone(b []byte) []byte { return append([]byte(nil), b...) }
 // finishInfo returns the Info for EventFinish: the raw stop reason, any
 // trailers and bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
-	return wire.FinishInfo(&s.fin, raw, "", wire.Trailer(s.resp), s.extra, s.capture)
+	return wire.FinishInfo(&s.fin, raw, "", wire.DrainTrailer(s.resp), s.extra, s.capture)
 }
 
 // replyError reports an error body that came with a 200 status or a
@@ -444,8 +460,6 @@ func replyError(r *Response) *fantasy.Error {
 	if !ok || r.Type != "error" && (r.ID != "" || len(r.Content) > 0) {
 		return nil
 	}
-	var d ErrorDetail
-	var scratch []byte
-	_ = d.decode(jsontext.NewDecoder(bytes.NewReader(raw)), &scratch)
+	d := parseDetail(raw)
 	return streamError(&d)
 }

@@ -23,12 +23,11 @@ type EncodeOptions struct {
 	// Model is the model the reply names; empty means the response's own.
 	// Set it so a gateway does not leak its upstream's model name.
 	Model string
-	// SkipForeignProvider makes a stream skip a provider part another API
-	// made. Off, such a part is refused with ErrInvalidRequest when it
-	// starts; on, a gateway serving a non-Responses upstream through
-	// /v1/responses can leave the foreign items out and finish the stream. A
-	// whole reply always leaves them out.
-	SkipForeignProvider bool
+	// RejectForeignProvider makes a stream refuse a provider part another
+	// API made, with ErrInvalidRequest when it starts. Off, the part is left
+	// out and the stream goes on, as a whole reply always leaves it out and
+	// as the other APIs' encoders do.
+	RejectForeignProvider bool
 }
 
 // EncodeResponse encodes a collected fantasy response as one Response

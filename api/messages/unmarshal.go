@@ -175,13 +175,21 @@ func parseError(b []byte) ErrorResponse {
 	return e
 }
 
-func (e *ErrorDetail) decode(d *jsontext.Decoder, s *[]byte) error {
+func (e *ErrorDetail) decode(d *jsontext.Decoder, s *[]byte) (err error) {
+	if d.PeekKind() == '"' { // some servers send the error as a bare string
+		e.Message, err = jsonr.String(d, s, API)
+		return err
+	}
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
 			e.Type, err = jsonr.String(d, s, API)
 		case "message":
 			e.Message, err = jsonr.String(d, s, API)
+		case "code":
+			var v jsontext.Value
+			v, err = d.ReadValue()
+			e.code = string(v)
 		default:
 			err = d.SkipValue()
 		}

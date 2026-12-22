@@ -43,8 +43,8 @@ import (
 // before its Reasoning). At the end, reasoning another API made (not
 // Reasoning.From with this API) is written text-only: its encrypted_content
 // and id are another API's and are left out, so the item is not replayable
-// here. A provider part from another API is refused when the part starts,
-// or skipped without an output item when SkipForeignProvider is set.
+// here. A provider part from another API is skipped without an output item,
+// or refused when it starts with RejectForeignProvider set.
 //
 // A rune split across two deltas of one part is held until the rest
 // arrives, so it is not replaced on the wire; each part carries its own
@@ -104,8 +104,8 @@ type serverItem struct {
 	// foreign marks a reasoning part another API made: written text-only,
 	// without encrypted_content or id.
 	foreign bool
-	// skip marks a provider part another API made, skipped when
-	// SkipForeignProvider is set: no item is written for it.
+	// skip marks a provider part another API made, skipped unless
+	// RejectForeignProvider is set: no item is written for it.
 	skip bool
 	// carry holds the leading bytes of a rune cut at the end of the part's
 	// last delta, for its next delta to complete. Each part carries its own,
@@ -193,7 +193,7 @@ func (e *StreamEncoder) event(ev fantasy.Event) error {
 // tool call; nothing is written until the part says something.
 func (e *StreamEncoder) partStart(ev fantasy.Event) error {
 	p := ev.Part
-	if p.Kind == fantasy.PartProvider && e.opts.SkipForeignProvider && p.Provider != nil && !p.Provider.From(API, "") {
+	if p.Kind == fantasy.PartProvider && !e.opts.RejectForeignProvider && p.Provider != nil && !p.Provider.From(API, "") {
 		// Another API's provider item has no shape here: skip the part
 		// without consuming an output index, and write nothing for it.
 		e.items[ev.Index] = &serverItem{kind: p.Kind, skip: true}

@@ -22,6 +22,17 @@ type Decoded struct {
 	IncludeUsage bool
 }
 
+// EncodeOptions returns the options to answer the request with: model as the
+// name the reply carries (empty for the response's own), and the trailing
+// usage chunk when the client asked for it.
+func (d *Decoded) EncodeOptions(model string) EncodeOptions {
+	o := EncodeOptions{Model: model}
+	if d != nil && d.IncludeUsage {
+		o.Usage = UsageTrailing
+	}
+	return o
+}
+
 // Unmodeled returns the sorted names of the top-level members kept raw in
 // the Extra of the request's *Options, nil when there are none: those this
 // package does not model, and those it does whose value it could not. They

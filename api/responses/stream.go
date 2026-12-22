@@ -126,7 +126,10 @@ func (s *stream) handle(e *StreamEvent, yield func(fantasy.Event, error) bool) b
 	case EventFailed:
 		s.err = streamError(&e.Response.Error, s.data)
 		return false
-	case EventError:
+	case EventError, "":
+		if e.Type == "" && !e.failed {
+			return true
+		}
 		s.err = streamError(&e.Error, s.data)
 		return false
 	}
@@ -386,6 +389,10 @@ func (s *stream) run(src sse.Source, yield func(fantasy.Event, error) bool) {
 				continue
 			}
 		}
+		if string(src.Event()) == EventError {
+			s.err = eventError(data)
+			break
+		}
 		if err := dec.decode(data, &ev); err != nil {
 			s.err = &fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed stream event", Body: clone(data), Cause: err}
 			break
@@ -453,5 +460,5 @@ func clone(b []byte) []byte { return append([]byte(nil), b...) }
 // finishInfo returns the Info for EventFinish: the raw stop reason, any
 // trailers and the response's bounded Extra, or nil when there is none.
 func (s *stream) finishInfo(raw string) *fantasy.ResponseInfo {
-	return wire.FinishInfo(&s.fin, raw, "", wire.Trailer(s.resp), s.extra, s.capture)
+	return wire.FinishInfo(&s.fin, raw, "", wire.DrainTrailer(s.resp), s.extra, s.capture)
 }

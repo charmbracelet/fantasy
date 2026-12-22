@@ -113,6 +113,12 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			yield(fantasy.Event{}, s.fail(err))
 			return
 		}
+		if r.ID == "" && r.Status == "" && r.Output == nil {
+			// Some gateway's JSON ({"message":"Unauthorized"}), not a
+			// Response: replayed, it would be an empty turn that ended well.
+			yield(fantasy.Event{}, s.fail(eventError(reply)))
+			return
+		}
 		s.replay(r, yield)
 	}
 }

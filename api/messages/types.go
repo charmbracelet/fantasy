@@ -48,6 +48,9 @@ const (
 	DeltaInputJSON = "input_json_delta"
 	// DeltaCitations adds delta.citation to the citations of a text block.
 	DeltaCitations = "citations_delta"
+	// DeltaCompaction adds delta.content to the content of a compaction
+	// block, which this package keeps as a provider part.
+	DeltaCompaction = "compaction_delta"
 )
 
 // Request is the body of POST /v1/messages. Its JSON encoding is
@@ -231,6 +234,7 @@ type StreamEvent struct {
 	Delta        Delta        `json:"delta,omitzero"`         // content_block_delta, message_delta
 	Usage        Usage        `json:"usage,omitzero"`         // message_delta
 	Error        ErrorDetail  `json:"error,omitzero"`         // error
+	failed       bool         // an error member that is not null was read
 }
 
 // Delta is the union of content_block_delta and message_delta deltas.
@@ -242,6 +246,8 @@ type Delta struct {
 	PartialJSON  string `json:"partial_json,omitzero"`
 	StopReason   string `json:"stop_reason,omitzero"`
 	StopSequence string `json:"stop_sequence,omitzero"`
+	// Content is the summary a compaction_delta adds to its block.
+	Content string `json:"content,omitzero"`
 
 	// Citation is the citation a citations_delta adds to its block, as
 	// the API sent the object.
@@ -262,4 +268,7 @@ type ErrorResponse struct {
 type ErrorDetail struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
+	// code is the raw code of a gateway's error, which has no type; a
+	// number is read as an HTTP status.
+	code string
 }

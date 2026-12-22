@@ -83,6 +83,7 @@ func (f *fast) event(data []byte, e *StreamEvent) bool {
 		case "response":
 			f.response(&e.Response)
 		case "error":
+			e.failed = f.peek() != 'n'
 			f.errorBody(&e.Error)
 		case "code":
 			e.Error.Code = f.code()

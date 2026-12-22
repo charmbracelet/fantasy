@@ -47,6 +47,7 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error
 		case "usage":
 			err = e.Usage.decode(d, s, false, capture)
 		case "error":
+			e.failed = d.PeekKind() != 'n'
 			err = e.Error.decode(d, s)
 		default:
 			err = d.SkipValue()
@@ -75,49 +76,31 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full, capture bool) er
 			r.Type, err = jsonr.Name(d, s, API, names[:])
 		case "usage":
 			err = r.Usage.decode(d, s, full, capture)
-		default:
-			if !capture {
-				if !full {
-					return d.SkipValue()
-				}
-				switch string(name) {
-				case "content":
-					err = r.Content.UnmarshalJSONFrom(d)
-				case "stop_reason":
-					r.StopReason, err = jsonr.Name(d, s, API, names[:])
-				case "stop_sequence":
-					r.StopSequence, err = jsonr.String(d, s, API)
-				default:
-					err = jsonr.Extra(d, &r.Extra, name)
-				}
-				break
-			}
-			key := string(name)
+		case "content", "stop_reason", "stop_sequence":
 			if !full {
-				switch key {
-				case "content", "stop_reason", "stop_sequence":
-					return d.SkipValue()
-				}
-				var v jsontext.Value
-				if v, err = d.ReadValue(); err != nil {
-					return err
-				}
-				jsonr.InfoExtraKey(&r.infoExtra, key, v)
-				return nil
+				return d.SkipValue()
 			}
-			switch key {
+			switch string(name) {
 			case "content":
 				err = r.Content.UnmarshalJSONFrom(d)
 			case "stop_reason":
 				r.StopReason, err = jsonr.Name(d, s, API, names[:])
-			case "stop_sequence":
-				r.StopSequence, err = jsonr.String(d, s, API)
 			default:
-				var v jsontext.Value
-				if v, err = d.ReadValue(); err != nil {
-					return err
-				}
+				r.StopSequence, err = jsonr.String(d, s, API)
+			}
+		default:
+			if !full && !capture {
+				return d.SkipValue()
+			}
+			key := string(name)
+			var v jsontext.Value
+			if v, err = d.ReadValue(); err != nil {
+				return err
+			}
+			if full {
 				jsonr.ExtraValueKey(&r.Extra, key, v)
+			}
+			if capture {
 				jsonr.InfoExtraKey(&r.infoExtra, key, v)
 			}
 		}
@@ -212,6 +195,11 @@ func (x *Delta) decode(d *jsontext.Decoder, s *[]byte, capture bool) error {
 			x.Signature, err = jsonr.String(d, s, API)
 		case "citation":
 			x.Citation, err = jsonr.Raw(d)
+		case "content":
+			if d.PeekKind() != '"' { // null, or a future delta's own shape
+				return d.SkipValue()
+			}
+			x.Content, err = jsonr.String(d, s, API)
 		case "partial_json":
 			x.PartialJSON, err = jsonr.String(d, s, API)
 		case "stop_reason":

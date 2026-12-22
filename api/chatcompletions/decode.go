@@ -92,7 +92,12 @@ func (d *ChunkDecoder) chunk(c *Chunk) error {
 		case "system_fingerprint":
 			c.SystemFingerprint = s.str(prevFP)
 		case "created":
-			c.Created = s.int()
+			// Some servers send a fraction; only the seconds are kept.
+			if b := s.peek(); '-' <= b && b <= '9' {
+				c.Created = int64(s.float())
+			} else {
+				c.Created = s.int()
+			}
 		case "choices":
 			// A repeated member replaces the first, as json does with
 			// duplicate names allowed.
@@ -105,7 +110,7 @@ func (d *ChunkDecoder) chunk(c *Chunk) error {
 				c.Error = &d.errBody
 			}
 		default:
-			d.topExtraMember(c, &c.Extra, k)
+			d.extra(c, &c.Extra, k, d.topExtra)
 		}
 	}
 	c.Choices = choices
@@ -147,7 +152,7 @@ func (d *ChunkDecoder) choice(ch *Choice) {
 		case "finish_reason":
 			ch.FinishReason = s.str(prevFinish)
 		default:
-			d.extra(ch, &ch.Extra, k)
+			d.extra(ch, &ch.Extra, k, nil)
 		}
 	}
 }
@@ -171,7 +176,7 @@ func (d *ChunkDecoder) delta(dl *Delta, prevRole string) {
 		case "tool_calls":
 			dl.ToolCalls = d.toolCalls(dl.ToolCalls[:0]) // a repeat replaces
 		default:
-			d.extra(dl, &dl.Extra, k)
+			d.extra(dl, &dl.Extra, k, nil)
 		}
 	}
 }
@@ -233,7 +238,7 @@ func (d *ChunkDecoder) toolCall(tc *ToolCall) {
 				}
 			}
 		default:
-			d.extra(tc, &tc.Extra, k)
+			d.extra(tc, &tc.Extra, k, nil)
 		}
 	}
 }
@@ -287,51 +292,18 @@ func (d *ChunkDecoder) usageValue() *Usage {
 		case "cost":
 			u.Cost = s.cost()
 		default:
-			d.extra(u, &u.Extra, k)
+			d.extra(u, &u.Extra, k, nil)
 		}
 	}
 	return u
 }
 
-// topExtraMember handles an unmodeled top-level chunk member: Member sees
-// it, KeepExtra records it unbounded in m, and topExtra keeps a bounded
-// copy for ResponseInfo.Extra.
-func (d *ChunkDecoder) topExtraMember(c any, m *map[string]jsontext.Value, name []byte) {
-	if !d.KeepExtra && d.Member == nil && d.topExtra == nil {
-		d.s.skip()
-		return
-	}
-	d.key = append(d.key[:0], name...)
-	k := d.key
-	v := d.s.skip()
-	if d.s.err != nil {
-		return
-	}
-	if d.Member != nil {
-		if err := d.Member(c, k, v); err != nil {
-			d.s.fail(err)
-			return
-		}
-	}
-	if d.KeepExtra {
-		if *m == nil {
-			*m = make(map[string]jsontext.Value)
-		}
-		(*m)[string(k)] = bytes.Clone(v)
-	}
-	if d.topExtra != nil && string(k) != "obfuscation" {
-		// The per-chunk obfuscation padding is skipped: it is noise, not a
-		// response field. KeepInfoExtra keeps a bounded copy and leaves an
-		// unchanged repeated member alone, and its []byte key keeps the
-		// lookup from copying.
-		jsonr.KeepInfoExtra(d.topExtra, k, v)
-	}
-}
-
-// extra hands an unknown member of in to Member, records it when KeepExtra
-// is set, or skips it.
-func (d *ChunkDecoder) extra(in any, m *map[string]jsontext.Value, name []byte) {
-	if !d.KeepExtra && d.Member == nil {
+// extra hands an unmodeled member of in to Member, records it in m when
+// KeepExtra is set, and keeps a bounded copy in top, which only the chunk's
+// own members have (topExtra, for ResponseInfo.Extra). With none of these
+// it skips the member.
+func (d *ChunkDecoder) extra(in any, m *map[string]jsontext.Value, name []byte, top *map[string]jsontext.Value) {
+	if !d.KeepExtra && d.Member == nil && top == nil {
 		d.s.skip()
 		return
 	}
@@ -348,13 +320,19 @@ func (d *ChunkDecoder) extra(in any, m *map[string]jsontext.Value, name []byte) 
 			return
 		}
 	}
-	if !d.KeepExtra {
-		return
+	if d.KeepExtra {
+		if *m == nil {
+			*m = make(map[string]jsontext.Value)
+		}
+		(*m)[string(k)] = bytes.Clone(v)
 	}
-	if *m == nil {
-		*m = make(map[string]jsontext.Value)
+	if top != nil && string(k) != "obfuscation" {
+		// The per-chunk obfuscation padding is skipped: it is noise, not a
+		// response field. KeepInfoExtra keeps a bounded copy and leaves an
+		// unchanged repeated member alone, and its []byte key keeps the
+		// lookup from copying.
+		jsonr.KeepInfoExtra(top, k, v)
 	}
-	(*m)[string(k)] = bytes.Clone(v)
 }
 
 // float reads a number; anything else reads as 0.
@@ -438,6 +416,15 @@ func (s *scanner) errorBody() (e ErrorBody, ok bool) {
 			e.Code = s.scalar()
 		case "param":
 			e.Param = s.scalar()
+		case "metadata": // OpenRouter's, read for its raw
+			m, _ := s.errorBody()
+			e.raw = m.raw
+		case "raw": // the upstream's body, as a string or as it is
+			if c := s.peek(); c == '{' || c == '[' {
+				e.raw = string(s.skip())
+			} else {
+				e.raw = s.str("")
+			}
 		default:
 			s.skip()
 		}

@@ -2,7 +2,9 @@ package wire
 
 import (
 	"encoding/json/jsontext"
+	"io"
 	"net/http"
+	"time"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonr"
@@ -31,6 +33,37 @@ func Trailer(resp *http.Response) http.Header {
 		return resp.Trailer
 	}
 	return nil
+}
+
+// How much body, and time, DrainTrailer gives a server to end a reply it
+// has already finished: longer when its header promised trailers.
+const (
+	drainMax      = 4 << 10
+	drainWait     = 250 * time.Millisecond
+	drainDeclared = 2 * time.Second
+)
+
+// DrainTrailer is Trailer for a stream that ended at an event rather than
+// at the end of the body ([DONE], message_stop): net/http fills Trailer only
+// once the body is read to io.EOF, so it reads what is left first. A server
+// may hold the connection open after its last event, so the read is bounded
+// in bytes and time: closing the body stops one still waiting, and a reply
+// that did not end by then has no trailers. The caller must read nothing
+// more.
+func DrainTrailer(resp *http.Response) http.Header {
+	if resp == nil {
+		return nil
+	}
+	wait := drainWait
+	if len(resp.Trailer) > 0 { // the names, until the values arrive
+		wait = drainDeclared
+	}
+	t := time.AfterFunc(wait, func() { _ = resp.Body.Close() })
+	_, _ = io.CopyN(io.Discard, resp.Body, drainMax)
+	if !t.Stop() {
+		return nil // at most the declared names, without values
+	}
+	return Trailer(resp)
 }
 
 // FinishInfo fills *fin with the Info of EventFinish and returns it, or

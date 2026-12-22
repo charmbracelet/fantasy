@@ -150,8 +150,8 @@ func (d *decoder) chunk(payload []byte) error {
 	if _, err := d.dec.ReadToken(); err != nil {
 		return err
 	}
-	if !found {
-		return eventstream.ErrFrame
+	if _, err := d.dec.ReadToken(); err != io.EOF || !found {
+		return eventstream.ErrFrame // bytes after the object, or no "bytes" in it
 	}
 	return nil
 }

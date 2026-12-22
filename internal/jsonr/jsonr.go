@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"fmt"
+	"io"
 )
 
 // Str reads a string (or null) and returns its unescaped bytes. They alias
@@ -378,47 +379,50 @@ func Object(d *jsontext.Decoder, scratch *[]byte, api string, f func(name []byte
 
 // HasDuplicateNames reports whether v holds an object that repeats a
 // member name, at any depth. The encoders refuse to write such a value, so
-// a decoder that passes one through must reject it instead.
+// a decoder that passes one through must reject it instead. A v that is not
+// one whole JSON value, or nests deeper than jsontext reads, counts as
+// repeating one: what cannot be checked must not pass. Invalid UTF-8 is
+// fine, as it is to the encoders.
 func HasDuplicateNames(v jsontext.Value) bool {
-	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-	return dupNames(d)
+	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if dup, err := dupNames(d); dup || err != nil {
+		return true
+	}
+	_, err := d.ReadToken()
+	return err != io.EOF
 }
 
-func dupNames(d *jsontext.Decoder) bool {
+// dupNames walks the next value. It stops at the first error: the decoder
+// does not move past one, so reading on would never end.
+func dupNames(d *jsontext.Decoder) (dup bool, err error) {
+	var seen map[string]struct{}
+	end := jsontext.Kind(']')
 	switch d.PeekKind() {
 	case '{':
-		if _, err := d.ReadToken(); err != nil {
-			return false
-		}
-		seen := map[string]struct{}{}
-		for d.PeekKind() != '}' && d.PeekKind() != 0 {
-			name, err := d.ReadToken()
-			if err != nil {
-				return false
-			}
-			if _, ok := seen[name.String()]; ok {
-				return true
-			}
-			seen[name.String()] = struct{}{}
-			if dupNames(d) {
-				return true
-			}
-		}
-		_, _ = d.ReadToken()
-		return false
+		seen, end = map[string]struct{}{}, '}'
 	case '[':
-		if _, err := d.ReadToken(); err != nil {
-			return false
-		}
-		for d.PeekKind() != ']' && d.PeekKind() != 0 {
-			if dupNames(d) {
-				return true
-			}
-		}
-		_, _ = d.ReadToken()
-		return false
 	default:
-		_, _ = d.ReadValue()
-		return false
+		return false, d.SkipValue()
 	}
+	if _, err := d.ReadToken(); err != nil {
+		return false, err
+	}
+	for d.PeekKind() != end { // 0 on an error, which the next read returns
+		if seen != nil {
+			t, err := d.ReadToken()
+			if err != nil {
+				return false, err
+			}
+			name := t.String()
+			if _, ok := seen[name]; ok {
+				return true, nil
+			}
+			seen[name] = struct{}{}
+		}
+		if dup, err := dupNames(d); dup || err != nil {
+			return dup, err
+		}
+	}
+	_, err = d.ReadToken()
+	return false, err
 }

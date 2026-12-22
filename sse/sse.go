@@ -109,6 +109,10 @@ func (s *Reader) Next() bool {
 			s.event, s.data = s.event[:0], s.data[:0]
 			return false
 		}
+		if len(line) > s.max {
+			s.overflow = true
+			return false
+		}
 		if len(line) == 0 {
 			if hasData {
 				return true
@@ -124,10 +128,6 @@ func (s *Reader) Next() bool {
 			}
 			continue
 		}
-		if len(line) > s.max-len(s.data) {
-			s.overflow = true
-			return false
-		}
 		var field, value []byte
 		if i := bytes.IndexByte(line, ':'); i >= 0 {
 			field, value = line[:i], line[i+1:]
@@ -141,6 +141,10 @@ func (s *Reader) Next() bool {
 		case "event":
 			s.event = append(s.event[:0], value...)
 		case "data":
+			if len(line) > s.max-len(s.data) { // only data adds up
+				s.overflow = true
+				return false
+			}
 			if hasData {
 				s.data = append(s.data, '\n')
 			}

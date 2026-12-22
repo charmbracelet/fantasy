@@ -71,6 +71,12 @@ func TestScannerIntegers(t *testing.T) {
 			var d ChunkDecoder
 			var c Chunk
 			err := d.Decode([]byte(doc), &c)
+			if n := in[0]; strings.HasPrefix(doc, `{"created"`) && (n == '-' || '0' <= n && n <= '9') {
+				if err != nil { // a time may have a fraction, and nothing reads it
+					t.Errorf("%s: %v", doc, err)
+				}
+				continue
+			}
 			if err == nil {
 				t.Errorf("%s accepted as %+v", doc, c)
 			}

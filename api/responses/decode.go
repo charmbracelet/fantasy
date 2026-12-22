@@ -117,6 +117,7 @@ func (e *StreamEvent) member(d *jsontext.Decoder, s *[]byte, name string, captur
 	case "response":
 		err = e.Response.decode(d, s, false, capture)
 	case "error":
+		e.failed = d.PeekKind() != 'n'
 		err = e.Error.decode(d, s)
 	// error events send the body flat.
 	case "code":

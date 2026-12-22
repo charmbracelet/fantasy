@@ -172,11 +172,15 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 			// stream keepalives; for a whole reply that would swallow an
 			// HTML page, so name it here. An empty reply is already an error.
 			if t := bytes.TrimSpace(reply); t[0] != '{' {
+				if _, ok := parseErrorBody(t); ok { // Gemini's [{"error":{...}}]
+					s.fail(streamError(t))
+					return
+				}
 				s.fail(wire.NotJSON(API, wire.Snippet(reply)))
 				return
 			}
 		}
-		s.run(src, reply, func() http.Header { return resp.Trailer })
+		s.run(src, reply, func() http.Header { return wire.DrainTrailer(resp) })
 	}
 }
 

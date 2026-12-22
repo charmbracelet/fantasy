@@ -395,10 +395,10 @@ func (s *stream) replay(r *Response, yield func(fantasy.Event, error) bool) {
 			return
 		}
 		// A finished tool call ends the turn with stop_reason tool_use, so a
-		// max_tokens reply ending in tool_use was cut inside it: leave the
+		// reply stopped by a token limit and ending in tool_use was cut inside it: leave the
 		// block open for message_stop to close as incomplete, as the stream
 		// does.
-		if cb.Type == BlockToolUse && i == len(r.Content)-1 && r.StopReason == "max_tokens" {
+		if cb.Type == BlockToolUse && i == len(r.Content)-1 && finishReason(r.StopReason) == fantasy.FinishLength {
 			continue
 		}
 		if !emit(EventContentBlockStop, i) {

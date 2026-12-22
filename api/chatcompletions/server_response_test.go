@@ -80,3 +80,49 @@ func TestEncodeResponseUsageExtra(t *testing.T) {
 		t.Fatalf("standard usage fields lost: %#v", doc.Usage)
 	}
 }
+
+// TestEncodeResponseWithOptions: a whole reply takes the options a stream
+// does. A gateway that sets Model must not leak its upstream's model name.
+func TestEncodeResponseWithOptions(t *testing.T) {
+	resp := &fantasy.Response{
+		Info:    fantasy.ResponseInfo{ID: "upstream-id", Model: "upstream-model"},
+		Message: fantasy.Message{Parts: []fantasy.Part{fantasy.TextPart("hi")}},
+		Finish:  fantasy.FinishStop,
+		Usage:   fantasy.Usage{InputTokens: 3, OutputTokens: 4},
+	}
+	type reply struct {
+		ID    string         `json:"id"`
+		Model string         `json:"model"`
+		Usage map[string]any `json:"usage"`
+	}
+	encode := func(opts StreamOptions) (r reply) {
+		t.Helper()
+		body, err := EncodeResponseWith(resp, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(body, &r); err != nil {
+			t.Fatalf("%v: %s", err, body)
+		}
+		return r
+	}
+	got := encode(StreamOptions{
+		ID: "public-id", Model: "public",
+		UsageExtra: map[string]jsontext.Value{"static": jsontext.Value(`1`)},
+		UsageExtraFunc: func(u fantasy.Usage) map[string]jsontext.Value {
+			if u != resp.Usage {
+				t.Errorf("UsageExtraFunc got %+v", u)
+			}
+			return map[string]jsontext.Value{"remaining": jsontext.Value(`96`)}
+		},
+	})
+	if got.ID != "public-id" || got.Model != "public" {
+		t.Errorf("id %q model %q, want the options'", got.ID, got.Model)
+	}
+	if _, static := got.Usage["static"]; got.Usage["remaining"] != 96.0 || static || got.Usage["prompt_tokens"] != 3.0 {
+		t.Errorf("usage %v, want UsageExtraFunc's members in place of UsageExtra's", got.Usage)
+	}
+	if got = encode(StreamOptions{}); got.ID != "upstream-id" || got.Model != "upstream-model" {
+		t.Errorf("without options: id %q model %q", got.ID, got.Model)
+	}
+}

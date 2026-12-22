@@ -139,6 +139,10 @@ func (d *requestDecoder) reasoningItem(where string, it *Item) {
 		d.Fail(where, "reasoning cannot replay to model "+d.req.Model+": the model name collides with the reasoning producer tag")
 		return
 	}
+	// Summary parts are joined with a builder: the naive concatenation
+	// copied the text so far once per part, which a long reasoning item
+	// made quadratic.
+	var summary strings.Builder
 	for i, p := range it.Summary {
 		at := where + ".summary[" + strconv.Itoa(i) + "]"
 		if p.Type != PartSummaryText {
@@ -150,12 +154,13 @@ func (d *requestDecoder) reasoningItem(where string, it *Item) {
 			return
 		}
 		if p.Text != "" {
-			if r.Text != "" {
-				r.Text += "\n\n"
+			if summary.Len() > 0 {
+				summary.WriteString("\n\n")
 			}
-			r.Text += p.Text
+			summary.WriteString(p.Text)
 		}
 	}
+	r.Text = summary.String()
 	// gpt-oss replays raw reasoning as reasoning_text content. It decodes to
 	// the same Reasoning.Text and re-encodes as summary_text: a loss only for
 	// a server that replays the raw content field (see serverRequestLosses).

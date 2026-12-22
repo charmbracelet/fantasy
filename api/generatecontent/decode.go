@@ -47,7 +47,7 @@ func (r *Response) decode(d *jsontext.Decoder, s *[]byte, full, capture bool) er
 			cands, err = decodeCandidates(d, s, cands, full)
 		case "usageMetadata":
 			if full {
-				err = r.UsageMetadata.decode(d)
+				err = r.UsageMetadata.decode(d, s)
 				break
 			}
 			var v jsontext.Value
@@ -327,20 +327,27 @@ func (f *FunctionResponse) decode(d *jsontext.Decoder, s *[]byte) error {
 	})
 }
 
-// parseUsage decodes raw usageMetadata, kept by the stream decoder.
-func parseUsage(raw []byte) (UsageMetadata, error) {
-	var u UsageMetadata
+// usageDecoder decodes the raw usageMetadata the stream decoder keeps. Most
+// chunks carry one, so its decoder and scratch are reused. The zero value is
+// ready to use.
+type usageDecoder struct {
+	jsonr.StreamDecoder
+	u UsageMetadata
+}
+
+// parse decodes raw, one whole JSON value or nothing; u is what it read.
+func (x *usageDecoder) parse(raw []byte) error {
+	x.u = UsageMetadata{}
 	if len(raw) == 0 {
-		return u, nil
+		return nil
 	}
-	err := u.decode(jsontext.NewDecoder(bytes.NewReader(raw)))
-	return u, err
+	x.Reset(raw)
+	return x.u.decode(&x.Decoder, &x.Scratch)
 }
 
 //go:noinline
-func (u *UsageMetadata) decode(d *jsontext.Decoder) error {
-	var s []byte
-	return jsonr.Object(d, &s, API, func(name []byte) (err error) {
+func (u *UsageMetadata) decode(d *jsontext.Decoder, s *[]byte) error {
+	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		var dst *int64
 		switch string(name) {
 		case "promptTokenCount":

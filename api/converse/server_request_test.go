@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -415,5 +416,42 @@ func TestDecodeRequestToolExtra(t *testing.T) {
 	equalJSON(t, string(fixedPoint(t, claude, body)), `{"messages":[{"role":"user","content":[{"text":"hi"}]}],"toolConfig":{"tools":[{"toolSpec":{"name":"f","inputSchema":{"json":{"type":"object"}},"strict":true}}]}}`)
 	if keys := slices.Sorted(maps.Keys(req.Extra)); len(keys) != 0 {
 		t.Errorf("unexpected Extra: %v", req.Extra)
+	}
+}
+
+// TestNestedPathDepthCap: a malformed value nested past
+// nestedMaxDepth is not walked, so a hostile body cannot overflow the
+// stack building its path.
+func TestNestedPathDepthCap(t *testing.T) {
+	if got := nestedPath([]byte(strings.Repeat("[", 100000))); got != "" {
+		t.Errorf("deep path %q", got)
+	}
+	// A shallow malformed value still names where it stops.
+	if got := nestedPath([]byte(`{"a":[{"b":1}`)); got != ".a[1]" {
+		t.Errorf("shallow path %q", got)
+	}
+}
+
+// TestDecodeRequestDeepNesting: a malformed message holding nested arrays
+// without end is refused with ErrInvalidRequest. Ten million overflowed the
+// stack, which kills the process: recover does not catch it.
+func TestDecodeRequestDeepNesting(t *testing.T) {
+	for _, n := range []int{100_000, 10_000_000} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) { deepNesting(t, n) })
+	}
+}
+
+func deepNesting(t *testing.T, n int) {
+	body := `{"modelId":"` + claude + `","messages":[{"role":"user","content":[` + strings.Repeat("[", n) + `]}]}`
+	req, err := DecodeRequest([]byte(body))
+	if req != nil || err == nil {
+		t.Fatalf("deep nesting accepted: %+v %v", req, err)
+	}
+	fe, ok := err.(*fantasy.Error)
+	if !ok || fe.Kind != fantasy.ErrInvalidRequest || fe.API != API {
+		t.Fatalf("got %v (%T), want %s ErrInvalidRequest", err, err, API)
+	}
+	if len(fe.Param) > 80 {
+		t.Errorf("param names the deep value: %q", fe.Param)
 	}
 }

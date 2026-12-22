@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // TestServerEncodeError checks the error envelope of each fantasy kind:
@@ -25,18 +26,18 @@ func TestServerEncodeError(t *testing.T) {
 		name   string
 		msg    string
 	}{
-		"unknown":            {fantasy.ErrUnknown, 500, "INTERNAL", `bad "thing"`},
-		"auth":               {fantasy.ErrAuth, 401, "UNAUTHENTICATED", `bad "thing"`},
+		"unknown":            {fantasy.ErrUnknown, 500, "INTERNAL", "upstream request failed"},
+		"auth":               {fantasy.ErrAuth, 401, "UNAUTHENTICATED", "API key not valid. Please pass a valid API key."},
 		"rate_limit":         {fantasy.ErrRateLimit, 429, "RESOURCE_EXHAUSTED", `bad "thing"`},
-		"quota":              {fantasy.ErrQuota, 429, "RESOURCE_EXHAUSTED", `bad "thing"`},
-		"overloaded":         {fantasy.ErrOverloaded, 503, "UNAVAILABLE", `bad "thing"`},
-		"transient":          {fantasy.ErrTransient, 500, "INTERNAL", `bad "thing"`},
+		"quota":              {fantasy.ErrQuota, 429, "RESOURCE_EXHAUSTED", "the quota for this model was exceeded"},
+		"overloaded":         {fantasy.ErrOverloaded, 503, "UNAVAILABLE", "the model is overloaded. Please try again later."},
+		"transient":          {fantasy.ErrTransient, 500, "INTERNAL", "upstream request failed"},
 		"context_overflow":   {fantasy.ErrContextOverflow, 400, "INVALID_ARGUMENT", `the input token count exceeds the maximum number of tokens allowed for this model: bad "thing"`},
 		"invalid_request":    {fantasy.ErrInvalidRequest, 400, "INVALID_ARGUMENT", `bad "thing"`},
-		"not_found":          {fantasy.ErrNotFound, 404, "NOT_FOUND", `bad "thing"`},
+		"not_found":          {fantasy.ErrNotFound, 404, "NOT_FOUND", "the model or endpoint was not found"},
 		"content_filter":     {fantasy.ErrContentFilter, 400, "FAILED_PRECONDITION", `the request was blocked: bad "thing"`},
 		"reasoning_rejected": {fantasy.ErrReasoningRejected, 400, "INVALID_ARGUMENT", `a replayed thought signature was rejected: bad "thing"`},
-		"canceled":           {fantasy.ErrCanceled, 499, "CANCELLED", `bad "thing"`},
+		"canceled":           {fantasy.ErrCanceled, 499, "CANCELLED", "request cancelled by the client"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: `bad "thing"`, Param: "model"})
@@ -102,8 +103,14 @@ func TestServerErrorRoundTrip(t *testing.T) {
 			if kind == fantasy.ErrCanceled && fe != nil && fe.Retryable() {
 				t.Errorf("a canceled request came back retryable: %+v", fe)
 			}
-			if kind != fantasy.ErrUnknown && msg != "" && (fe == nil || !strings.Contains(fe.Message, msg)) {
+			// A kind that may carry upstream internals loses the provider's
+			// text on purpose; the rest keep it.
+			redacted := wire.PublicMessage(kind, sent) == ""
+			if !redacted && msg != "" && (fe == nil || !strings.Contains(fe.Message, msg)) {
 				t.Errorf("%v: the provider's message was lost: %+v", kind, fe)
+			}
+			if redacted && msg != "" && strings.Contains(string(body), msg) {
+				t.Errorf("%v: the provider's message reached the wire: %s", kind, body)
 			}
 		}
 	}
@@ -132,6 +139,10 @@ func TestServerEncodeErrorRedacts(t *testing.T) {
 		"deadline":   {context.DeadlineExceeded, 504, "the upstream request timed out"},
 		"canceled":   {context.Canceled, 499, "request cancelled by the client"},
 		"no message": {&fantasy.Error{Kind: fantasy.ErrInvalidRequest, Param: "contents"}, 400, "the request was rejected"},
+		"auth":       {&fantasy.Error{Kind: fantasy.ErrAuth, Message: "secret AKIAIOSFODNN7EXAMPLE"}, 401, "API key not valid. Please pass a valid API key."},
+		"quota":      {&fantasy.Error{Kind: fantasy.ErrQuota, Message: "secret org-123"}, 429, "the quota for this model was exceeded"},
+		"overloaded": {&fantasy.Error{Kind: fantasy.ErrOverloaded, Message: "arn:aws:bedrock:123456789012:secret"}, 503, "the model is overloaded. Please try again later."},
+		"html":       {&fantasy.Error{Kind: fantasy.ErrUnknown, Message: "<html>secret proxy</html>"}, 500, "upstream request failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body, status, err := EncodeError(tc.err)
@@ -139,7 +150,7 @@ func TestServerEncodeErrorRedacts(t *testing.T) {
 				t.Fatalf("EncodeError = status %d, error %v", status, err)
 			}
 			st := parseError(body)
-			if st.Message != tc.msg || strings.Contains(string(body), "10.1.2.3") {
+			if st.Message != tc.msg || strings.Contains(string(body), "10.1.2.3") || strings.Contains(string(body), "secret") || strings.Contains(string(body), "AKIA") || strings.Contains(string(body), "arn:aws") {
 				t.Fatalf("body %s", body)
 			}
 		})
@@ -412,7 +423,7 @@ func TestServerStreamFail(t *testing.T) {
 			}
 			_ = ev
 		}
-		if fe, ok := last.(*fantasy.Error); !ok || fe.Kind != fantasy.ErrOverloaded || fe.Message != "busy" {
+		if fe, ok := last.(*fantasy.Error); !ok || fe.Kind != fantasy.ErrOverloaded || fe.Message != "the model is overloaded. Please try again later." {
 			t.Fatalf("alt=%v: client error %v", alt, last)
 		}
 	}

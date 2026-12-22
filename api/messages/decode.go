@@ -40,7 +40,7 @@ func (e *StreamEvent) decode(d *jsontext.Decoder, s *[]byte, capture bool) error
 		case "content_block":
 			var v jsontext.Value
 			if v, err = d.ReadValue(); err == nil {
-				err = e.ContentBlock.split(v, false)
+				err = e.ContentBlock.split(v, false, 0)
 			}
 		case "delta":
 			err = e.Delta.decode(d, s, capture)
@@ -143,10 +143,10 @@ func opaque(typ string) bool {
 // (whole replies, requests) everything else too. The stream skips input
 // because content_block_start always sends it empty. This runs once per
 // block, so its own decoder is off the per-delta path.
-func (b *ContentBlock) split(v jsontext.Value, full bool) error {
+func (b *ContentBlock) split(v jsontext.Value, full bool, depth int) error {
 	var s []byte
 	d := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-	if err := b.members(d, &s, false); err != nil {
+	if err := b.members(d, &s, false, depth); err != nil {
 		return err
 	}
 	if opaque(b.Type) {
@@ -160,12 +160,12 @@ func (b *ContentBlock) split(v jsontext.Value, full bool) error {
 	}
 	*b = ContentBlock{} // a second pass, now that the type is known modeled
 	d.Reset(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
-	return b.members(d, &s, true)
+	return b.members(d, &s, true, depth)
 }
 
 // members decodes a block's members: the scalar ones the stream needs,
 // and with full the rest (see coldMember).
-func (b *ContentBlock) members(d *jsontext.Decoder, s *[]byte, full bool) error {
+func (b *ContentBlock) members(d *jsontext.Decoder, s *[]byte, full bool, depth int) error {
 	return jsonr.Object(d, s, API, func(name []byte) (err error) {
 		switch string(name) {
 		case "type":
@@ -190,7 +190,7 @@ func (b *ContentBlock) members(d *jsontext.Decoder, s *[]byte, full bool) error 
 			if !full {
 				return d.SkipValue()
 			}
-			err = b.coldMember(d, s, name)
+			err = b.coldMember(d, s, name, depth)
 		}
 		return err
 	})

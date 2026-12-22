@@ -174,6 +174,11 @@ func decodeReply(body io.Reader, capture bool) (*Response, error) {
 	var r Response
 	var s []byte
 	if err := r.decode(d, &s, true, capture); err != nil {
+		// A refusal that already names its kind (a content block nested too
+		// deeply) keeps it instead of becoming a malformed reply.
+		if fe, ok := err.(*fantasy.Error); ok {
+			return nil, fe
+		}
 		return nil, h.Error(API, err)
 	}
 	if _, err := d.ReadToken(); err != io.EOF {

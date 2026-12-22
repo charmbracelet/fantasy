@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"maps"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -175,6 +176,16 @@ func isIntKind(k reflect.Kind) bool {
 	return k >= reflect.Int && k <= reflect.Uintptr
 }
 
+// isWhole reports whether v is a number whose value is an integer, however
+// it is written.
+func isWhole(v jsontext.Value) bool {
+	if v.Kind() != '0' {
+		return false
+	}
+	r, ok := new(big.Rat).SetString(string(v))
+	return ok && r.IsInt()
+}
+
 var lenient = []jsontext.Options{jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)}
 
 // chunkView strips methods so json.Unmarshal decodes reflectively, giving
@@ -195,6 +206,7 @@ func FuzzChunkDecoder(f *testing.F) {
 		`{"choices":[{"delta":null}],"usage":null}`,
 		`{"choices":[{"delta":{"reasoning":"r","reasoning_content":"c","reasoning_text":"t","refusal":"no"}}]}`,
 		`{"provider":"P","choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"x"}]}}],"usage":{"cost":1.25e-5,"cost_details":{"upstream_inference_cost":null}}}`,
+		`{"created":1e3,"choices":[{"index":0.0,"delta":{"content":"x"}}],"usage":{"prompt_tokens":10.0,"completion_tokens":1.5e1}}`,
 	} {
 		f.Add([]byte(s))
 	}
@@ -233,7 +245,8 @@ func FuzzChunkDecoder(f *testing.F) {
 		//    these with a json.SemanticError; so a hand decoder that accepts
 		//    what the reference rejects must be explained by exactly that.
 		//    A syntax error, or a mismatch on an integer field, is never
-		//    excused: a string "index" read as 0 would merge choices.
+		//    excused (a string "index" read as 0 would merge choices), save
+		//    a whole number written as a float (10.0, 1e3).
 		//
 		// The reverse is never excused: what the reference decodes, the
 		// scanner decodes.
@@ -245,7 +258,7 @@ func FuzzChunkDecoder(f *testing.F) {
 		}
 		if herr == nil && rerr != nil {
 			var se *json.SemanticError
-			if !errors.As(rerr, &se) || se.GoType == nil || isIntKind(se.GoType.Kind()) {
+			if !errors.As(rerr, &se) || se.GoType == nil || isIntKind(se.GoType.Kind()) && !isWhole(se.JSONValue) {
 				t.Fatalf("hand accepts what the reference rejects (%v), not excused by a non-integer type mismatch: %q", rerr, data)
 			}
 			return

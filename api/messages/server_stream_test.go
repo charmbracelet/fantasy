@@ -336,7 +336,7 @@ func TestServerStreamFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	wire := out.String()
-	if !strings.Contains(wire, `event: error`+"\n"+`data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`) || strings.Contains(wire, "message_stop") || strings.Contains(wire, "content_block_stop") {
+	if !strings.Contains(wire, `event: error`+"\n"+`data: {"type":"error","error":{"type":"overloaded_error","message":"overloaded error"}}`) || strings.Contains(wire, "message_stop") || strings.Contains(wire, "content_block_stop") {
 		t.Errorf("error stream:\n%s", wire)
 	}
 	// The failed state is sticky: nothing more is written.
@@ -701,5 +701,50 @@ func TestServerStreamFinishedIsSticky(t *testing.T) {
 				t.Errorf("Flush after Finish: %v", err)
 			}
 		})
+	}
+}
+
+// failOn is a writer that fails, once, the write holding substr.
+type failOn struct {
+	bytes.Buffer
+	substr string
+	failed bool
+}
+
+func (w *failOn) Write(b []byte) (int, error) {
+	if !w.failed && bytes.Contains(b, []byte(w.substr)) {
+		w.failed = true
+		return 0, io.ErrClosedPipe
+	}
+	return w.Buffer.Write(b)
+}
+
+// TestServerStreamFinishFailedWrite: Finish ends the stream even when
+// writing message_delta fails. Left open, a retried Finish or a Fail would
+// write a second ending after a partial one.
+func TestServerStreamFinishFailedWrite(t *testing.T) {
+	w := &failOn{substr: EventMessageDelta}
+	e := NewStreamEncoder(w, StreamOptions{})
+	last := len(serverTextEvents) - 1
+	for _, ev := range serverTextEvents[:last] {
+		if err := streamEvent(e, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Finish(serverTextEvents[last]); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("Finish: %v, want the write's error", err)
+	}
+	before := w.String()
+	for name, f := range map[string]func() error{
+		"finish": func() error { return e.Finish(serverTextEvents[last]) },
+		"fail":   func() error { return e.Fail(errors.New("x")) },
+		"event":  func() error { return e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}) },
+	} {
+		if err := f(); err == nil {
+			t.Errorf("%s after a failed Finish returned nil", name)
+		}
+	}
+	if w.String() != before {
+		t.Errorf("written after the failed Finish: %s", w.String()[len(before):])
 	}
 }

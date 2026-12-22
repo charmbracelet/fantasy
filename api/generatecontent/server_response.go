@@ -9,6 +9,7 @@ import (
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/servercodec"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // EncodeResponse encodes a collected fantasy response as one
@@ -281,13 +282,14 @@ func isFinishName(s string) bool {
 
 // EncodeError returns a google.rpc.Status error body (the API's error
 // envelope) and the HTTP status implied by fantasy.KindOf. The message of
-// a *fantasy.Error is the provider's own text and is kept, with one
-// exception: for a kind the client's classification reads from the words of
-// the message alone (a context overflow, a content filter, a rejected
-// thought signature), a message without those words gets the API's own
-// wording for the kind in front of it, so the kind is not lost on the way.
-// Any other error text (dial addresses, URLs with credentials, causes)
-// stays inside the gateway.
+// a *fantasy.Error is the provider's own text and is kept only for a kind
+// about the client's own request (wire.PublicMessage); every other kind
+// gets the API's own wording. For a kind the client's classification reads
+// from the words of the message alone (a context overflow, a content filter,
+// a rejected thought signature), a kept message without those words gets the
+// API's wording for the kind in front of it, so the kind is not lost on the
+// way. Any other error text (account and upstream details, dial addresses,
+// URLs with credentials, causes) stays inside the gateway.
 //
 // The envelope is shaped so that this package's client reads the error
 // back as it went in, using what a client of the real API is given too:
@@ -374,17 +376,18 @@ func serverStatus(err error) Status {
 	if ke := kindError(err); ke != nil && ke.RetryAfter > 0 {
 		st.Details = append(st.Details, retryInfoDetail(ke.RetryAfter))
 	}
-	// The message is the provider's own text, from the outermost *Error.
+	// The message is the provider's own text, from the outermost *Error,
+	// when it is one the client may see.
 	var outer *fantasy.Error
 	errors.As(err, &outer)
-	own := statusMessage(kind, st.Code)
+	own, msg := statusMessage(kind, st.Code), wire.PublicMessage(kind, outer)
 	switch {
-	case outer == nil || outer.Message == "":
+	case msg == "":
 		st.Message = own
-	case namesKind(kind, outer.Message):
-		st.Message = outer.Message
+	case namesKind(kind, msg):
+		st.Message = msg
 	default:
-		st.Message = own + ": " + outer.Message
+		st.Message = own + ": " + msg
 	}
 	return st
 }

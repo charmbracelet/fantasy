@@ -52,7 +52,7 @@ func TestToolInputRoundTrip(t *testing.T) {
 		{`{"a":1,"a":2}`, `"{\"a\":1,\"a\":2}"`, `{"a":1,"a":2}`, true}, // duplicate names do not survive persistence
 	}
 	for _, tt := range tests {
-		in, invalid := normalizeToolInput(tt.args)
+		in, invalid := normalizeToolInput(tt.args, false)
 		if string(in) != tt.input || invalid != tt.invalid {
 			t.Errorf("%q: got %s %v", tt.args, in, invalid)
 		}
@@ -74,7 +74,7 @@ func TestNameOnlyCallWithoutFinish(t *testing.T) {
 }
 
 func TestReplayInvalidCall(t *testing.T) {
-	in, invalid := normalizeToolInput(`{"path":"/a`)
+	in, invalid := normalizeToolInput(`{"path":"/a`, false)
 	r, err := NewRequest(&fantasy.Request{Model: "m", Messages: []fantasy.Message{{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
 		fantasy.ToolCallPart(fantasy.ToolCall{ID: "c", Name: "view", Input: in, Invalid: invalid}),
 	}}}}, nil)

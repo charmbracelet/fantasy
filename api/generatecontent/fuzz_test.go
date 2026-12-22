@@ -172,7 +172,7 @@ func FuzzResponse(f *testing.F) {
 			var r Response
 			streamErr := dec.decode(data, &r)
 			if streamErr == nil {
-				_, streamErr = parseUsage(r.usageRaw) // usage is checked after the chunk
+				streamErr = new(usageDecoder).parse(r.usageRaw) // usage is checked after the chunk
 			}
 			base64 := strings.Contains(refErr.Error(), "base64")
 			var dup refResponse
@@ -221,7 +221,9 @@ func FuzzResponse(f *testing.F) {
 				t.Fatalf("stream decode: %v", err)
 			}
 		}
-		u, err := parseUsage(r.usageRaw)
+		var ud usageDecoder
+		err := ud.parse(r.usageRaw)
+		u := ud.u
 		if err != nil {
 			t.Fatalf("usage %s: %v", r.usageRaw, err)
 		}

@@ -198,9 +198,14 @@ func (d *requestDecoder) rawAt(where string) jsontext.Value {
 	return v
 }
 
+// nestedMaxDepth bounds how deep nestedPath walks a malformed value: a
+// client that sends unbounded nested containers must get an
+// ErrInvalidRequest, not a stack overflow.
+const nestedMaxDepth = 64
+
 // nestedPath names the member and indexes of the container where b stops
 // being valid JSON, e.g. ".toolResult.content[1]", or "" when it cannot be
-// told.
+// told or is nested deeper than nestedMaxDepth.
 func nestedPath(b []byte) string {
 	type frame struct {
 		arr bool
@@ -208,6 +213,7 @@ func nestedPath(b []byte) string {
 		idx int
 	}
 	var frames []frame
+	tooDeep := false
 	var parse func() bool
 	i := 0
 	skip := func() {
@@ -244,6 +250,10 @@ func nestedPath(b []byte) string {
 		return c == ',' || c == ']' || c == '}' || c == ' ' || c == '\t' || c == '\n' || c == '\r'
 	}
 	parse = func() bool {
+		if len(frames) >= nestedMaxDepth {
+			tooDeep = true
+			return false
+		}
 		skip()
 		if i >= len(b) {
 			return false
@@ -322,7 +332,7 @@ func nestedPath(b []byte) string {
 			return i > start
 		}
 	}
-	if parse() {
+	if parse() || tooDeep {
 		return ""
 	}
 	var out []byte

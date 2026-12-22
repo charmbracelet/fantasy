@@ -112,7 +112,7 @@ type serverItem struct {
 	kind    fantasy.PartKind
 	index   int
 	open    bool
-	sent    int  // text, summary or argument bytes streamed
+	sent    int  // text, summary or argument bytes streamed, as the client decodes them
 	part    bool // content part or summary part added was written
 	id      string
 	callID  string
@@ -219,7 +219,10 @@ func (e *StreamEncoder) Event(ev fantasy.Event) error {
 		if !e.started {
 			return nil
 		}
-		return e.sse.Comment("keepalive")
+		if err := e.sse.Comment("keepalive"); err != nil {
+			return err
+		}
+		return e.flush.AfterEvent()
 	case fantasy.EventFinish:
 		return e.Finish(ev)
 	}
@@ -376,6 +379,7 @@ func (e *StreamEncoder) delta(part int, kind byte, s string) error {
 // does not, the held bytes go out as they are.
 func (e *StreamEncoder) flushFrom(part int, full string) error {
 	it := e.items[part]
+	full = servercodec.ValidUTF8(full) // sent counts these bytes
 	if held := it.carry.Complete(full, it.sent); held != "" {
 		if err := e.emitDelta(part, held); err != nil {
 			return err
@@ -417,6 +421,9 @@ func (e *StreamEncoder) emitDelta(part int, s string) error {
 	if s == "" {
 		return nil
 	}
+	// Written with invalid bytes replaced, and so counted that way: a count
+	// of the raw bytes would resend part of the text at the part's end.
+	s = servercodec.ValidUTF8(s)
 	it := e.items[part]
 	if err := e.openItem(part); err != nil {
 		return err

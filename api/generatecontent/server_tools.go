@@ -1,11 +1,12 @@
 package generatecontent
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
+	"strconv"
 	"strings"
 
 	"charm.land/fantasy/v2"
-	"charm.land/fantasy/v2/internal/jsonr"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/internal/reqdec"
 )
@@ -141,90 +142,141 @@ func (d *requestDecoder) legacySchema(where string, v jsontext.Value) jsontext.V
 		return nil
 	}
 	var e jsonw.Enc
-	d.legacyWrite(where, v, &e)
+	d.legacyWrite(where, reqdec.Sub(v), &e, 0)
 	if d.Err != nil {
 		return nil
 	}
 	return e.B
 }
 
-// legacyWrite appends v as JSON Schema.
-func (d *requestDecoder) legacyWrite(where string, v jsontext.Value, e *jsonw.Enc) {
-	switch v.Kind() {
+// schemaMaxDepth bounds how deeply a schema may nest. legacyWrite walks it
+// recursively, so a deeper one is refused rather than walked.
+const schemaMaxDepth = 64
+
+// legacyWrite reads the schema at dec's current position as JSON Schema,
+// writing it to e. It makes one pass over the schema with one decoder, so
+// no subtree is scanned per level and nothing is cloned: the 10,000-deep
+// schema a hostile client sends costs a scan of its own bytes, not its size
+// in memory per level. depth is the nesting level, 0 at the schema's root;
+// a schema nested deeper than schemaMaxDepth is refused.
+//
+// Members keep their order. nullable: true may follow the type it changes,
+// so the type is written plain and respelled in place when the object ends.
+func (d *requestDecoder) legacyWrite(where string, dec *jsontext.Decoder, e *jsonw.Enc, depth int) {
+	if depth >= schemaMaxDepth {
+		d.Fail(where, "the schema is nested too deeply")
+		return
+	}
+	switch dec.PeekKind() {
 	case '{':
-		members := d.members(where, v)
-		nullable := false
-		for _, kv := range members {
-			if kv.name != "nullable" {
-				continue
-			}
-			switch kv.value.Kind() {
-			case 't':
-				nullable = true
-			case 'f', 'n':
-			default:
-				d.Fail(where+".nullable", "nullable must be a boolean")
-			}
+		if _, err := dec.ReadToken(); err != nil { // the object's opening brace
+			d.ReadErr(err)
+			return
 		}
 		o := e.Object(nil)
-		typed := false
-		for _, kv := range members {
-			switch kv.name {
-			case "nullable":
+		nullable, typed := false, false
+		var typeVal jsontext.Value // the "type" member
+		var typeStart, typeEnd int // where e.B holds its plain spelling
+		for dec.PeekKind() != '}' {
+			t, err := dec.ReadToken() // the member name
+			if err != nil {
+				d.ReadErr(err)
+				return
+			}
+			name := t.String()
+			if name == "nullable" {
+				switch dec.PeekKind() {
+				case 't':
+					nullable = true
+				case 'f', 'n':
+				default:
+					d.Fail(where+".nullable", "nullable must be a boolean")
+				}
+				if err := dec.SkipValue(); err != nil {
+					d.ReadErr(err)
+				}
+				if d.Err != nil {
+					return
+				}
 				continue
-			case "type":
+			}
+			if name == "type" {
 				typed = true
+				v, rerr := dec.ReadValue()
+				if rerr != nil {
+					d.ReadErr(rerr)
+					return
+				}
+				typeVal = bytes.Clone(v) // v is invalid after the next read
 				o.Key("type")
-				d.legacyType(where+".type", kv.value, nullable, e)
+				typeStart = len(e.B)
+				d.legacyType(where+".type", typeVal, false, e)
+				typeEnd = len(e.B)
+				if d.Err != nil {
+					return
+				}
 				continue
-			case "exclusiveMinimum", "exclusiveMaximum":
-				if k := kv.value.Kind(); k == 't' || k == 'f' {
-					d.Fail(where+"."+kv.name, "a boolean "+kv.name+" is not JSON Schema; give the number")
-					continue
+			}
+			if name == "exclusiveMinimum" || name == "exclusiveMaximum" {
+				k := dec.PeekKind()
+				if k == 't' || k == 'f' {
+					d.Fail(where+"."+name, "a boolean "+name+" is not JSON Schema; give the number")
+					return
 				}
 			}
-			o.Key(kv.name)
-			d.legacyWrite(where+"."+kv.name, kv.value, e)
+			o.Key(name)
+			d.legacyWrite(where+"."+name, dec, e, depth+1)
+			if d.Err != nil {
+				return
+			}
+		}
+		if _, err := dec.ReadToken(); err != nil { // the object's closing brace
+			d.ReadErr(err)
+			return
+		}
+		if typed && nullable {
+			// The new spelling is appended, which also makes the room to
+			// move the members after the old one, then put in its place.
+			end := len(e.B)
+			d.legacyType(where+".type", typeVal, true, e)
+			spelled := string(e.B[end:])
+			next := typeStart + len(spelled)
+			n := copy(e.B[next:], e.B[typeEnd:end])
+			copy(e.B[typeStart:], spelled)
+			e.B = e.B[:next+n]
 		}
 		if nullable && !typed {
 			d.Fail(where+".nullable", "nullable without a type has no JSON Schema spelling")
 		}
 		o.End()
 	case '[':
+		if _, err := dec.ReadToken(); err != nil { // the array's opening bracket
+			d.ReadErr(err)
+			return
+		}
 		e.B = append(e.B, '[')
-		d.List(where, v, func(iw string, item jsontext.Value) {
-			if e.B[len(e.B)-1] != '[' {
+		for i := 0; dec.PeekKind() != ']'; i++ {
+			if i > 0 {
 				e.B = append(e.B, ',')
 			}
-			d.legacyWrite(iw, item, e)
-		})
+			d.legacyWrite(where+"["+strconv.Itoa(i)+"]", dec, e, depth+1)
+			if d.Err != nil {
+				return
+			}
+		}
+		if _, err := dec.ReadToken(); err != nil { // the array's closing bracket
+			d.ReadErr(err)
+			return
+		}
 		e.B = append(e.B, ']')
 	default:
+		v, err := dec.ReadValue()
+		if err != nil {
+			d.ReadErr(err)
+			return
+		}
 		e.Raw(v)
 	}
-}
-
-// member is one member of a schema object.
-type member struct {
-	name  string
-	value jsontext.Value
-}
-
-// members lists the name and value of each member of the object v, in
-// order, as copies.
-func (d *requestDecoder) members(where string, v jsontext.Value) []member {
-	var out []member
-	dec := reqdec.Sub(v)
-	var names []byte
-	if err := jsonr.Object(dec, &names, API, func(name []byte) error {
-		n := string(name) // name is invalid after the next read
-		value, err := jsonr.Raw(dec)
-		out = append(out, member{name: n, value: value})
-		return err
-	}); err != nil {
-		d.ReadErr(err)
-	}
-	return out
 }
 
 // legacyType writes a type name in JSON Schema's spelling, with null

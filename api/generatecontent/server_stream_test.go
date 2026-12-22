@@ -1,6 +1,8 @@
 package generatecontent
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -102,12 +104,13 @@ func TestServerStreamFailKinds(t *testing.T) {
 	for _, alt := range []bool{false, true} {
 		for name, tc := range map[string]struct {
 			kind    fantasy.ErrorKind
-			noRetry bool // the client must not retry the request
+			noRetry bool   // the client must not retry the request
+			msg     string // what the wire carries: the provider's or the generic text
 		}{
-			"rate limit": {fantasy.ErrRateLimit, false},
-			"quota":      {fantasy.ErrQuota, true},
-			"canceled":   {fantasy.ErrCanceled, true},
-			"overloaded": {fantasy.ErrOverloaded, false},
+			"rate limit": {fantasy.ErrRateLimit, false, "busy"},
+			"quota":      {fantasy.ErrQuota, true, "the quota for this model was exceeded"},
+			"canceled":   {fantasy.ErrCanceled, true, "request cancelled by the client"},
+			"overloaded": {fantasy.ErrOverloaded, false, "the model is overloaded. Please try again later."},
 		} {
 			t.Run(name+"/"+map[bool]string{false: "array", true: "sse"}[alt], func(t *testing.T) {
 				var out strings.Builder
@@ -120,7 +123,7 @@ func TestServerStreamFailKinds(t *testing.T) {
 				}
 				err := modelError(t, serverClient(t, out.String(), alt))
 				fe, ok := err.(*fantasy.Error)
-				if !ok || fe.Kind != tc.kind || fe.RetryAfter != 3*time.Second || fe.Message != "busy" || fe.Retryable() == tc.noRetry {
+				if !ok || fe.Kind != tc.kind || fe.RetryAfter != 3*time.Second || fe.Message != tc.msg || fe.Retryable() == tc.noRetry {
 					t.Fatalf("alt=%v: client read %v %+v\n%s", alt, err, fe, out.String())
 				}
 			})
@@ -148,5 +151,67 @@ func TestServerStreamKeepaliveBeforeStart(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), ": keepalive") {
 		t.Fatalf("keepalive after Start not written:\n%s", out.String())
+	}
+}
+
+type plainFlusher struct {
+	strings.Builder
+	flushes int
+}
+
+func (w *plainFlusher) Flush() { w.flushes++ }
+
+type errFlusher struct {
+	strings.Builder
+	flushes int
+	err     error
+}
+
+func (w *errFlusher) Flush() error { w.flushes++; return w.err }
+
+// unwrapper hides its writer's Flush behind Unwrap, as a middleware that
+// tracks the status code does.
+type unwrapper struct{ w io.Writer }
+
+func (u unwrapper) Write(b []byte) (int, error) { return u.w.Write(b) }
+func (u unwrapper) Unwrap() io.Writer           { return u.w }
+
+// TestServerStreamFlushesChunks: each chunk is flushed once as it is
+// written, whichever way the writer flushes and in both framings; a stream
+// that is not flushed reaches the client in one piece at its end.
+func TestServerStreamFlushesChunks(t *testing.T) {
+	for _, alt := range []bool{false, true} {
+		plain, failing, inner := new(plainFlusher), new(errFlusher), new(plainFlusher)
+		for name, tc := range map[string]struct {
+			w       io.Writer
+			flushes *int
+		}{
+			"Flush()":       {plain, &plain.flushes},
+			"Flush() error": {failing, &failing.flushes},
+			"Unwrap()":      {unwrapper{inner}, &inner.flushes},
+		} {
+			e := NewStreamEncoder(tc.w, StreamOptions{AltSSE: alt})
+			e.Start(fantasy.ResponseInfo{Model: "m"})
+			e.Event(psEvent(0, fantasy.Part{Kind: fantasy.PartText}))
+			for i := 1; i <= 3; i++ {
+				if err := e.Event(tdEvent(0, "x")); err != nil {
+					t.Fatal(err)
+				}
+				if *tc.flushes != i {
+					t.Errorf("alt=%v %s: %d flushes after %d chunks", alt, name, *tc.flushes, i)
+				}
+			}
+		}
+		// A flush that fails is a write that failed.
+		w := &errFlusher{err: io.ErrClosedPipe}
+		e := NewStreamEncoder(w, StreamOptions{AltSSE: alt})
+		e.Start(fantasy.ResponseInfo{Model: "m"})
+		e.Event(psEvent(0, fantasy.Part{Kind: fantasy.PartText}))
+		if err := e.Event(tdEvent(0, "x")); !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("alt=%v: failed flush gave %v", alt, err)
+		}
+		if err := e.Event(tdEvent(0, "y")); err == nil {
+			t.Errorf("alt=%v: the stream stayed open after a failed flush", alt)
+		}
 	}
 }

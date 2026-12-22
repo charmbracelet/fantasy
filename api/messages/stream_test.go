@@ -577,7 +577,10 @@ func TestMaxTokensInsideToolCall(t *testing.T) {
 		`{"type":"tool_use","id":"a","name":"n","input":{"q":1}},{"type":"tool_use","id":"b","name":"n","input":{}}]}`
 	for stop, wantB := range map[string]fantasy.ToolCall{
 		"max_tokens": {ID: "b", Name: "n", Input: jsontext.Value(`"{}"`), Invalid: true},
-		"tool_use":   {ID: "b", Name: "n", Input: jsontext.Value(`{}`)},
+		// The other token limit cuts a call just the same.
+		"model_context_window_exceeded": {ID: "b", Name: "n", Input: jsontext.Value(`"{}"`), Invalid: true},
+
+		"tool_use": {ID: "b", Name: "n", Input: jsontext.Value(`{}`)},
 	} {
 		r, err := fantasy.Generate(t.Context(), client(&fake{ctype: "application/json", body: fmt.Sprintf(reply, stop)}), &fantasy.Request{})
 		if err != nil {

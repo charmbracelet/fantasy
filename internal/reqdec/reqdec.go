@@ -53,6 +53,12 @@ func (s *Names) Seen(name string) bool {
 	return false
 }
 
+// MaxDepth bounds how deeply the objects of a request may nest. Every
+// walk is recursive (With's callback may call With again), so a body of
+// unbounded nesting is refused instead of growing the stack without limit.
+// No real request nests anywhere near this.
+const MaxDepth = 64
+
 // Decoder reads a request body with one jsontext.Decoder; At names the
 // member being read, for errors. The first failure is kept in Err, so a
 // caller can read past the rest of an object without losing it.
@@ -68,6 +74,8 @@ type Decoder struct {
 	// Src is what D reads: the body, or the raw value of the object a
 	// With-callback walks. A Snippet of a refused block is cut from it.
 	Src []byte
+	// depth counts the With and List walks in progress, bounded by MaxDepth.
+	depth int
 }
 
 // Open starts reading body, with api naming errors. It reports whether the
@@ -205,20 +213,19 @@ func (d *Decoder) Integer(where string) *int64 {
 	return &n
 }
 
-var (
-	trueValue  = true
-	falseValue = false
-)
-
-// Boolean reads a boolean or null.
+// Boolean reads a boolean or null. Each read returns a fresh *bool, so a
+// caller that keeps two cannot write one through the other (or race another
+// goroutine's read).
 func (d *Decoder) Boolean(where string) *bool {
 	switch v := d.Raw(); v.Kind() {
 	case 'n':
 		return nil
 	case 't':
-		return &trueValue
+		b := true
+		return &b
 	case 'f':
-		return &falseValue
+		b := false
+		return &b
 	}
 	if d.Err == nil {
 		d.Fail(where, where+" must be a boolean or null")
@@ -238,6 +245,17 @@ func (d *Decoder) Text(where string, v jsontext.Value) string {
 	return string(b)
 }
 
+// enter counts a walk into the value at where, which a walk's end undoes; it
+// fails a value nested deeper than MaxDepth.
+func (d *Decoder) enter(where string) bool {
+	if d.depth >= MaxDepth {
+		d.Fail(where, where+" is nested too deeply")
+		return false
+	}
+	d.depth++
+	return true
+}
+
 // List calls f with each element of the array v, named by its index. f
 // reads the element's own members with With; the walk stops at the first
 // failure.
@@ -245,6 +263,9 @@ func (d *Decoder) List(where string, v jsontext.Value, f func(where string, v js
 	d.At = where
 	if v.Kind() != '[' {
 		d.Fail(where, where+" must be an array")
+		return
+	}
+	if !d.enter(where) {
 		return
 	}
 	outer := d.D
@@ -262,6 +283,7 @@ func (d *Decoder) List(where string, v jsontext.Value, f func(where string, v js
 		}
 	}
 	d.D, d.At = outer, where
+	d.depth--
 }
 
 // ErrStop stops a With walk at its first failure; With reports it through
@@ -276,6 +298,9 @@ func (d *Decoder) With(where string, v jsontext.Value, f func(name string), reje
 	d.At = where
 	if v.Kind() != '{' {
 		d.Fail(where, where+" must be an object")
+		return
+	}
+	if !d.enter(where) {
 		return
 	}
 	outer, src := d.D, d.Src
@@ -295,6 +320,7 @@ func (d *Decoder) With(where string, v jsontext.Value, f func(name string), reje
 		return nil
 	})
 	d.D, d.Src, d.At = outer, src, where
+	d.depth--
 	if !errors.Is(err, ErrStop) {
 		d.ReadErr(err)
 	}
@@ -445,9 +471,11 @@ func (s *StrictState) Uniform() (*bool, bool) {
 func (s *StrictState) Last() (*bool, bool) {
 	switch {
 	case s.Seen && s.State == StrictTrue:
-		return &trueValue, true
+		b := true
+		return &b, true
 	case s.Seen && s.State == StrictFalse:
-		return &falseValue, true
+		b := false
+		return &b, true
 	}
 	return nil, false
 }

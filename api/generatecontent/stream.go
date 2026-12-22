@@ -1,6 +1,7 @@
 package generatecontent
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
 	"net/http"
@@ -79,7 +80,10 @@ type stream struct {
 
 	finish    string
 	finishMsg string // the finishMessage that came with finish
-	usage     []byte // the latest usageMetadata, parsed at the end
+	usage     []byte // the latest usageMetadata
+	usageDec  usageDecoder
+	usageErr  error         // why usage does not parse, reported at the end
+	reported  fantasy.Usage // the last EventUsage
 	err       error
 }
 
@@ -108,11 +112,8 @@ func (s *stream) chunk(r *Response, yield func(fantasy.Event, error) bool) bool 
 	if !s.start(r, yield) {
 		return false
 	}
-	switch {
-	case len(r.usageRaw) > 0: // cumulative: the latest chunk holds the totals
-		s.usage = append(s.usage[:0], r.usageRaw...)
-	case r.UsageMetadata != (UsageMetadata{}):
-		s.usage = r.UsageMetadata.json(s.usage[:0])
+	if !s.noteUsage(r, yield) {
+		return false
 	}
 	if len(r.Candidates) == 0 {
 		return true
@@ -128,6 +129,30 @@ func (s *stream) chunk(r *Response, yield func(fantasy.Event, error) bool) bool 
 		s.finishMsg = c.FinishMessage
 	}
 	return true
+}
+
+// noteUsage reports r's usage as it arrives, so that a stream that fails
+// midway has said what it cost so far. The counts are cumulative: each event
+// holds the totals to date, and unchanged ones are not repeated. Usage that
+// does not parse fails the stream only when it ends, after its content.
+func (s *stream) noteUsage(r *Response, yield func(fantasy.Event, error) bool) bool {
+	um := r.UsageMetadata
+	if len(r.usageRaw) > 0 {
+		if bytes.Equal(r.usageRaw, s.usage) {
+			return true
+		}
+		s.usage = append(s.usage[:0], r.usageRaw...)
+		if s.usageErr = s.usageDec.parse(s.usage); s.usageErr != nil {
+			return true
+		}
+		um = s.usageDec.u
+	}
+	u := mapUsage(&um)
+	if u == (fantasy.Usage{}) || u == s.reported {
+		return true
+	}
+	s.reported = u
+	return yield(fantasy.Event{Kind: fantasy.EventUsage, Usage: &u}, nil)
 }
 
 // start emits EventStart once. Producer uses the requested model so replay
@@ -325,7 +350,7 @@ func (s *stream) provider(p *Part, yield func(fantasy.Event, error) bool) bool {
 	return s.whole(&fantasy.Part{Kind: fantasy.PartProvider, Provider: &fantasy.Provider{Producer: s.producer, Type: typ, Data: data}}, yield)
 }
 
-// end closes the open part and emits usage and finish, or the error that
+// end closes the open part and emits finish, or the error that
 // a missing or failing finish reason means.
 func (s *stream) end(yield func(fantasy.Event, error) bool) {
 	switch {
@@ -342,12 +367,8 @@ func (s *stream) end(yield func(fantasy.Event, error) bool) {
 	if !s.close(yield) || !s.release(s.finish == FinishMaxTokens, yield) {
 		return
 	}
-	um, err := parseUsage(s.usage)
-	if err != nil {
-		yield(fantasy.Event{}, s.fail(&fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed usageMetadata", Body: clone(s.usage), Cause: err}))
-		return
-	}
-	if u := mapUsage(&um); u != (fantasy.Usage{}) && !yield(fantasy.Event{Kind: fantasy.EventUsage, Usage: &u}, nil) {
+	if s.usageErr != nil {
+		yield(fantasy.Event{}, s.fail(&fantasy.Error{Kind: fantasy.ErrUnknown, API: API, Message: "malformed usageMetadata", Body: clone(s.usage), Cause: s.usageErr}))
 		return
 	}
 	f := finishReason(s.finish)

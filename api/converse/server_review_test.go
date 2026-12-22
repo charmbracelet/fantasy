@@ -308,7 +308,7 @@ func TestDecodeImageEmptyFormatParam(t *testing.T) {
 // never retried. A deadline stays a timeout.
 func TestEncodeErrorCanceledException(t *testing.T) {
 	body, status, err := EncodeError(&fantasy.Error{Kind: fantasy.ErrCanceled, Message: "caller went away"})
-	if err != nil || status != 499 || string(body) != `{"message":"caller went away","__type":"OperationCanceledException"}` {
+	if err != nil || status != 499 || string(body) != `{"message":"request canceled","__type":"OperationCanceledException"}` {
 		t.Fatalf("EncodeError(ErrCanceled) = %d %s %v", status, body, err)
 	}
 	body, status, err = EncodeError(context.Canceled)

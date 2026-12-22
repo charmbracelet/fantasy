@@ -9,6 +9,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/internal/servercodec"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // EncodeResponse encodes a collected fantasy response as one Messages reply:
@@ -192,9 +193,10 @@ func (e *enc) usage(u *Usage, fixed bool) {
 }
 
 // EncodeError returns an Anthropic error body and the HTTP status implied
-// by fantasy.KindOf. The message of a *fantasy.Error is the provider's own
-// text and is kept; any other error text (dial addresses, URLs with
-// credentials) stays inside the gateway. Anthropic's error body has no
+// by fantasy.KindOf. The message of a *fantasy.Error is kept only for a kind
+// about the client's own request (wire.PublicMessage); any other error text
+// (account and upstream details, dial addresses, URLs with credentials)
+// stays inside the gateway. Anthropic's error body has no
 // param or code member, so those are not written; the request id is.
 //
 // Statuses the API documents: 400 invalid_request_error (also a prompt too
@@ -233,7 +235,7 @@ func serverError(err error) (ErrorDetail, int) {
 	d := ErrorDetail{}
 	var fe *fantasy.Error
 	if errors.As(err, &fe) && fe != nil {
-		d.Message = fe.Message
+		d.Message = wire.PublicMessage(kind, fe)
 	}
 	var status int
 	status, d.Type = 500, "api_error"

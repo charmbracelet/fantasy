@@ -423,10 +423,17 @@ func (s *stream) finishStream() {
 	if !s.settle() {
 		return
 	}
+	// The wire does not mark where a call ends, so a turn that ran out of
+	// tokens was cut in the call written last, unless text or reasoning came
+	// after it. The calls before it had ended.
+	cut := -1
+	if n := len(s.parts); n > 0 && s.parts[n-1].kind == fantasy.PartToolCall && mapFinish(s.finish) == fantasy.FinishLength {
+		cut = s.tools.latest
+	}
 	invalid := 0
 	for _, at := range s.tools.order {
 		p := s.parts[at]
-		p.input, p.invalid = normalizeToolInput(p.text.String())
+		p.input, p.invalid = normalizeToolInput(p.text.String(), at == cut)
 		if p.invalid {
 			invalid++
 		}

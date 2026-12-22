@@ -264,21 +264,22 @@ func TestEncodeErrorKinds(t *testing.T) {
 		kind   fantasy.ErrorKind
 		status int
 		typ    string
+		msg    string // the message the wire carries; "" keeps the provider's
 	}{
-		{fantasy.ErrUnknown, 500, "api_error"},
-		{fantasy.ErrAuth, 401, "authentication_error"},
-		{fantasy.ErrRateLimit, 429, "rate_limit_error"},
-		{fantasy.ErrQuota, 400, "billing_error"},
-		{fantasy.ErrOverloaded, 529, "overloaded_error"},
-		{fantasy.ErrTransient, 500, "api_error"},
-		{fantasy.ErrContextOverflow, 400, "invalid_request_error"},
-		{fantasy.ErrInvalidRequest, 400, "invalid_request_error"},
-		{fantasy.ErrNotFound, 404, "not_found_error"},
-		{fantasy.ErrContentFilter, 400, "invalid_request_error"},
-		{fantasy.ErrReasoningRejected, 400, "invalid_request_error"},
+		{fantasy.ErrUnknown, 500, "api_error", "upstream request failed"},
+		{fantasy.ErrAuth, 401, "authentication_error", "authentication error"},
+		{fantasy.ErrRateLimit, 429, "rate_limit_error", ""},
+		{fantasy.ErrQuota, 400, "billing_error", "billing error"},
+		{fantasy.ErrOverloaded, 529, "overloaded_error", "overloaded error"},
+		{fantasy.ErrTransient, 500, "api_error", "upstream request failed"},
+		{fantasy.ErrContextOverflow, 400, "invalid_request_error", ""},
+		{fantasy.ErrInvalidRequest, 400, "invalid_request_error", ""},
+		{fantasy.ErrNotFound, 404, "not_found_error", "not found error"},
+		{fantasy.ErrContentFilter, 400, "invalid_request_error", ""},
+		{fantasy.ErrReasoningRejected, 400, "invalid_request_error", ""},
 		// 499 is not documented; the timeout's type is the closest the client
 		// classifies (as transient) where a type of its own reads as unknown.
-		{fantasy.ErrCanceled, 499, "timeout_error"},
+		{fantasy.ErrCanceled, 499, "timeout_error", "request canceled"},
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
 			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\"", Param: "model", RequestID: "req_1"})
@@ -286,8 +287,12 @@ func TestEncodeErrorKinds(t *testing.T) {
 			if encErr != nil || status != tc.status {
 				t.Fatalf("EncodeError = status %d, error %v", status, encErr)
 			}
+			want := tc.msg
+			if want == "" {
+				want = `bad "thing"`
+			}
 			wire := parseError(body)
-			if wire.Type != "error" || wire.Error.Message != `bad "thing"` || wire.Error.Type != tc.typ || wire.RequestID != "req_1" {
+			if wire.Type != "error" || wire.Error.Message != want || wire.Error.Type != tc.typ || wire.RequestID != "req_1" {
 				t.Fatalf("body %s parsed as %+v", body, wire)
 			}
 		})
@@ -306,6 +311,10 @@ func TestEncodeErrorDefaultsAndRedaction(t *testing.T) {
 		{"reasoning rejected", &fantasy.Error{Kind: fantasy.ErrReasoningRejected}, 400, "invalid_request_error", "thinking signature"},
 		{"invalid request", &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Param: "max_tokens"}, 400, "invalid_request_error", "invalid request"},
 		{"overloaded", &fantasy.Error{Kind: fantasy.ErrOverloaded}, 529, "overloaded_error", "overloaded error"},
+		{"auth secret", &fantasy.Error{Kind: fantasy.ErrAuth, Message: "secret AKIAIOSFODNN7EXAMPLE"}, 401, "authentication_error", "authentication error"},
+		{"quota secret", &fantasy.Error{Kind: fantasy.ErrQuota, Message: "secret org-123"}, 400, "billing_error", "billing error"},
+		{"transient secret", &fantasy.Error{Kind: fantasy.ErrTransient, Message: "<html>secret proxy</html>"}, 500, "api_error", "upstream request failed"},
+		{"unknown secret", &fantasy.Error{Kind: fantasy.ErrUnknown, Message: "arn:aws:secret"}, 500, "api_error", "upstream request failed"},
 		{"plain", errors.New("dial tcp 10.1.2.3:443: connection refused"), 500, "api_error", "upstream request failed"},
 		{"credentials in a cause", &fantasy.Error{Kind: fantasy.ErrTransient, Cause: errors.New("Post https://user:secret@example.test/v1: timeout")}, 500, "api_error", "upstream request failed"},
 		{"deadline", context.DeadlineExceeded, 408, "timeout_error", "upstream request timed out"},
@@ -343,7 +352,7 @@ func TestEncodeErrorUpstreamStatus(t *testing.T) {
 		msg    string
 		kind   fantasy.ErrorKind
 	}{
-		{"forbidden", &fantasy.Error{Kind: fantasy.ErrAuth, Status: 403, Message: "nope"}, 403, "permission_error", "nope", fantasy.ErrAuth},
+		{"forbidden", &fantasy.Error{Kind: fantasy.ErrAuth, Status: 403, Message: "nope"}, 403, "permission_error", "permission error", fantasy.ErrAuth},
 		{"body too large", &fantasy.Error{Kind: fantasy.ErrContextOverflow, Status: 413}, 413, "request_too_large", "request is too large", fantasy.ErrContextOverflow},
 		{"prompt too long", &fantasy.Error{Kind: fantasy.ErrContextOverflow, Status: 400}, 400, "invalid_request_error", "prompt is too long", fantasy.ErrContextOverflow},
 		{"canceled", fmt.Errorf("ctx: %w", context.Canceled), 499, "timeout_error", "request canceled", fantasy.ErrTransient},

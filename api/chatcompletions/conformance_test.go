@@ -6,11 +6,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"charm.land/fantasy/v2/internal/jsonr"
 )
 
-// TestScannerIntegers: an integer field takes an int64 or null and nothing
-// else. A string, fraction, exponent or overflow used to read as 0 (or a
-// truncated fraction), which merged "index":"1" into choice 0 silently.
+// TestScannerIntegers: an integer field takes an int64, written plainly or
+// as a float of the same value, or null, and nothing else. A string,
+// fraction or overflow used to read as 0 (or a truncated fraction), which
+// merged "index":"1" into choice 0 silently.
 func TestScannerIntegers(t *testing.T) {
 	good := map[string]int64{
 		`0`:                    0,
@@ -38,8 +41,25 @@ func TestScannerIntegers(t *testing.T) {
 			t.Errorf("%s: reference %v %v", in, ref.Usage, err)
 		}
 	}
+	// Floats that are integers: some proxies send token counts so, and the
+	// other APIs read them (jsonr.Int). Reflective decoding does not.
+	for in, want := range map[string]int64{
+		`1.0`: 1, `10.0`: 10, `1e3`: 1000, `1E3`: 1000, `1e-0`: 1, `-2.0`: -2, `1.5e1`: 15, `0.0`: 0,
+		`9007199254740993.0`: 1<<53 + 1, // exact, not through a float64
+	} {
+		var d ChunkDecoder
+		var c Chunk
+		doc := `{"choices":[{"index":` + in + `}],"usage":{"prompt_tokens":` + in + `}}`
+		if err := d.Decode([]byte(doc), &c); err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		if c.Usage.PromptTokens != want || int64(c.Choices[0].Index) != want {
+			t.Errorf("%s decoded as %d and %d, want %d", in, c.Usage.PromptTokens, c.Choices[0].Index, want)
+		}
+	}
 	for _, in := range []string{
-		`"1"`, `""`, `1.5`, `1.0`, `1e3`, `1E3`, `1e-0`, `-1.5`, `true`, `false`, `{}`, `[]`, `[1]`,
+		`"1"`, `""`, `1.5`, `15e-1`, `1e30`, `9223372036854775808.0`, `-1.5`, `true`, `false`, `{}`, `[]`, `[1]`,
 		`9223372036854775808`, `-9223372036854775809`, `10000000000000000000`, `99999999999999999999`, `18446744073709551616`,
 	} {
 		for _, doc := range []string{
@@ -161,5 +181,37 @@ func TestDepthLimitIsIntentional(t *testing.T) {
 	_, _, err := collect("data: " + nest(maxDepth) + "\n\n")
 	if !errors.Is(err, errDepth) {
 		t.Errorf("stream at depth %d: %v", maxDepth+1, err)
+	}
+}
+
+// TestScannerWholeFloats: the scanner reads the same numbers as integers as
+// jsonr.Int, which the other APIs use.
+func TestScannerWholeFloats(t *testing.T) {
+	accepted := 0
+	for _, mant := range []string{
+		"0", "1", "9", "10", "25", "100", "1200", "123456789", "9007199254740993",
+		"922337203685477580", "9223372036854775807", "9223372036854775808", "9223372036854775809",
+		"18446744073709551615", "18446744073709551616", "100000000000000000000000", "123456789012345678901234567890",
+	} {
+		for _, frac := range []string{"", ".0", ".000", ".5", ".50", ".25", ".807", ".0000000001", ".00000000000000000000000"} {
+			for _, exp := range []string{"", "e0", "e1", "E+2", "e3", "e-0", "e-1", "e-2", "e10", "e18", "e19", "e-23", "e99999999999999999999", "e-99999999999999999999"} {
+				for _, sign := range []string{"", "-"} {
+					in := sign + mant + frac + exp
+					want, wantErr := jsonr.Int(jsontext.NewDecoder(strings.NewReader(in)), API)
+					var s scanner
+					s.reset([]byte(in))
+					got := s.int()
+					if (s.err != nil) != (wantErr != nil) || s.err == nil && got != want {
+						t.Errorf("%s: scanner %d, %v; jsonr %d, %v", in, got, s.err, want, wantErr)
+					}
+					if s.err == nil {
+						accepted++
+					}
+				}
+			}
+		}
+	}
+	if accepted < 500 {
+		t.Errorf("only %d spellings accepted: the comparison covers too little", accepted)
 	}
 }

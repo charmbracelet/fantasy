@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -26,9 +27,10 @@ func EncodeResponse(resp *fantasy.Response) ([]byte, error) {
 	return EncodeResponseWith(resp, StreamOptions{})
 }
 
-// EncodeResponseWith is EncodeResponse with server options: Created sets the
-// response's created timestamp (zero means now), and UsageExtra writes extra
-// members into the usage object.
+// EncodeResponseWith is EncodeResponse with server options, which mean what
+// they do for a stream: ID and Model replace the response's own, Created sets
+// its created timestamp (zero means now), and UsageExtra, or the result of
+// UsageExtraFunc when set, writes extra members into the usage object.
 func EncodeResponseWith(resp *fantasy.Response, opts StreamOptions) ([]byte, error) {
 	if resp == nil {
 		return nil, invalid("response", "response must not be nil")
@@ -62,10 +64,10 @@ func EncodeResponseWith(resp *fantasy.Response, opts StreamOptions) ([]byte, err
 	message := Message{Role: RoleAssistant, Content: TextContent(text.String()), ReasoningContent: reasoning.String(), ToolCalls: calls}
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 256+text.Len()+reasoning.Len())}}
 	o := e.Object(nil)
-	o.StrAlways("id", servercodec.NewID("chatcmpl-", resp.Info.ID, false))
+	o.StrAlways("id", servercodec.NewID("chatcmpl-", cmp.Or(opts.ID, resp.Info.ID), false))
 	o.Str("object", "chat.completion")
 	o.Int("created", serverCreated(opts.Created))
-	o.Str("model", resp.Info.Model)
+	o.Str("model", cmp.Or(opts.Model, resp.Info.Model))
 	if o.Name("choices") {
 		e.List(1, func(int) {
 			co := e.Object(nil)
@@ -77,9 +79,13 @@ func EncodeResponseWith(resp *fantasy.Response, opts StreamOptions) ([]byte, err
 			co.End()
 		})
 	}
-	if (!resp.Usage.IsZero() || len(opts.UsageExtra) > 0) && o.Name("usage") {
+	extra := opts.UsageExtra
+	if opts.UsageExtraFunc != nil {
+		extra = opts.UsageExtraFunc(resp.Usage)
+	}
+	if (!resp.Usage.IsZero() || len(extra) > 0) && o.Name("usage") {
 		u := serverUsage(resp.Usage)
-		u.Extra = opts.UsageExtra
+		u.Extra = extra
 		e.serverUsage(&u)
 	}
 	o.End()
@@ -87,7 +93,10 @@ func EncodeResponseWith(resp *fantasy.Response, opts StreamOptions) ([]byte, err
 }
 
 // EncodeError returns an OpenAI error response and the HTTP status implied by
-// fantasy.KindOf. It preserves message, code and param from a fantasy.Error.
+// fantasy.KindOf. It preserves code and param from a fantasy.Error, and its
+// message only for a kind about the client's own request
+// (wire.PublicMessage); other messages may name the gateway's account or
+// upstream and are replaced by a generic one.
 func EncodeError(err error) (body []byte, status int, err2 error) {
 	wire, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(wire.Message))}}

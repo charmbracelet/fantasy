@@ -282,6 +282,14 @@ func providerExtra(p *fantasy.Provider) map[string]jsontext.Value {
 	return extra
 }
 
+// ownProvider reports whether p is a provider part this API made, the only
+// kind it takes back.
+//
+//go:noinline // not hot; inlined copies cost binary size
+func ownProvider(p *fantasy.Part) bool {
+	return p.Kind == fantasy.PartProvider && p.Provider != nil && p.Provider.From(API, "")
+}
+
 func (c *converter) user(m *fantasy.Message) error {
 	simple := len(m.Parts) == 1 && m.Parts[0].Kind == fantasy.PartText
 	if simple {
@@ -313,8 +321,10 @@ func (c *converter) user(m *fantasy.Message) error {
 			}
 		case fantasy.PartProvider:
 			// Unknown parts kept by DecodeRequest (audio, file, unknown
-			// types) replay verbatim.
-			if p.Provider != nil {
+			// types) replay verbatim, but only this API's own: another
+			// API's provider block has no OpenAI shape and must not be
+			// forwarded as a content part or tool call.
+			if ownProvider(p) {
 				parts = append(parts, ContentPart{Type: p.Provider.Type, Extra: providerExtra(p.Provider)})
 				from = append(from, i)
 			}
@@ -362,8 +372,9 @@ func (c *converter) assistant(m *fantasy.Message) error {
 			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Type: "function", Function: FunctionCall{Name: tc.Name, Arguments: wireArguments(tc)}})
 		case fantasy.PartProvider:
 			// Non-function calls kept by DecodeRequest replay verbatim;
-			// the always-emitted empty function member is deleted.
-			if p.Provider != nil {
+			// the always-emitted empty function member is deleted. Another
+			// API's provider block is not ours to replay as a tool call.
+			if ownProvider(p) {
 				extra := providerExtra(p.Provider)
 				extra["function"] = nil
 				out.ToolCalls = append(out.ToolCalls, ToolCall{Type: p.Provider.Type, Extra: extra})
@@ -383,7 +394,9 @@ func (c *converter) assistant(m *fantasy.Message) error {
 		switch {
 		case p.Kind == fantasy.PartText && c.hook != nil:
 			c.hookPart(p, &out, &out.Extra)
-		case p.Kind == fantasy.PartToolCall && p.ToolCall != nil:
+		case p.Kind == fantasy.PartToolCall && p.ToolCall != nil, ownProvider(p):
+			// A provider part kept above fills a tool call slot too: not
+			// counting it would give the hook the Extra of the call before.
 			if c.hook != nil {
 				c.hookPart(p, &out, &out.ToolCalls[calls].Extra)
 			}

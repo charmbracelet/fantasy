@@ -9,6 +9,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/internal/servercodec"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // EncodeResponse encodes a collected fantasy response as one Converse reply:
@@ -97,9 +98,10 @@ type serverErr struct {
 }
 
 // EncodeError returns a Converse error body and the HTTP status implied by
-// fantasy.KindOf. The message of a *fantasy.Error is the provider's own text
-// and is kept; any other error text (dial addresses, URLs with credentials,
-// causes) stays inside the gateway. The AWS exception in __type is the one
+// fantasy.KindOf. The message of a *fantasy.Error is kept only for a kind
+// about the client's own request (wire.PublicMessage); any other error text
+// (ARNs, account and upstream details, dial addresses, URLs with
+// credentials, causes) stays inside the gateway. The AWS exception in __type is the one
 // the Bedrock adapter classifies back to the same kind where one exists.
 //
 // The envelope is shaped so that the Bedrock client reads the error back as
@@ -136,7 +138,7 @@ func serverError(err error) (serverErr, int) {
 	d := serverErr{}
 	var fe *fantasy.Error
 	if errors.As(err, &fe) && fe != nil {
-		d.Message = fe.Message
+		d.Message = wire.PublicMessage(kind, fe)
 	}
 	status := 500
 	d.Type = "internalServerException"

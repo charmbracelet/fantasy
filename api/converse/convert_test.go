@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -370,5 +371,71 @@ func TestEffortScale(t *testing.T) {
 		if got := strconv.Itoa(effortBudget(e)) + " " + effortLevel(e); got != w {
 			t.Errorf("effort %d: %v, want %v", e, got, w)
 		}
+	}
+}
+
+// TestConvertHistoryManyToolNames: a history that names tools in every
+// turn declares each once, in order (a set, not a scan per name).
+func TestConvertHistoryManyToolNames(t *testing.T) {
+	const n = 1000
+	parts := make([]fantasy.Part, 0, n)
+	for i := 0; i < n; i++ {
+		parts = append(parts, fantasy.ToolCallPart(fantasy.ToolCall{ID: "c" + strconv.Itoa(i), Name: "tool" + strconv.Itoa(i%10), Input: jsontext.Value(`{}`)}))
+	}
+	got := convert(t, &fantasy.Request{Model: "us.amazon.nova-pro-v1:0", Messages: []fantasy.Message{{Role: fantasy.RoleAssistant, Parts: parts}}})
+	_, cfg, _ := strings.Cut(got, `"toolConfig":`)
+	if cfg == "" {
+		t.Fatalf("no toolConfig: %s", got)
+	}
+	prev := -1
+	for i := 0; i < 10; i++ {
+		name := `"name":"tool` + strconv.Itoa(i) + `"`
+		if c := strings.Count(cfg, name); c != 1 {
+			t.Fatalf("tool%d declared %d times in %s", i, c, cfg)
+		}
+		at := strings.Index(cfg, name)
+		if at < prev {
+			t.Fatalf("tool%d declared out of order: %s", i, cfg)
+		}
+		prev = at
+	}
+}
+
+// quadratic reports whether run, given 8 times the size n, takes near 64
+// times as long rather than near 8. A busy machine can make any one timing
+// look bad, so only a ratio that holds over many tries counts.
+func quadratic(n int, run func(n int) func()) bool {
+	timed := func(f func()) time.Duration {
+		start := time.Now()
+		f()
+		return time.Since(start)
+	}
+	small, large := run(n), run(8*n)
+	a, b := timed(small), timed(large)
+	for range 20 {
+		if b < 30*a {
+			return false
+		}
+		a, b = min(a, timed(small)), min(b, timed(large))
+	}
+	return b >= 30*a
+}
+
+// TestToolNamesScale: noting the distinct tools of a history costs their
+// number, not the square of it.
+func TestToolNamesScale(t *testing.T) {
+	if quadratic(1500, func(n int) func() {
+		names := make([]string, n)
+		for i := range names {
+			names[i] = fmt.Sprintf("tool_name_%06d", i)
+		}
+		return func() {
+			var c converter
+			for _, name := range names {
+				c.tool(name)
+			}
+		}
+	}) {
+		t.Error("the time grows with the square of the number of tools")
 	}
 }

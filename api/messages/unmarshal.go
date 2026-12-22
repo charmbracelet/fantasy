@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"fmt"
+	"strconv"
 
 	"charm.land/fantasy/v2/internal/jsonr"
 )
@@ -20,8 +21,24 @@ func (r *Response) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	return r.decode(d, &s, true, false)
 }
 
+// maxContentNesting bounds how deep a content block may nest another
+// content inside itself. The API nests one level (a tool_result's
+// content); anything deeper is a hostile or broken body and refused
+// instead of decoded recursively without limit.
+const maxContentNesting = 4
+
 // UnmarshalJSONFrom accepts a string as one text block.
 func (c *Content) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	return c.decodeContent(d, 0)
+}
+
+// decodeContent reads a Content at nesting depth: 0 at a message's
+// content, 1 inside a tool_result, and so on. Deeper than
+// maxContentNesting is refused with ErrInvalidRequest.
+func (c *Content) decodeContent(d *jsontext.Decoder, depth int) error {
+	if depth > maxContentNesting {
+		return invalid("content", "content may not nest deeper than "+strconv.Itoa(maxContentNesting)+" levels")
+	}
 	switch d.PeekKind() {
 	case '"':
 		var s []byte
@@ -41,7 +58,7 @@ func (c *Content) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	blocks := Content{}
 	for d.PeekKind() != ']' {
 		var b ContentBlock
-		if err := b.UnmarshalJSONFrom(d); err != nil {
+		if err := b.decodeBlock(d, depth); err != nil {
 			return err
 		}
 		blocks = append(blocks, b)
@@ -54,6 +71,12 @@ func (c *Content) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 // UnmarshalJSONFrom decodes a block with the same opaque rule as the
 // stream: unmodeled types keep their JSON in Raw. null is a zero block.
 func (b *ContentBlock) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	return b.decodeBlock(d, 0)
+}
+
+// decodeBlock reads one block of a Content at nesting depth (see
+// decodeContent).
+func (b *ContentBlock) decodeBlock(d *jsontext.Decoder, depth int) error {
 	v, err := d.ReadValue()
 	if err != nil {
 		return err
@@ -65,12 +88,12 @@ func (b *ContentBlock) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	if v.Kind() != '{' {
 		return fmt.Errorf("messages: content block must be an object, got %s", v.Kind())
 	}
-	return b.split(v, true)
+	return b.split(v, true, depth)
 }
 
 // coldMember decodes the block members only whole replies and requests
 // carry; unknown ones go to Extra.
-func (b *ContentBlock) coldMember(d *jsontext.Decoder, s *[]byte, name []byte) (err error) {
+func (b *ContentBlock) coldMember(d *jsontext.Decoder, s *[]byte, name []byte, depth int) (err error) {
 	switch string(name) {
 	case "source":
 		if d.PeekKind() == 'n' {
@@ -87,7 +110,7 @@ func (b *ContentBlock) coldMember(d *jsontext.Decoder, s *[]byte, name []byte) (
 	case "tool_use_id":
 		b.ToolUseID, err = jsonr.String(d, s, API)
 	case "content":
-		err = b.Content.UnmarshalJSONFrom(d)
+		err = b.Content.decodeContent(d, depth+1)
 	case "is_error":
 		b.IsError, err = jsonr.Bool(d, API)
 	case "cache_control":

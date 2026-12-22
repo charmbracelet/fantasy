@@ -459,8 +459,18 @@ func (e *StreamEncoder) writeChunk(b []byte) error {
 	return err
 }
 
-// wrote records a failed write as a failed stream.
+// wrote flushes what was just written, so that a client gets every chunk as
+// it is made, and records a failed write or flush as a failed stream. The
+// sse.Writer flushes a plain Flush() writer itself; nothing else flushes one
+// under the array framing.
 func (e *StreamEncoder) wrote(err error) error {
+	switch {
+	case err != nil:
+	case e.opts.AltSSE:
+		err = e.flush.AfterEvent()
+	default:
+		err = e.flush.Flush()
+	}
 	if err != nil {
 		e.state = servercodec.Failed
 	}

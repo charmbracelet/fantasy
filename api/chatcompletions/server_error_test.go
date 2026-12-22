@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"charm.land/fantasy/v2"
@@ -15,19 +16,20 @@ func TestEncodeErrorKinds(t *testing.T) {
 		kind   fantasy.ErrorKind
 		status int
 		typ    string
+		msg    string // the message the wire carries; "" keeps the provider's
 	}{
-		{fantasy.ErrUnknown, 500, "server_error"},
-		{fantasy.ErrAuth, 401, "authentication_error"},
-		{fantasy.ErrRateLimit, 429, "rate_limit_exceeded"},
-		{fantasy.ErrQuota, 429, "insufficient_quota"},
-		{fantasy.ErrOverloaded, 503, "overloaded_error"},
-		{fantasy.ErrTransient, 500, "server_error"},
-		{fantasy.ErrContextOverflow, 400, "context_length_exceeded"},
-		{fantasy.ErrInvalidRequest, 400, "invalid_request_error"},
-		{fantasy.ErrNotFound, 404, "not_found_error"},
-		{fantasy.ErrContentFilter, 400, "content_filter"},
-		{fantasy.ErrReasoningRejected, 400, "reasoning_rejected"},
-		{fantasy.ErrCanceled, 499, "canceled"},
+		{fantasy.ErrUnknown, 500, "server_error", "upstream request failed"},
+		{fantasy.ErrAuth, 401, "authentication_error", "authentication error"},
+		{fantasy.ErrRateLimit, 429, "rate_limit_exceeded", ""},
+		{fantasy.ErrQuota, 429, "insufficient_quota", "insufficient quota"},
+		{fantasy.ErrOverloaded, 503, "overloaded_error", "overloaded error"},
+		{fantasy.ErrTransient, 500, "server_error", "upstream request failed"},
+		{fantasy.ErrContextOverflow, 400, "context_length_exceeded", ""},
+		{fantasy.ErrInvalidRequest, 400, "invalid_request_error", ""},
+		{fantasy.ErrNotFound, 404, "not_found_error", "not found error"},
+		{fantasy.ErrContentFilter, 400, "content_filter", ""},
+		{fantasy.ErrReasoningRejected, 400, "reasoning_rejected", ""},
+		{fantasy.ErrCanceled, 499, "canceled", "canceled"},
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
 			err := fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\"", Param: "model"})
@@ -35,8 +37,12 @@ func TestEncodeErrorKinds(t *testing.T) {
 			if encErr != nil || status != tc.status {
 				t.Fatalf("EncodeError = status %d, error %v", status, encErr)
 			}
+			want := tc.msg
+			if want == "" {
+				want = `bad "thing"`
+			}
 			wire, ok := parseErrorBody(body)
-			if !ok || wire.Message != `bad "thing"` || wire.Param != "model" || wire.Type != tc.typ {
+			if !ok || wire.Message != want || wire.Param != "model" || wire.Type != tc.typ {
 				t.Fatalf("body %s parsed as %+v, %v", body, wire, ok)
 			}
 			classified := chunkError(&wire, body)
@@ -81,7 +87,11 @@ func TestEncodeErrorRedactsInternalErrors(t *testing.T) {
 		{"dial", errors.New("dial tcp 10.1.2.3:443: connection refused"), 500, "server_error", "upstream request failed"},
 		{"credentials", errors.New("Post https://user:secret@example.test/v1: timeout"), 500, "server_error", "upstream request failed"},
 		{"cause", &fantasy.Error{Kind: fantasy.ErrTransient, Cause: errors.New("dial tcp 10.1.2.3:443")}, 500, "server_error", "upstream request failed"},
-		{"provider", &fantasy.Error{Kind: fantasy.ErrUnknown, Message: "upstream provider said no"}, 500, "server_error", "upstream provider said no"},
+		{"provider", &fantasy.Error{Kind: fantasy.ErrUnknown, Message: "upstream provider said no"}, 500, "server_error", "upstream request failed"},
+		{"auth", &fantasy.Error{Kind: fantasy.ErrAuth, Message: "The security token included in the request is invalid (AKIAIOSFODNN7EXAMPLE)"}, 401, "authentication_error", "authentication error"},
+		{"quota", &fantasy.Error{Kind: fantasy.ErrQuota, Message: "You exceeded your current quota, org-secret-123"}, 429, "insufficient_quota", "insufficient quota"},
+		{"overloaded", &fantasy.Error{Kind: fantasy.ErrOverloaded, Message: "arn:aws:bedrock:us-east-1:123456789012:model secret overloaded"}, 503, "overloaded_error", "overloaded error"},
+		{"transient", &fantasy.Error{Kind: fantasy.ErrTransient, Message: "<html>proxy secret</html>"}, 500, "server_error", "upstream request failed"},
 		{"deadline", context.DeadlineExceeded, 504, "server_error", "upstream request failed"},
 		{"wrapped-deadline", fmt.Errorf("read: %w", context.DeadlineExceeded), 504, "server_error", "upstream request failed"},
 		{"canceled", context.Canceled, 499, "canceled", "canceled"},
@@ -94,6 +104,9 @@ func TestEncodeErrorRedactsInternalErrors(t *testing.T) {
 			wire, ok := parseErrorBody(body)
 			if !ok || wire.Message != tc.msg || wire.Type != tc.typ {
 				t.Fatalf("body %s parsed as %+v, %v", body, wire, ok)
+			}
+			if strings.Contains(string(body), "secret") || strings.Contains(string(body), "AKIA") || strings.Contains(string(body), "arn:aws") {
+				t.Fatalf("internal error text reached the client: %s", body)
 			}
 		})
 	}

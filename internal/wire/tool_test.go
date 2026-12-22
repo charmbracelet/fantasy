@@ -70,6 +70,8 @@ func TestFinishToolCall(t *testing.T) {
 	}{
 		{"object", `{"a":1}`, false, `{"a":1}`, false},
 		{"empty", ``, false, `{}`, false},
+		{"blank", " \n\t", false, `{}`, false},
+		{"cut blank", ` `, true, `" "`, true},
 		{"malformed", `{"a":`, false, `"{\"a\":"`, true},
 		{"cut object", `{"a":1}`, true, `"{\"a\":1}"`, true},
 		{"cut empty", ``, true, `""`, true},

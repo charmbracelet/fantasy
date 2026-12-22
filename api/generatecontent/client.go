@@ -80,9 +80,38 @@ func New(apiKey string) *Client {
 	return &Client{Transport: transport.Client{BaseURL: DefaultBaseURL, Auth: transport.Header("x-goog-api-key", apiKey)}}
 }
 
+// checkModel refuses a model name that could inject into the request path
+// or query. Path splices model into the URL path, so a name carrying a
+// separator, percent-escape, dot segment or control byte is refused with
+// ErrInvalidRequest naming model rather than sent.
+func checkModel(model string) error {
+	if model == "" {
+		return invalid("model", "a model is required")
+	}
+	for i := 0; i < len(model); i++ {
+		switch c := model[i]; {
+		case c < 0x20 || c == 0x7f:
+			return invalid("model", "a model must not contain control bytes")
+		case c == '?' || c == '#' || c == '%' || c == ':' || c == '\\':
+			return invalid("model", "a model must not contain URL separators or escapes")
+		}
+	}
+	for _, seg := range strings.Split(model, "/") {
+		if seg == "." || seg == ".." {
+			return invalid("model", "a model must not contain . or .. path segments")
+		}
+	}
+	return nil
+}
+
 // Path is the streaming path for model. A bare id goes under models/; a
-// resource name (tunedModels/x, models/x) is used as given.
+// resource name (tunedModels/x, models/x) is used as given. A model that
+// could alter the path or query yields ""; send refuses it first with
+// ErrInvalidRequest.
 func Path(model string) string {
+	if checkModel(model) != nil {
+		return ""
+	}
 	if !strings.Contains(model, "/") {
 		model = "models/" + model
 	}
@@ -129,8 +158,8 @@ func (c *Client) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fan
 }
 
 func (c *Client) send(ctx context.Context, req *fantasy.Request) (*http.Response, error) {
-	if req.Model == "" {
-		return nil, invalid("model", "a model is required")
+	if err := checkModel(req.Model); err != nil {
+		return nil, err
 	}
 	w, err := NewRequest(req, &c.Options)
 	if err != nil {

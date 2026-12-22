@@ -3,6 +3,7 @@ package responses
 import (
 	"bytes"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -277,7 +278,7 @@ func TestServerStreamFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	wire := out.String()
-	if !strings.Contains(wire, `"type":"response.failed"`) || !strings.Contains(wire, `"message":"Overloaded"`) || strings.Contains(wire, "response.completed") {
+	if !strings.Contains(wire, `"type":"response.failed"`) || !strings.Contains(wire, `"message":"overloaded error"`) || strings.Contains(wire, "response.completed") {
 		t.Errorf("error stream:\n%s", wire)
 	}
 	// The failed state is sticky: nothing more is written.
@@ -499,5 +500,89 @@ func TestServerStreamKeepaliveBeforeStart(t *testing.T) {
 	}
 	if !strings.Contains(out.String()[before:], ": keepalive") {
 		t.Fatalf("keepalive after Start not written:\n%s", out.String()[before:])
+	}
+}
+
+// errFlushWriter flushes with an error result, which sse.Writer does not
+// call: the encoder has to.
+type errFlushWriter struct {
+	bytes.Buffer
+	flushes int
+	err     error
+}
+
+func (w *errFlushWriter) Flush() error { w.flushes++; return w.err }
+
+// TestServerStreamKeepaliveFlushed: a keepalive left in a buffer keeps no
+// connection alive.
+func TestServerStreamKeepaliveFlushed(t *testing.T) {
+	w := new(errFlushWriter)
+	e := NewStreamEncoder(w, StreamOptions{})
+	if err := e.Start(fantasy.ResponseInfo{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	before := w.flushes
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); err != nil {
+		t.Fatal(err)
+	}
+	if w.flushes != before+1 {
+		t.Errorf("keepalive flushed %d times, want 1", w.flushes-before)
+	}
+	w.err = io.ErrClosedPipe
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventKeepalive}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("failed flush of a keepalive: %v", err)
+	}
+}
+
+// TestServerStreamInvalidUTF8NotResent: invalid bytes go out as U+FFFD,
+// longer than what they replace. Counting the raw bytes made the part's end
+// resend the tail of what the deltas had already sent.
+func TestServerStreamInvalidUTF8NotResent(t *testing.T) {
+	const raw, want = "{\"a\":\"x\xff\xfey\"}", "{\"a\":\"x\ufffd\ufffdy\"}"
+	for name, tc := range map[string]struct {
+		start, end fantasy.Part
+		kind       fantasy.EventKind
+		typ        string
+	}{
+		"arguments": {
+			fantasy.ToolCallPart(fantasy.ToolCall{ID: "c", Name: "f"}),
+			fantasy.ToolCallPart(fantasy.ToolCall{ID: "c", Name: "f", Input: jsontext.Value(raw)}),
+			fantasy.EventToolInputDelta, EventArgumentsDelta,
+		},
+		"text": {fantasy.Part{Kind: fantasy.PartText}, fantasy.TextPart(raw), fantasy.EventTextDelta, EventTextDelta},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			e := NewStreamEncoder(&out, StreamOptions{})
+			for _, ev := range []fantasy.Event{
+				{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}},
+				{Kind: fantasy.EventPartStart, Part: &tc.start},
+				{Kind: tc.kind, Delta: raw[:7]},
+				{Kind: tc.kind, Delta: raw[7:]},
+				{Kind: fantasy.EventPartEnd, Part: &tc.end},
+				{Kind: fantasy.EventFinish, Finish: fantasy.FinishStop},
+			} {
+				if err := streamEvent(e, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got strings.Builder
+			for _, line := range strings.Split(out.String(), "\n") {
+				data, ok := strings.CutPrefix(line, "data: ")
+				if !ok || !strings.Contains(data, `"type":"`+tc.typ+`"`) {
+					continue
+				}
+				var ev struct {
+					Delta string `json:"delta"`
+				}
+				if err := json.Unmarshal([]byte(data), &ev); err != nil {
+					t.Fatal(err)
+				}
+				got.WriteString(ev.Delta)
+			}
+			if got.String() != want {
+				t.Errorf("deltas joined to %q, want %q", got.String(), want)
+			}
+		})
 	}
 }

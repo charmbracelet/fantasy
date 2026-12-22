@@ -9,6 +9,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/internal/servercodec"
+	"charm.land/fantasy/v2/internal/wire"
 )
 
 // EncodeResponse encodes a collected fantasy response as one Response
@@ -193,9 +194,10 @@ func (e *enc) serverUsage(u *Usage) {
 }
 
 // EncodeError returns an OpenAI error body and the HTTP status implied by
-// fantasy.KindOf. The message, code and param of a *fantasy.Error are the
-// provider's own text and are kept; any other error text (dial addresses,
-// URLs with credentials, causes) stays inside the gateway.
+// fantasy.KindOf. The code and param of a *fantasy.Error are kept, and its
+// message only for a kind about the client's own request
+// (wire.PublicMessage); any other error text (account and upstream details,
+// dial addresses, URLs with credentials, causes) stays inside the gateway.
 func EncodeError(err error) (body []byte, status int, err2 error) {
 	d, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(d.Message))}}
@@ -222,7 +224,7 @@ func serverError(err error) (ErrorBody, int) {
 	body := ErrorBody{}
 	var fe *fantasy.Error
 	if errors.As(err, &fe) && fe != nil {
-		body.Message, body.Code, body.Param = fe.Message, fe.Code, fe.Param
+		body.Message, body.Code, body.Param = wire.PublicMessage(kind, fe), fe.Code, fe.Param
 	}
 	code := "server_error"
 	status := 500

@@ -438,10 +438,11 @@ func (s *scanner) scalar() string {
 	return ""
 }
 
-// int reads an int64, or null as 0. Anything else (a string, a fraction,
-// an exponent, a value past int64) fails the scan, as it does in a
-// reflective decode: reading "index":"1" as 0 would merge choice 1 into
-// choice 0 without a word. Servers are not known to send these.
+// int reads an int64, or null as 0. A number written as a float counts when
+// it is exactly an integer (10.0, 1e3), as in the other APIs (jsonr.Int):
+// some compatible proxies send token counts that way. Anything else (a
+// string, 1.5, a value past int64) fails the scan: reading "index":"1" as 0
+// would merge choice 1 into choice 0 without a word.
 func (s *scanner) int() int64 {
 	c := s.peek()
 	if c == 'n' {
@@ -457,32 +458,73 @@ func (s *scanner) int() int64 {
 	if s.err != nil {
 		return 0
 	}
+	n, ok := whole(raw)
+	if !ok {
+		s.fail(errInteger)
+		return 0
+	}
+	return n
+}
+
+// whole is the value of raw, a valid JSON number, when it is exactly an
+// int64. It works on the digits, as a float64 rounds counts above 2^53. It
+// repeats jsonr.Int, which would link jsontext's decoder into every client
+// (10 KiB); TestScannerWholeFloats holds the two together.
+func whole(raw []byte) (int64, bool) {
 	neg := raw[0] == '-'
 	if neg {
 		raw = raw[1:]
 	}
-	if len(raw) > 19 { // no leading zeros, so 20 digits is past uint64
-		s.fail(errInteger)
-		return 0
-	}
-	var n uint64
-	for _, c := range raw {
-		if c < '0' || c > '9' { // '.', 'e', 'E'
-			s.fail(errInteger)
-			return 0
+	var n uint64 // the digits so far, less the trailing zeros
+	zeros, exp, frac := 0, 0, false
+	for i, c := range raw {
+		if c == '.' {
+			frac = true
+			continue
 		}
-		n = n*10 + uint64(c-'0')
+		if c|0x20 == 'e' {
+			e, sign := 0, 1
+			for _, c := range raw[i+1:] {
+				if c == '-' {
+					sign = -1
+				} else if c != '+' && e < 1<<30 { // no larger one fits an int64
+					e = e*10 + int(c-'0')
+				}
+			}
+			exp += sign * e
+			break
+		}
+		if frac {
+			exp--
+		}
+		zeros++
+		if c != '0' {
+			if n = scale(n, zeros); n < 1<<64-10 { // else it stays past int64
+				n += uint64(c - '0')
+			}
+			zeros = 0
+		}
 	}
+	exp += zeros
+	if n == 0 {
+		return 0, true
+	}
+	n = scale(n, exp)
 	if neg {
-		if n > 1<<63 {
-			s.fail(errInteger)
-			return 0
+		return -int64(n), exp >= 0 && n <= 1<<63
+	}
+	return int64(n), exp >= 0 && n < 1<<63
+}
+
+// scale is n * 10^e, or the largest uint64 when that does not fit.
+//
+//go:noinline // inlined copies cost binary size
+func scale(n uint64, e int) uint64 {
+	for ; e > 0 && n > 0; e-- {
+		if n > (1<<64-1)/10 {
+			return 1<<64 - 1
 		}
-		return -int64(n)
+		n *= 10
 	}
-	if n > 1<<63-1 {
-		s.fail(errInteger)
-		return 0
-	}
-	return int64(n)
+	return n
 }

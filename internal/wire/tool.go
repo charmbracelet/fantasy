@@ -12,18 +12,30 @@ import (
 // stop reason that says so), which makes it Invalid whatever the text
 // looks like; so does text that is not valid JSON. An Invalid call keeps
 // its text as a JSON string, so a truncated call never looks like a valid
-// {} one and nothing runs it as an object. No arguments at all mean {}.
+// {} one and nothing runs it as an object. No arguments, or only white
+// space, mean {}.
 //
 // args is moved into the call, not copied: the caller must not reuse it.
 func FinishToolCall(tc *fantasy.ToolCall, args []byte, cut bool) {
 	tc.Input = args
 	switch {
-	case cut || len(args) > 0 && !jsontext.Value(args).IsValid():
+	case !cut && blank(args):
+		tc.Input = jsontext.Value("{}")
+	case cut || !jsontext.Value(args).IsValid():
 		tc.Input, _ = jsontext.AppendQuote(nil, args)
 		tc.Invalid = true
-	case len(args) == 0:
-		tc.Input = jsontext.Value("{}")
 	}
+}
+
+// blank reports whether b holds nothing but JSON white space. It is a loop
+// because bytes.TrimSpace links Unicode tables into every client.
+func blank(b []byte) bool {
+	for _, c := range b {
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			return false
+		}
+	}
+	return true
 }
 
 // InvalidToolInput marks a call whose input is not the object the API

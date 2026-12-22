@@ -226,11 +226,20 @@ func (n *node) relaxIn(g refGraph, owner string, root bool) bool {
 	if req == nil || props == nil || req.kind != '[' || props.kind != '{' {
 		return changed
 	}
+	// Properties looked up by name, not a linear get per required name: a
+	// schema with many properties must not cost the square of their count.
+	// The first member of a repeated name wins, as get did.
+	byName := make(map[string]*node, len(props.keys))
+	for i, k := range props.keys {
+		if _, ok := byName[k]; !ok {
+			byName[k] = props.elems[i]
+		}
+	}
 	kept := req.elems[:0]
 	for _, r := range req.elems {
 		if r.kind == '"' {
 			b, _ := jsontext.AppendUnquote(nil, r.raw)
-			if p := props.get(string(b)); p != nil && g.cyclic(p.nullRef(), owner) {
+			if p := byName[string(b)]; p != nil && g.cyclic(p.nullRef(), owner) {
 				changed = true
 				continue
 			}

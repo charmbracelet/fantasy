@@ -3,7 +3,6 @@ package converse
 import (
 	"encoding/json/jsontext"
 	"maps"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -353,6 +352,7 @@ type converter struct {
 	fam        family
 	toolBlocks bool     // the history has toolUse or toolResult blocks
 	toolNames  []string // distinct tool names in the history, in order
+	toolSet    map[string]struct{}
 	docs       int
 }
 
@@ -447,7 +447,16 @@ func (c *converter) part(blocks []ContentBlock, p *fantasy.Part, role fantasy.Ro
 // tool notes a tool block in the history and the tool it names.
 func (c *converter) tool(name string) {
 	c.toolBlocks = true
-	if name != "" && !slices.Contains(c.toolNames, name) {
+	if name == "" {
+		return
+	}
+	// A set, not a slice scan: a history that names a tool in every turn
+	// must not cost the square of the turns.
+	if c.toolSet == nil {
+		c.toolSet = make(map[string]struct{}, 8)
+	}
+	if _, seen := c.toolSet[name]; !seen {
+		c.toolSet[name] = struct{}{}
 		c.toolNames = append(c.toolNames, name)
 	}
 }

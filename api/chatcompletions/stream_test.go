@@ -241,6 +241,43 @@ func TestStreamCases(t *testing.T) {
 			parts:  []fantasy.PartKind{fantasy.PartToolCall},
 		},
 		{
+			// Cut before the first argument: not a call without arguments.
+			name: "truncated by length before any argument",
+			body: sseBody(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t","function":{"name":"delete_all","arguments":""}}]}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"length"}]}`),
+			finish: fantasy.FinishLength,
+			calls:  []call{{"t", "delete_all", `""`, true}},
+			parts:  []fantasy.PartKind{fantasy.PartToolCall},
+		},
+		{
+			name: "truncated by length after blank arguments",
+			body: sseBody(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t","function":{"name":"n","arguments":" "}}]}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"max_tokens"}]}`),
+			finish: fantasy.FinishLength,
+			calls:  []call{{"t", "n", `" "`, true}},
+			parts:  []fantasy.PartKind{fantasy.PartToolCall},
+		},
+		{
+			// Only the call written last was cut; the first had ended.
+			name: "truncated by length in the second call",
+			body: sseBody(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"n","arguments":"{\"x\":1}"}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"m"}}]}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"length"}]}`),
+			finish: fantasy.FinishLength,
+			calls:  []call{{"a", "n", `{"x":1}`, false}, {"b", "m", `""`, true}},
+			parts:  []fantasy.PartKind{fantasy.PartToolCall, fantasy.PartToolCall},
+		},
+		{
+			// The text after the call is what was cut.
+			name: "truncated by length in text after a call",
+			body: sseBody(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"n"}}]}}]}`,
+				`{"choices":[{"delta":{"content":"and th"}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"length"}]}`),
+			text: "and th", finish: fantasy.FinishLength,
+			calls: []call{{"a", "n", `{}`, false}},
+			parts: []fantasy.PartKind{fantasy.PartToolCall, fantasy.PartText},
+		},
+		{
 			name: "xAI disjoint reasoning tokens are folded into output",
 			body: sseBody(`{"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}`,
 				`{"choices":[],"usage":{"prompt_tokens":288,"completion_tokens":27,"total_tokens":628,"prompt_tokens_details":{"cached_tokens":287},"completion_tokens_details":{"reasoning_tokens":313}}}`),

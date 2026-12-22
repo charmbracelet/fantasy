@@ -377,7 +377,7 @@ func TestServerStreamToolInputSplitUTF8(t *testing.T) {
 		{"part end closes rune", []string{`{"a":"hi`, "\xf0\x9f"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in, invalid := normalizeToolInput(full)
+			in, invalid := normalizeToolInput(full, false)
 			if invalid {
 				t.Fatal("test input is not valid JSON")
 			}

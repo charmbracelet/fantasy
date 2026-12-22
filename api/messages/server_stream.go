@@ -647,10 +647,10 @@ func (e *StreamEncoder) Finish(ev fantasy.Event) error {
 		en.usage(&u, fixed)
 	}
 	o.End()
+	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
 	if err := e.commit(EventMessageDelta, en); err != nil {
 		return err
 	}
-	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
 	en = e.encoder()
 	o = en.Object(nil)
 	o.StrAlways("type", EventMessageStop)

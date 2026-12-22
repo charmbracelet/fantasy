@@ -9,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -681,5 +682,54 @@ func TestRoundTripSignatureEdges(t *testing.T) {
 	defer release()
 	if want := `{"contents":[{"role":"model","parts":[{"text":"","thoughtSignature":"` + sig + `"},{"executableCode":{"code":"1"}}]}]}`; string(body) != want {
 		t.Errorf("\n got %s\nwant %s", body, want)
+	}
+}
+
+// TestStreamUsageAsItArrives: usage is reported with the chunk that carries
+// it, so a stream that fails midway still says what it cost. Unchanged
+// totals are not repeated, and the last ones win.
+func TestStreamUsageAsItArrives(t *testing.T) {
+	const (
+		one  = `{"candidates":[{"content":{"parts":[{"text":"a"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":11}}`
+		same = `{"candidates":[{"content":{"parts":[{"text":"b"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":11}}`
+		two  = `{"candidates":[{"content":{"parts":[{"text":"c"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":7,"totalTokenCount":17}}`
+		stop = `{"candidates":[{"finishReason":"STOP"}]}`
+		bad  = `{"candidates":[{"content":{"parts":[{"text":"d"}]}}],"usageMetadata":{"promptTokenCount":"ten"}}`
+	)
+	for name, tc := range map[string]struct {
+		chunks []string
+		kind   fantasy.ErrorKind // of the error; ignored when fail is false
+		fail   bool
+	}{
+		"finished":            {[]string{one, same, two, stop}, 0, false},
+		"error in the stream": {[]string{one, same, two, `{"error":{"code":500,"message":"Internal error","status":"INTERNAL"}}`}, fantasy.ErrTransient, true},
+		"cut off":             {[]string{one, same, two}, fantasy.ErrTransient, true},
+		"malformed usage":     {[]string{one, same, two, bad, stop}, fantasy.ErrUnknown, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []fantasy.Usage
+			var text strings.Builder
+			var err error
+			for ev, e := range client(t, &server{body: sseBody(tc.chunks...)}).Stream(t.Context(), &fantasy.Request{Model: "m", Messages: []fantasy.Message{fantasy.User("hi")}}) {
+				switch {
+				case e != nil:
+					err = e
+				case ev.Kind == fantasy.EventUsage:
+					got = append(got, *ev.Usage)
+				case ev.Kind == fantasy.EventTextDelta:
+					text.WriteString(ev.Delta)
+				}
+			}
+			want := []fantasy.Usage{{InputTokens: 10, OutputTokens: 1}, {InputTokens: 10, OutputTokens: 7}}
+			if !slices.Equal(got, want) {
+				t.Errorf("usage events %+v, want %+v", got, want)
+			}
+			if (err != nil) != tc.fail || tc.fail && fantasy.KindOf(err) != tc.kind {
+				t.Errorf("error %v", err)
+			}
+			if name == "malformed usage" && text.String() != "abcd" {
+				t.Errorf("malformed usage cut the text short: %q", text.String())
+			}
+		})
 	}
 }

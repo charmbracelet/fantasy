@@ -625,26 +625,31 @@ func TestEncodeErrorKinds(t *testing.T) {
 		kind   fantasy.ErrorKind
 		status int
 		typ    string
+		msg    string // the message the wire carries; "" keeps the provider's
 	}{
-		{fantasy.ErrUnknown, 500, "internalServerException"},
-		{fantasy.ErrAuth, 403, "AccessDeniedException"},
-		{fantasy.ErrRateLimit, 429, "ThrottlingException"},
-		{fantasy.ErrQuota, 429, "ServiceQuotaExceededException"},
-		{fantasy.ErrOverloaded, 503, "ServiceUnavailableException"},
-		{fantasy.ErrTransient, 500, "ModelStreamErrorException"},
-		{fantasy.ErrContextOverflow, 400, "ValidationException"},
-		{fantasy.ErrInvalidRequest, 400, "ValidationException"},
-		{fantasy.ErrNotFound, 404, "ResourceNotFoundException"},
-		{fantasy.ErrContentFilter, 400, "ValidationException"},
-		{fantasy.ErrReasoningRejected, 400, "ValidationException"},
-		{fantasy.ErrCanceled, 499, "OperationCanceledException"},
+		{fantasy.ErrUnknown, 500, "internalServerException", "upstream request failed"},
+		{fantasy.ErrAuth, 403, "AccessDeniedException", "auth error"},
+		{fantasy.ErrRateLimit, 429, "ThrottlingException", ""},
+		{fantasy.ErrQuota, 429, "ServiceQuotaExceededException", "quota error"},
+		{fantasy.ErrOverloaded, 503, "ServiceUnavailableException", "overloaded error"},
+		{fantasy.ErrTransient, 500, "ModelStreamErrorException", "upstream request failed"},
+		{fantasy.ErrContextOverflow, 400, "ValidationException", ""},
+		{fantasy.ErrInvalidRequest, 400, "ValidationException", ""},
+		{fantasy.ErrNotFound, 404, "ResourceNotFoundException", "not found error"},
+		{fantasy.ErrContentFilter, 400, "ValidationException", ""},
+		{fantasy.ErrReasoningRejected, 400, "ValidationException", ""},
+		{fantasy.ErrCanceled, 499, "OperationCanceledException", "request canceled"},
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
 			body, status, err := EncodeError(fmt.Errorf("gateway: %w", &fantasy.Error{Kind: tc.kind, Message: "bad \"thing\""}))
 			if err != nil || status != tc.status {
 				t.Fatalf("EncodeError = %d, %v", status, err)
 			}
-			want := `{"message":"bad \"thing\"","__type":"` + tc.typ + `"}`
+			msg := tc.msg
+			if msg == "" {
+				msg = `bad \"thing\"`
+			}
+			want := `{"message":"` + msg + `","__type":"` + tc.typ + `"}`
 			if string(body) != want {
 				t.Fatalf("body %s, want %s", body, want)
 			}
@@ -661,10 +666,17 @@ func TestEncodeErrorKinds(t *testing.T) {
 		{&fantasy.Error{Kind: fantasy.ErrTransient, Cause: errors.New("dial tcp 10.1.2.3:443")}, 500, "ModelStreamErrorException", "upstream request failed"},
 		{context.DeadlineExceeded, 408, "ModelTimeoutException", "upstream request timed out"},
 		{&fantasy.Error{Kind: fantasy.ErrContextOverflow}, 400, "ValidationException", "prompt is too long"},
+		{&fantasy.Error{Kind: fantasy.ErrAuth, Message: "secret AKIAIOSFODNN7EXAMPLE"}, 403, "AccessDeniedException", "auth error"},
+		{&fantasy.Error{Kind: fantasy.ErrQuota, Message: "secret org-123"}, 429, "ServiceQuotaExceededException", "quota error"},
+		{&fantasy.Error{Kind: fantasy.ErrOverloaded, Message: "arn:aws:bedrock:123456789012:secret"}, 503, "ServiceUnavailableException", "overloaded error"},
+		{&fantasy.Error{Kind: fantasy.ErrUnknown, Message: "<html>secret proxy</html>"}, 500, "internalServerException", "upstream request failed"},
 	} {
 		body, status, err := EncodeError(tc.err)
 		if err != nil || status != tc.status || !bytes.Contains(body, []byte(`"__type":"`+tc.typ+`"`)) || !bytes.Contains(body, []byte(`"message":"`+tc.msg+`"`)) {
 			t.Errorf("EncodeError(%v) = %d %s %v", tc.err, status, body, err)
+		}
+		if bytes.Contains(body, []byte("secret")) || bytes.Contains(body, []byte("AKIA")) || bytes.Contains(body, []byte("arn:aws")) {
+			t.Errorf("internal error text reached the client: %s", body)
 		}
 	}
 }

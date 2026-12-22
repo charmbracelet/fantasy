@@ -260,7 +260,7 @@ func decodeAssistantCall(raw []byte, where string, fail func(string, string)) *f
 		fail(where, "function tool call requires id, type function, function name, and arguments")
 		return nil
 	}
-	in, bad := normalizeToolInput(args)
+	in, bad := normalizeToolInput(args, false)
 	return &fantasy.Part{Kind: fantasy.PartToolCall, ToolCall: &fantasy.ToolCall{ID: id, Name: name, Input: in, Invalid: bad}}
 }
 

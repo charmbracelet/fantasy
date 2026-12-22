@@ -9,6 +9,7 @@ import (
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/internal/jsonw"
 	"charm.land/fantasy/v2/internal/servercodec"
+	"charm.land/fantasy/v2/internal/wire"
 	"charm.land/fantasy/v2/sse"
 )
 
@@ -486,7 +487,7 @@ func serverError(err error) (ErrorBody, int) {
 		body.Message = ""
 		var fe *fantasy.Error
 		if errors.As(err, &fe) && fe != nil {
-			body.Message = fe.Message
+			body.Message = wire.PublicMessage(kind, fe)
 			body.Code, body.Param = fe.Code, fe.Param
 		}
 	}
@@ -525,8 +526,8 @@ func serverError(err error) (ErrorBody, int) {
 	}
 	if body.Message == "" {
 		// Internal error strings (dial addresses, URLs with credentials,
-		// causes) must not reach the client; only the message on a
-		// *fantasy.Error is provider text worth echoing.
+		// causes) must not reach the client, and neither must the messages
+		// wire.PublicMessage holds back.
 		if deadline || kind == fantasy.ErrUnknown || kind == fantasy.ErrTransient {
 			body.Message = "upstream request failed"
 		} else {

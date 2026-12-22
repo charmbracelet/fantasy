@@ -519,8 +519,15 @@ func (e *StreamEncoder) Fail(err error) error {
 }
 
 // Flush flushes the underlying writer when it supports either Flush() or
-// Flush() error. Every event is already flushed as it is written.
-func (e *StreamEncoder) Flush() error { return e.flush.Flush() }
+// Flush() error. Every event is already flushed as it is written. A failed
+// flush ends the stream, as a failed write does.
+func (e *StreamEncoder) Flush() error {
+	err := e.flush.Flush()
+	if err != nil {
+		e.state = servercodec.Failed
+	}
+	return err
+}
 
 // exceptionType is the eventstream :exception-type name of an HTTP
 // exception name: Bedrock lowercases the first letter on the wire.

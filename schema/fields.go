@@ -129,7 +129,8 @@ func boolCmp(x, y bool) int {
 // quoted names and options, so the grammar is just name(,option)*. v2
 // ignores options it does not know; the two that other packages use for
 // what v2 calls embed are refused, or the schema would not be what was
-// meant.
+// meant. An anonymous field without a name is embedded either way, so
+// there they change nothing and pass.
 func parseField(sf reflect.StructField, tag string) (f field, embed bool, err error) {
 	f = field{name: sf.Name, goName: sf.Name, typ: sf.Type, required: true}
 	name, opts, _ := strings.Cut(tag, ",")
@@ -145,7 +146,9 @@ func parseField(sf reflect.StructField, tag string) (f field, embed bool, err er
 		case "string":
 			f.str = true
 		case "inline", "unknown":
-			return f, false, fmt.Errorf("encoding/json/v2 ignores the json tag option %q; use `embed`", opt)
+			if !sf.Anonymous || f.hasName {
+				return f, false, fmt.Errorf("encoding/json/v2 ignores the json tag option %q; use `embed`", opt)
+			}
 		}
 	}
 	f.desc = sf.Tag.Get("description")

@@ -3,6 +3,7 @@ package v1compat
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	v1 "charm.land/fantasy"
@@ -104,6 +105,80 @@ func TestEditedHistoryReplaysEdits(t *testing.T) {
 	if len(got) != 3 || got[0].Reasoning.Text != "REDACTED" || got[1].Text != "REDACTED" ||
 		got[2].ToolCall.ID != "c2" || string(got[2].ToolCall.Input) != `{"location":"Oslo"}` {
 		t.Fatalf("replayed stale content: %+v %+v %+v", got[0].Reasoning, got[1], got[2].ToolCall)
+	}
+	wantUnsigned(t, got[0].Reasoning)
+
+	// The same for every producer whose metadata v1 has a type for, before
+	// and after v1's JSON storage.
+	for _, rs := range []v2.Reasoning{
+		{Signature: []byte("S"), Encrypted: []byte("E"), ID: "rs_1", Producer: "messages:m"},
+		{Signature: []byte("S"), Encrypted: []byte("E"), ID: "rs_1", Producer: "responses:m"},
+		{Signature: []byte("S"), Encrypted: []byte("E"), ID: "rs_1", Producer: "generatecontent:m"},
+		{Signature: []byte("S"), Encrypted: []byte("E"), ID: "rs_1", Producer: "chatcompletions:m"},
+	} {
+		rs.Text = "secret thought"
+		api, _, _ := strings.Cut(rs.Producer, ":")
+		f := &fantasytest.Fake{Turns: []fantasytest.Turn{{Parts: []v2.Part{{Kind: v2.PartReasoning, Reasoning: &rs}}}}, API: api}
+		resp, err := LanguageModel(f, WithModel("m")).Generate(t.Context(), v1.Call{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := assistantHistory(resp.Content)
+		p := m.Content[0].(v1.ReasoningPart)
+		p.Text = "REDACTED"
+		m.Content[0] = p
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored v1.Message
+		if err := json.Unmarshal(b, &stored); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range []v1.Message{m, stored} {
+			got := replay(t, h)
+			if len(got) != 1 || got[0].Reasoning.Text != "REDACTED" {
+				t.Fatalf("%s: replayed %+v", rs.Producer, got)
+			}
+			wantUnsigned(t, got[0].Reasoning)
+		}
+	}
+}
+
+// wantUnsigned: edited reasoning carries nothing that vouched for, or
+// hides a copy of, the original.
+func wantUnsigned(t *testing.T, r *v2.Reasoning) {
+	t.Helper()
+	if len(r.Signature) != 0 || len(r.Encrypted) != 0 || r.ID != "" {
+		t.Errorf("%s: edited reasoning kept signature %q, encrypted %q, id %q", r.Producer, r.Signature, r.Encrypted, r.ID)
+	}
+}
+
+// TestProviderCallIDsAreTaken: the id of a provider-executed call in the
+// history, with a carrier or without, is not given to a new call.
+func TestProviderCallIDsAreTaken(t *testing.T) {
+	block := v2.ProviderBlock{Producer: "messages:m", Type: "server_tool_use", Data: []byte(`{}`)}
+	part := v2.Part{Kind: v2.PartProvider, Provider: &block}
+	hist := generated(t, part)
+	old := hist.Content[0].(v1.ToolCallPart)
+	edited, bare := old, old
+	edited.Input = `{"q":"REDACTED"}`
+	bare.ProviderOptions = nil
+	for name, past := range map[string]v1.ToolCallPart{"carried": old, "edited": edited, "no carrier": bare} {
+		turn := fantasytest.Turn{Parts: []v2.Part{part, v2.ToolCallPart(v2.ToolCall{ID: old.ToolCallID, Name: "w", Input: []byte(`{}`)})}}
+		resp, err := fake(turn).Generate(t.Context(), v1.Call{Prompt: v1.Prompt{{Role: v1.MessageRoleAssistant, Content: []v1.MessagePart{past}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := assistantHistory(resp.Content).Content
+		if len(calls) != 2 {
+			t.Fatalf("%s: content %+v", name, resp.Content)
+		}
+		for _, c := range calls {
+			if id := c.(v1.ToolCallPart).ToolCallID; id == old.ToolCallID {
+				t.Errorf("%s: history id %q reused", name, id)
+			}
+		}
 	}
 }
 

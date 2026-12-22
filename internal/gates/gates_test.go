@@ -272,11 +272,11 @@ var budgets = map[string]int64{
 	"core":                  36 << 10,  // 35.30 KiB
 	"chatcompletions":       360 << 10, // 359 KiB
 	"messages":              346 << 10, // 344 KiB
-	"bedrock":               376 << 10, // 376 KiB
-	"bedrock-chat":          362 << 10, // 362 KiB
+	"bedrock":               380 << 10, // 377 KiB
+	"bedrock-chat":          366 << 10, // 363 KiB
 	"converse":              370 << 10, // 368 KiB
-	"generatecontent":       372 << 10, // 372 KiB
-	"responses":             390 << 10, // 389 KiB
+	"generatecontent":       376 << 10, // 374 KiB
+	"responses":             394 << 10, // 391 KiB
 	"vertex-gemini":         384 << 10, // 381 KiB
 	"vertex-anthropic":      356 << 10, // 355 KiB
 	"azure":                 365 << 10, // 363 KiB
@@ -346,9 +346,9 @@ const sizeSlack = 2 << 10
 // neither encoding/json/v2's reflective arshal nor the schema generator
 // is linked.
 const (
-	objectBudget   = 1060 << 10 // object over the bare net/http baseline
+	objectBudget   = 1064 << 10 // object over the bare net/http baseline; measured 1061 KiB
 	objectOverChat = 720 << 10  // object over chatcompletions
-	valueBudget    = 176 << 10  // GenerateValue alone over chatcompletions; measured 168 KiB
+	valueBudget    = 176 << 10  // GenerateValue alone over chatcompletions; measured 175.9 KiB
 )
 
 func TestObjectOverChatcompletions(t *testing.T) {

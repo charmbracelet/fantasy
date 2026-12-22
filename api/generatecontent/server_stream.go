@@ -319,12 +319,12 @@ func (e *StreamEncoder) textChunk(s string) error {
 // off forces MAX_TOKENS, whatever the finish says.
 func (e *StreamEncoder) finish(ev fantasy.Event) error {
 	e.state = servercodec.Finished // sticky from here: a write that fails is not retried
-	for _, i := range e.order {
-		if e.truncated {
-			break // nothing may follow the cut call, a held half rune included
-		}
-		if err := e.flushHeld(e.parts[i]); err != nil {
-			return err
+	// Nothing may follow the cut call, a held half rune included.
+	if !e.truncated {
+		for _, i := range e.order {
+			if err := e.flushHeld(e.parts[i]); err != nil {
+				return err
+			}
 		}
 	}
 	if ev.Usage != nil {
@@ -374,8 +374,14 @@ func (e *StreamEncoder) closeArray() error {
 }
 
 // Flush flushes the underlying writer when it supports either Flush() or
-// Flush() error.
-func (e *StreamEncoder) Flush() error { return e.flush.Flush() }
+// Flush() error. A failed flush ends the stream, as a failed write does.
+func (e *StreamEncoder) Flush() error {
+	err := e.flush.Flush()
+	if err != nil {
+		e.state = servercodec.Failed
+	}
+	return err
+}
 
 // chunk writes one GenerateContentResponse: a text part holding text
 // when given, else the parts part encoded (a part's end), else none (the

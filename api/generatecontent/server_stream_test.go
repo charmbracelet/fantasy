@@ -215,3 +215,31 @@ func TestServerStreamFlushesChunks(t *testing.T) {
 		}
 	}
 }
+
+// TestServerStreamExplicitFlushSticky: a failed Flush ends the stream as a
+// failed write does.
+func TestServerStreamExplicitFlushSticky(t *testing.T) {
+	w := new(errFlusher)
+	e := NewStreamEncoder(w, EncodeOptions{})
+	if err := e.Event(fantasy.Event{Kind: fantasy.EventStart, Info: &fantasy.ResponseInfo{Model: "m"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	w.err = io.ErrClosedPipe
+	if err := e.Flush(); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("Flush = %v", err)
+	}
+	w.err = nil
+	n := w.Len()
+	if err := e.Event(psEvent(0, fantasy.Part{Kind: fantasy.PartText})); err == nil {
+		t.Error("Event after a failed Flush succeeded")
+	}
+	if err := e.Fail(errors.New("x")); err == nil {
+		t.Error("Fail after a failed Flush succeeded")
+	}
+	if w.Len() != n {
+		t.Errorf("wrote after a failed Flush: %q", w.String()[n:])
+	}
+}

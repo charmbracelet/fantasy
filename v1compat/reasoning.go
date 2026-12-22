@@ -19,8 +19,10 @@ import (
 // it returns to v2 unchanged (plus any cache hint), so gateway
 // reasoning_details and provider blocks survive. A part whose reasoning
 // text, or provider type or input, was edited since no longer matches its
-// carrier and is converted from its v1 fields, so redactions hold. Text and
-// ordinary tool calls have no carrier. The typed layer is for callers that keep only v1's own
+// carrier and is converted from its v1 fields, so redactions hold; edited
+// reasoning also loses its signature, encrypted content and id, which
+// belong to the original text. Text and ordinary tool calls have no
+// carrier. The typed layer is for callers that keep only v1's own
 // metadata (Crush does): the 1:1 cases map to the types v1's providers
 // use, so type assertions keep working, and map back as reasoning
 // produced for the current model:

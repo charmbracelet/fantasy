@@ -768,3 +768,39 @@ func TestServerStreamFlushesEachEvent(t *testing.T) {
 		t.Errorf("messageStart not flushed: %v %q", rec.Flushed, rec.Body)
 	}
 }
+
+// errFlushBuffer is a writer whose Flush reports err.
+type errFlushBuffer struct {
+	bytes.Buffer
+	err error
+}
+
+func (w *errFlushBuffer) Flush() error { return w.err }
+
+// TestServerStreamExplicitFlushSticky: a failed Flush ends the stream as a
+// failed write does.
+func TestServerStreamExplicitFlushSticky(t *testing.T) {
+	w := new(errFlushBuffer)
+	e := NewStreamEncoder(w, EncodeOptions{})
+	if err := e.Event(reviewStart()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	w.err = io.ErrClosedPipe
+	if err := e.Flush(); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("Flush = %v", err)
+	}
+	w.err = nil
+	n := w.Len()
+	if err := e.Event(reviewTextPart(0, "a")[0]); err == nil {
+		t.Error("Event after a failed Flush succeeded")
+	}
+	if err := e.Fail(errors.New("x")); err == nil {
+		t.Error("Fail after a failed Flush succeeded")
+	}
+	if w.Len() != n {
+		t.Errorf("wrote after a failed Flush: %d bytes", w.Len()-n)
+	}
+}

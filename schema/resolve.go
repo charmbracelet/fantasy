@@ -138,8 +138,10 @@ func (r *resolver) build(n *node) error {
 			return r.errorf("%v.JSONSchema returned %q, want a JSON object", t, v)
 		}
 		// The first node is the root, whose $defs are the document's.
-		if len(r.order) > 1 && bytes.Contains(v, []byte(`"$defs"`)) && bytes.Contains(v, []byte(`"#/$defs/`)) {
-			return r.errorf("%v.JSONSchema has $defs it refers to as \"#/$defs/...\", which only resolves at the root of a schema; inline them", t)
+		if len(r.order) > 1 {
+			if ref := documentRef(v); ref != "" {
+				return r.errorf("%v.JSONSchema has \"$ref\": %q, which resolves against the whole document and so only works in the root type's schema; inline it", t, ref)
+			}
 		}
 		n.kind, n.hook = kHook, v.Clone()
 		return nil
@@ -200,6 +202,32 @@ func (r *resolver) build(n *node) error {
 		return r.errorf("unsupported type %v", t)
 	}
 	return nil
+}
+
+// documentRef is the first "$ref" in the valid schema v that points into
+// the document holding it ("#..."), or "". Tokens are walked, so text that
+// only mentions a ref, in a description or an enum, is not one.
+func documentRef(v jsontext.Value) string {
+	dec := jsontext.NewDecoder(bytes.NewReader(v))
+	ref := false // the last token was the member name "$ref"
+	for {
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return "" // the end of v, which is valid
+		}
+		if tok.Kind() != '"' {
+			ref = false
+			continue
+		}
+		s := tok.String()
+		if ref && strings.HasPrefix(s, "#") {
+			return s
+		}
+		// In an object, names and values alternate: an odd count of
+		// them means a name was just read.
+		kind, n := dec.StackIndex(dec.StackDepth())
+		ref = s == "$ref" && kind == '{' && n%2 == 1
+	}
 }
 
 func isNumber(k reflect.Kind) bool { return k >= reflect.Int && k <= reflect.Float64 }

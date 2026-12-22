@@ -33,9 +33,10 @@
 // interfaces, time.Duration, pointer-only type cycles, map keys that are
 // neither strings, numbers nor unmarshalers (or are time.Duration),
 // `,string` on anything but numbers and unmarshalers, the `inline` and
-// `unknown` tag options (v2 calls them `embed`), a nested [Schemer] that
-// refers to its own $defs, and fields promoted through an embedded
-// pointer to an unexported struct.
+// `unknown` tag options on anything but an unnamed anonymous field (v2
+// calls them `embed`), a nested [Schemer] with a "$ref" into the document
+// ("#..."), and fields promoted through an embedded pointer to an
+// unexported struct.
 //
 // Generation walks the type with reflect on every call; callers that need
 // a schema more than once keep the result.
@@ -52,8 +53,8 @@ import (
 // typically ones with a custom UnmarshalJSON. Generate calls JSONSchema
 // once, on a pointer to a new zero value, and requires a JSON object.
 // A field's description and enum tags replace the keys it returns. Its
-// $defs are not merged into the root's, and "#/$defs/..." resolves against
-// the whole document, so only the root type may refer to its own $defs:
+// $defs are not merged into the root's, and a "$ref" starting with "#"
+// resolves against the whole document, so only the root type may have one:
 // Generate fails for a nested Schemer that does.
 type Schemer interface {
 	JSONSchema() jsontext.Value

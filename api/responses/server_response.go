@@ -216,9 +216,11 @@ func (e *enc) serverUsage(u *Usage) {
 // fantasy.KindOf, a header holding Retry-After when err says how long to
 // wait, and the body. The message and param of a *fantasy.Error are kept only
 // for a kind about the client's own request (wire.Public), and its code only
-// when a Responses client reads that kind from it; otherwise the code is the
-// API's own for the kind, so an error of any upstream keeps its kind. Any other error text (account and upstream details,
-// dial addresses, URLs with credentials, causes) stays inside the gateway.
+// when a Responses client reads that kind from it, or when it is an
+// ErrInvalidRequest code of this API that names no other kind; otherwise the
+// code is the API's own for the kind, so an error of any upstream keeps its
+// kind. Any other error text (account and upstream details, dial addresses,
+// URLs with credentials, causes) stays inside the gateway.
 func EncodeError(err error) (status int, header http.Header, body []byte) {
 	d, status := serverError(err)
 	e := enc{Enc: jsonw.Enc{B: make([]byte, 0, 128+len(d.Message))}}
@@ -246,8 +248,10 @@ func serverError(err error) (ErrorBody, int) {
 	if fe := wire.OuterError(err); wire.Public(kind, fe) {
 		body.Message, body.Param = fe.Message, fe.Param
 		// Another API's code (ValidationException) means nothing to a
-		// Responses client, which reads the kind from the code.
-		if k, ok := codeKind(fe.Code); ok && k == kind {
+		// Responses client, which reads the kind from the code. This
+		// API's own unlisted codes of an invalid request
+		// (unsupported_parameter) say more than the canonical one.
+		if k, ok := codeKind(fe.Code); ok && k == kind || !ok && fe.API == API && kind == fantasy.ErrInvalidRequest {
 			body.Code = fe.Code
 		}
 	}

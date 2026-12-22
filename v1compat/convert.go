@@ -137,7 +137,13 @@ func (l *lm) request(call v1.Call) (*v2.Request, []v1.CallWarning, map[string]st
 func (c *conv) part(p v1.MessagePart) (out v2.Part, ok bool, err error) {
 	opts := p.Options()
 	cache := cacheIn(opts)
-	if k, _ := opts[carrierKey].(*carrier); k.matches(p) { // exact v2 part: lossless
+	// Every call id in the history is taken, those of provider-executed
+	// calls too, which return below without being recorded by name.
+	if t, isCall := v1.AsMessagePart[v1.ToolCallPart](p); isCall {
+		c.used[t.ToolCallID] = struct{}{}
+	}
+	k, _ := opts[carrierKey].(*carrier)
+	if k.matches(p) { // exact v2 part: lossless
 		out = k.P
 		if cache != nil {
 			out.Cache = cache
@@ -151,6 +157,13 @@ func (c *conv) part(p v1.MessagePart) (out v2.Part, ok bool, err error) {
 	case v1.ContentTypeReasoning:
 		t, _ := v1.AsMessagePart[v1.ReasoningPart](p)
 		out = c.reasoning(t.Text, opts)
+		if k != nil {
+			// The text was edited since the response. What signed or
+			// encrypted the original does not cover the edit, and
+			// encrypted content would replay what was redacted.
+			r := out.Reasoning
+			r.Signature, r.Encrypted, r.ID = nil, nil, ""
+		}
 	case v1.ContentTypeFile:
 		f, _ := v1.AsMessagePart[v1.FilePart](p)
 		out = v2.FilePart(f.MediaType, f.Data)

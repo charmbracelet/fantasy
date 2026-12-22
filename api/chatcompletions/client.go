@@ -96,8 +96,8 @@ type Client struct {
 	// are laid over them field by field: a non-zero field replaces the
 	// default, Extra merges with the request's keys winning, and a zero
 	// field keeps the default.
-	// An Extra member here gives way to a field the request sets for the same
-	// wire member.
+	// An Extra member of these defaults yields to a field the request's
+	// Options sets for the same wire member.
 	Options Options
 }
 

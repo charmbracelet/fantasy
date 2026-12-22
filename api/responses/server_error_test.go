@@ -64,6 +64,20 @@ func TestEncodeErrorCodeAndPlainError(t *testing.T) {
 	if wire.Code != "invalid_request_error" || wire.Type != "invalid_request_error" {
 		t.Fatalf("%+v", wire)
 	}
+	// This API's own unlisted code of an invalid request is kept; another
+	// API's, or a code that names another kind, is not.
+	for _, tc := range []struct{ api, code, want string }{
+		{API, "unsupported_parameter", "unsupported_parameter"},
+		{API, "rate_limit_exceeded", "invalid_request_error"},
+		{API, "", "invalid_request_error"},
+		{"converse", "ValidationException", "invalid_request_error"},
+		{"", "unsupported_parameter", "invalid_request_error"},
+	} {
+		_, _, body = EncodeError(&fantasy.Error{Kind: fantasy.ErrInvalidRequest, API: tc.api, Code: tc.code, Message: "bad"})
+		if wire = parseError(body); wire.Code != tc.want {
+			t.Errorf("api %q code %q gave %q, want %q", tc.api, tc.code, wire.Code, tc.want)
+		}
+	}
 	// A plain error's text stays inside the gateway.
 	status, _, body = EncodeError(errors.New("plain"))
 	if status != 500 {

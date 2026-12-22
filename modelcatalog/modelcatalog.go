@@ -130,10 +130,11 @@ func Effort(m catwalk.Model, want fantasy.Effort) (fantasy.Effort, bool) {
 	return lo, true
 }
 
-// DefaultEffort is the model's own default, or its first level. A default
-// the model does not list, or a name this version cannot rank, is ignored
-// in favour of the first level; a model with no levels to name reports
-// false.
+// DefaultEffort is the model's own default, or its first level other than
+// "none": lists such as none, low, high start at off, which a model only
+// defaults to by declaring it. A default the model does not list, or a name
+// this version cannot rank, is ignored in favour of that level; a model
+// with no levels to name reports false.
 func DefaultEffort(m catwalk.Model) (fantasy.Effort, bool) {
 	levels := m.Reasoning.EffortLevels
 	if !m.CanReason() || len(levels) == 0 {
@@ -144,7 +145,11 @@ func DefaultEffort(m catwalk.Model) (fantasy.Effort, bool) {
 			return e, true
 		}
 	}
-	e, ok := level(levels[0].Value)
+	first := levels[0]
+	if i := slices.IndexFunc(levels, func(l catwalk.EffortLevel) bool { return l.Value != "none" }); i >= 0 {
+		first = levels[i]
+	}
+	e, ok := level(first.Value)
 	return e, ok
 }
 

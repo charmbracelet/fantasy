@@ -237,10 +237,10 @@ func (d *requestDecoder) legacyWrite(where string, dec *jsontext.Decoder, e *jso
 				}
 			}
 			o.Key(name)
-			names := false
+			named := false // this member's value maps names to schemas
 			switch name {
 			case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies":
-				names = true
+				named = true
 			case "default", "example", "examples", "enum", "const", "dependentRequired":
 				// Data, not schemas: an object in it may have members named
 				// like keywords.
@@ -252,7 +252,7 @@ func (d *requestDecoder) legacyWrite(where string, dec *jsontext.Decoder, e *jso
 				e.Raw(v)
 				continue
 			}
-			d.legacyWrite(where+"."+name, dec, e, depth+1, names)
+			d.legacyWrite(where+"."+name, dec, e, depth+1, named)
 			if d.Err != nil {
 				return
 			}

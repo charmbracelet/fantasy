@@ -67,6 +67,38 @@ func TestOldEmbedOptions(t *testing.T) {
 	}
 }
 
+// EmbeddedInline is embedded with the option other packages spell.
+type EmbeddedInline struct {
+	A string `json:"a"`
+}
+
+// TestAnonymousInline: an anonymous struct is embedded whatever its
+// options say, so ",inline" on one is harmless and accepted.
+func TestAnonymousInline(t *testing.T) {
+	const want = `{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"required":["a","b"],"additionalProperties":false}`
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[struct {
+			EmbeddedInline `json:",inline"`
+			B              string `json:"b"`
+		}](),
+		reflect.TypeFor[struct {
+			*EmbeddedInline `json:",inline"`
+			B               string `json:"b"`
+		}](),
+	} {
+		if got, err := Generate(typ); err != nil || string(got) != want {
+			t.Errorf("%v: %s, %v; want %s", typ, got, err, want)
+		}
+	}
+	// A name makes it an ordinary member, which the option cannot embed.
+	named := reflect.TypeFor[struct {
+		EmbeddedInline `json:"e,inline"`
+	}]()
+	if got, err := Generate(named); err == nil || !strings.Contains(err.Error(), "`embed`") {
+		t.Errorf("%v: %s, %v; want an error suggesting embed", named, got, err)
+	}
+}
+
 // selfRef describes itself with a $ref into its own $defs.
 type selfRef struct{}
 
@@ -89,8 +121,8 @@ func TestNestedSchemerDefs(t *testing.T) {
 		reflect.TypeFor[[]*selfRef](),
 		reflect.TypeFor[map[string]selfRef](),
 	} {
-		if got, err := Generate(typ); err == nil || !strings.Contains(err.Error(), "$defs") {
-			t.Errorf("%v: %s, %v; want a $defs error", typ, got, err)
+		if got, err := Generate(typ); err == nil || !strings.Contains(err.Error(), "#/$defs/A") {
+			t.Errorf("%v: %s, %v; want a $ref error", typ, got, err)
 		}
 	}
 	// At the root the refs resolve.
@@ -101,5 +133,57 @@ func TestNestedSchemerDefs(t *testing.T) {
 	}
 	if _, err := Generate(reflect.TypeFor[struct{ S ownDefs }]()); err != nil {
 		t.Errorf("unreferenced $defs: %v", err)
+	}
+}
+
+type rootRef struct{}
+
+func (rootRef) JSONSchema() jsontext.Value {
+	return jsontext.Value(`{"type":"object","properties":{"next":{"$ref":"#"}}}`)
+}
+
+type definitionsRef struct{}
+
+func (definitionsRef) JSONSchema() jsontext.Value {
+	return jsontext.Value(`{"type":"array","items":{"anyOf":[{"$ref" : "#\/definitions/X"}]},"definitions":{"X":{}}}`)
+}
+
+type escapedRef struct{}
+
+func (escapedRef) JSONSchema() jsontext.Value {
+	return jsontext.Value(`{"allOf":[{"type":"object"},{"\u0024ref":"\u0023/$defs/A"}]}`)
+}
+
+// mentionsRef talks about refs without having one into the document.
+type mentionsRef struct{}
+
+const mentionsRefSchema = `{"type":"string","description":"a \"$ref\" like \"#/$defs/A\" in \"$defs\"",` +
+	`"enum":["$defs","#/$defs/A","$ref","#"],"const":"$ref","examples":[["$ref","#"]],` +
+	`"properties":{"$ref":{"type":"string"},"x":{"$ref":"https://example.com/s.json#/$defs/A"}},"$defs":{}}`
+
+func (mentionsRef) JSONSchema() jsontext.Value { return jsontext.Value(mentionsRefSchema) }
+
+// TestNestedSchemerRefs: every "$ref" into the document is refused in a
+// nested Schemer, and only a real one.
+func TestNestedSchemerRefs(t *testing.T) {
+	for _, tc := range []struct {
+		typ reflect.Type
+		ref string
+	}{
+		{reflect.TypeFor[struct{ S rootRef }](), `"#"`},
+		{reflect.TypeFor[[]definitionsRef](), `"#/definitions/X"`},
+		{reflect.TypeFor[map[string]escapedRef](), `"#/$defs/A"`},
+	} {
+		if got, err := Generate(tc.typ); err == nil || !strings.Contains(err.Error(), tc.ref) {
+			t.Errorf("%v: %s, %v; want an error naming %s", tc.typ, got, err, tc.ref)
+		}
+	}
+	for _, typ := range []reflect.Type{reflect.TypeFor[rootRef](), reflect.TypeFor[definitionsRef](), reflect.TypeFor[escapedRef]()} {
+		if _, err := Generate(typ); err != nil {
+			t.Errorf("%v at the root: %v", typ, err)
+		}
+	}
+	if _, err := Generate(reflect.TypeFor[struct{ S mentionsRef }]()); err != nil {
+		t.Errorf("a schema that only mentions refs: %v", err)
 	}
 }

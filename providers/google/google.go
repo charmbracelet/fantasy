@@ -1052,10 +1052,8 @@ func (g *languageModel) generateObjectWithJSONMode(ctx context.Context, call fan
 	}
 
 	if err != nil {
-		// Add usage info to error
-		if nogErr, ok := err.(*fantasy.NoObjectGeneratedError); ok {
-			nogErr.Usage = mappedResponse.Usage
-			nogErr.FinishReason = mappedResponse.FinishReason
+		if nogErr := object.ParseFailure(err, mappedResponse.Usage, mappedResponse.FinishReason); nogErr != nil {
+			return nil, nogErr
 		}
 		return nil, err
 	}

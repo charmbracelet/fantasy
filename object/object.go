@@ -5,6 +5,7 @@ package object
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 
@@ -148,9 +149,8 @@ func GenerateWithTool(
 	}
 
 	if err != nil {
-		if nogErr, ok := err.(*fantasy.NoObjectGeneratedError); ok {
-			nogErr.Usage = resp.Usage
-			nogErr.FinishReason = resp.FinishReason
+		if nogErr := ParseFailure(err, resp.Usage, resp.FinishReason); nogErr != nil {
+			return nil, nogErr
 		}
 		return nil, err
 	}
@@ -240,14 +240,8 @@ func GenerateWithText(
 	}
 
 	if err != nil {
-		if nogErr, ok := err.(*schema.ParseError); ok {
-			return nil, &fantasy.NoObjectGeneratedError{
-				RawText:         nogErr.RawText,
-				ParseError:      nogErr.ParseError,
-				ValidationError: nogErr.ValidationError,
-				Usage:           resp.Usage,
-				FinishReason:    resp.FinishReason,
-			}
+		if nogErr := ParseFailure(err, resp.Usage, resp.FinishReason); nogErr != nil {
+			return nil, nogErr
 		}
 		return nil, err
 	}
@@ -260,6 +254,24 @@ func GenerateWithText(
 		Warnings:         resp.Warnings,
 		ProviderMetadata: resp.ProviderMetadata,
 	}, nil
+}
+
+// ParseFailure turns a schema parse or validation failure into the
+// NoObjectGeneratedError callers are told to match, carrying the turn's usage and
+// finish reason. It returns nil when err is not a parse or validation failure,
+// so each caller keeps its own fallback for the unexpected ones.
+func ParseFailure(err error, usage fantasy.Usage, finishReason fantasy.FinishReason) *fantasy.NoObjectGeneratedError {
+	var parseErr *schema.ParseError
+	if !errors.As(err, &parseErr) {
+		return nil
+	}
+	return &fantasy.NoObjectGeneratedError{
+		RawText:         parseErr.RawText,
+		ParseError:      parseErr.ParseError,
+		ValidationError: parseErr.ValidationError,
+		Usage:           usage,
+		FinishReason:    finishReason,
+	}
 }
 
 // StreamWithTool is a helper for providers without native JSON streaming.

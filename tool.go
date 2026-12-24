@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 
 	"charm.land/fantasy/schema"
 )
@@ -287,9 +288,9 @@ func requiredFromSchema(schema map[string]any) []string {
 }
 
 // cloneJSONSchema returns a deep copy of node so normalization can mutate
-// the copy without touching the caller's document. Maps, slices, and
-// slices nested inside slices are cloned; scalar values are immutable and
-// shared.
+// the copy without touching the caller's document. JSON-decoded maps and
+// slices, as well as typed string slices supported by requiredFromSchema, are
+// cloned recursively. Scalar values are immutable and shared.
 func cloneJSONSchema(node map[string]any) map[string]any {
 	cloned := maps.Clone(node)
 	for key, value := range cloned {
@@ -302,6 +303,8 @@ func cloneJSONValue(value any) any {
 	switch v := value.(type) {
 	case map[string]any:
 		return cloneJSONSchema(v)
+	case []string:
+		return slices.Clone(v)
 	case []any:
 		items := make([]any, len(v))
 		for i, item := range v {

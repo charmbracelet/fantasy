@@ -158,10 +158,34 @@ func TestCloneJSONSchema_ClonesNestedSlices(t *testing.T) {
 
 	require.Equal(t, map[string]any{"enum": nested}, cloned)
 	clonedEnum := cloned["enum"].([]any)
-	require.NotSame(t, &nested, &clonedEnum)
 	clonedInner := clonedEnum[0].([]any)
-	require.NotSame(t, &nested[0], &clonedInner)
 	require.Equal(t, nested[0], clonedInner)
+	clonedInner[0] = "changed"
+	require.Equal(t, []any{"a", "b"}, nested[0])
+	clonedEnum[0] = "replaced"
+	require.Equal(t, []any{"a", "b"}, nested[0])
+}
+
+func TestNewSchemaAgentTool_ClonesStringRequired(t *testing.T) {
+	t.Parallel()
+
+	required := []string{"left"}
+	inputSchema := map[string]any{
+		"required":   required,
+		"properties": map[string]any{"left": map[string]any{"type": "string"}},
+	}
+	tool := NewSchemaAgentTool("typed-required", "typed schema", inputSchema,
+		func(ctx context.Context, call ToolCall) (ToolResponse, error) {
+			return NewTextResponse("ok"), nil
+		})
+	required[0] = "right"
+
+	agent := &agent{}
+	prepared := agent.prepareTools([]AgentTool{tool}, nil, nil, false)
+	require.Len(t, prepared, 1)
+	require.Equal(t, []string{"left"}, prepared[0].(FunctionTool).InputSchema["required"])
+	require.Equal(t, []string{"left"}, tool.Info().Required)
+	require.NoError(t, agent.validateToolCall(ToolCallContent{ToolName: "typed-required", Input: `{"left":"ok"}`}, []AgentTool{tool}, nil))
 }
 
 func TestNewSchemaAgentTool_NilSchema(t *testing.T) {

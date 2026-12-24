@@ -22,7 +22,7 @@ var (
 	fireworksContextPattern     = regexp.MustCompile(`The prompt is too long:\s*(\d+),\s*model maximum context length:\s*(\d+)`)
 	parasailOneContextPattern   = regexp.MustCompile(`maximum context length is (\d+) tokens, but the prompt contains (\d+) input tokens`)
 	parasailTwoContextPattern   = regexp.MustCompile(`maximum context length is (\d+) tokens\. However, you requested \d+ output tokens and your prompt contains at least (\d+) input tokens`)
-	parasailThreeContextPattern = regexp.MustCompile(`maximum context length is (\d+) tokens\. However, your prompt contains (\d+) input tokens, which exceeds this limit`)
+	parasailThreeContextPattern = regexp.MustCompile(`maximum context length is (\d+) tokens\. However, your prompt contains (?:at least )?(\d+) input tokens, which exceeds this limit`)
 	vercelContextPattern        = regexp.MustCompile(`Input too long:\s*(\d+)\s*input tokens,\s*limit is\s*(\d+)`)
 )
 
@@ -40,6 +40,7 @@ func toProviderErr(err error) error {
 			ResponseBody:    apiErr.DumpResponse(true),
 			ErrorType:       cmp.Or(apiErr.Type, apiErr.Code),
 			RetryPolicy:     classifyRetryPolicy(apiErr),
+			RequestID:       apiErr.Response.Header.Get("x-request-id"),
 		}
 
 		parseContextTooLargeError(message, providerErr)

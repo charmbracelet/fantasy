@@ -16,26 +16,27 @@ func TestModelConfigArtifacts(t *testing.T) {
 		name         string
 		modelOptions []model.Option
 		wantProj     string
-		wantMTP      string
+		wantDraft    string
 	}{
 		{
-			name:     "downloaded companions",
-			wantProj: "downloaded-proj.gguf",
-			wantMTP:  "downloaded-mtp.gguf",
+			name:      "downloaded companions",
+			wantProj:  "downloaded-proj.gguf",
+			wantDraft: "downloaded-draft.gguf",
 		},
 		{
 			name: "configured companions",
 			modelOptions: []model.Option{
 				model.WithProjFile("custom-proj.gguf"),
-				model.WithMTPDrafterFile("custom-mtp.gguf"),
+				model.WithDrafterFile("custom-draft.gguf"),
 			},
-			wantProj: "custom-proj.gguf",
-			wantMTP:  "custom-mtp.gguf",
+			wantProj:  "custom-proj.gguf",
+			wantDraft: "custom-draft.gguf",
 		},
 	}
 	mp := models.Path{
 		ModelFiles: []string{"model.gguf"},
 		ProjFile:   "downloaded-proj.gguf",
+		DraftFile:  "downloaded-draft.gguf",
 		MTPFile:    "downloaded-mtp.gguf",
 	}
 
@@ -49,8 +50,8 @@ func TestModelConfigArtifacts(t *testing.T) {
 			if got := cfg.ProjFile; got != tt.wantProj {
 				t.Errorf("ProjFile: got %q, want %q", got, tt.wantProj)
 			}
-			if got := cfg.MTPDrafterFile; got != tt.wantMTP {
-				t.Errorf("MTPDrafterFile: got %q, want %q", got, tt.wantMTP)
+			if got := cfg.DrafterFile; got != tt.wantDraft {
+				t.Errorf("DrafterFile: got %q, want %q", got, tt.wantDraft)
 			}
 		})
 	}

@@ -26,6 +26,10 @@ var (
 	vercelContextPattern        = regexp.MustCompile(`Input too long:\s*(\d+)\s*input tokens,\s*limit is\s*(\d+)`)
 )
 
+// contextLengthExceededCode is the standard error code for a request that does
+// not fit the model's context window, whatever the message says.
+const contextLengthExceededCode = "context_length_exceeded"
+
 func toProviderErr(err error) error {
 	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
 		message := toProviderErrMessage(apiErr)
@@ -42,6 +46,7 @@ func toProviderErr(err error) error {
 			RequestID:       apiErr.Response.Header.Get("x-request-id"),
 		}
 
+		providerErr.ContextTooLargeErr = apiErr.Code == contextLengthExceededCode
 		parseContextTooLargeError(message, providerErr)
 
 		return providerErr
@@ -75,12 +80,13 @@ func toProviderErrFromStreamError(streamErr *ssestream.StreamError) *fantasy.Pro
 	errType := cmp.Or(envelope.Error.Type, envelope.Error.Code)
 
 	return &fantasy.ProviderError{
-		Title:          "stream error",
-		Message:        cmp.Or(envelope.Error.Message, streamErr.Message),
-		Cause:          streamErr,
-		ResponseBody:   streamErr.Event.Data,
-		ErrorType:      errType,
-		TransientError: fantasy.TransientStreamErrorTypes[errType],
+		Title:              "stream error",
+		Message:            cmp.Or(envelope.Error.Message, streamErr.Message),
+		Cause:              streamErr,
+		ResponseBody:       streamErr.Event.Data,
+		ContextTooLargeErr: envelope.Error.Code == contextLengthExceededCode,
+		ErrorType:          errType,
+		TransientError:     fantasy.TransientStreamErrorTypes[errType],
 	}
 }
 

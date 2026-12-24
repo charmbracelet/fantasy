@@ -11,6 +11,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/openai-go/packages/ssestream"
+	"github.com/stretchr/testify/require"
 )
 
 func TestToProviderErr_WrapsUnexpectedEOF(t *testing.T) {
@@ -304,5 +305,73 @@ func TestToHeaderMap_PreservesLowercasedKeys(t *testing.T) {
 		if got["Retry-After"] != "10" {
 			t.Fatalf("iteration %d: got Retry-After %q, want %q", i, got["Retry-After"], "10")
 		}
+	}
+}
+
+// Some OpenAI-compatible servers and gateways word the overflow in their own
+// way and rely on the standard error code to name it.
+func TestToProviderErr_ContextLengthExceededCode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{
+			name: "code with a message no pattern matches",
+			body: `{"error":{"message":"Your input exceeds the context window of this model.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}`,
+			want: true,
+		},
+		{
+			name: "code without a type",
+			body: `{"error":{"message":"Request rejected.","code":"context_length_exceeded"}}`,
+			want: true,
+		},
+		{
+			name: "another code",
+			body: `{"error":{"message":"Invalid value for temperature.","type":"invalid_request_error","param":"temperature","code":"invalid_value"}}`,
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			provider, err := New(WithAPIKey("test-api-key"), WithBaseURL(server.URL))
+			require.NoError(t, err)
+			model, err := provider.LanguageModel(t.Context(), "gpt-4o")
+			require.NoError(t, err)
+
+			_, err = model.Generate(t.Context(), fantasy.Call{Prompt: testPrompt})
+
+			var providerErr *fantasy.ProviderError
+			require.ErrorAs(t, err, &providerErr)
+			require.Equal(t, http.StatusBadRequest, providerErr.StatusCode)
+			require.Equal(t, tt.want, providerErr.IsContextTooLarge())
+			require.False(t, providerErr.IsRetryable())
+		})
+
+		t.Run(tt.name+" in a stream event", func(t *testing.T) {
+			t.Parallel()
+
+			err := toProviderErr(&ssestream.StreamError{
+				Message: "received error while streaming: ...",
+				Event:   ssestream.Event{Data: []byte(tt.body)},
+			})
+
+			var providerErr *fantasy.ProviderError
+			require.ErrorAs(t, err, &providerErr)
+			require.Equal(t, tt.want, providerErr.IsContextTooLarge())
+			require.False(t, providerErr.IsRetryable())
+		})
 	}
 }

@@ -1101,12 +1101,18 @@ func (a *agent) prepareTools(tools []AgentTool, providerDefinedTools []ProviderD
 			continue
 		}
 		info := tool.Info()
-		inputSchema := map[string]any{
-			"type":       "object",
-			"properties": info.Parameters,
-			"required":   info.Required,
+		var inputSchema map[string]any
+		if p, ok := tool.(InputSchemaProvider); ok {
+			inputSchema = p.InputSchema()
 		}
-		schema.Normalize(inputSchema)
+		if inputSchema == nil {
+			inputSchema = map[string]any{
+				"type":       "object",
+				"properties": info.Parameters,
+				"required":   info.Required,
+			}
+			schema.Normalize(inputSchema)
+		}
 		preparedTools = append(preparedTools, FunctionTool{
 			Name:            info.Name,
 			Description:     info.Description,

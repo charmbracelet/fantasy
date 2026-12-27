@@ -513,13 +513,43 @@ func toResponsesPrompt(prompt fantasy.Prompt, systemMessageMode string, store bo
 					// recognised Responses API input type; skip.
 					continue
 				case fantasy.ContentTypeReasoning:
-					// Reasoning items are always skipped during replay.
-					// When store is enabled, the API already has them
-					// persisted server-side. When store is disabled, the
-					// item IDs are ephemeral and referencing them causes
-					// "Item not found" errors. In both cases, replaying
-					// reasoning inline is not supported by the API.
-					continue
+					// When store is enabled, the API already has the
+					// reasoning items persisted server-side. Encrypted
+					// reasoning is handled separately when store is
+					// disabled.
+					if store {
+						continue
+					}
+					reasoningPart, ok := fantasy.AsContentType[fantasy.ReasoningPart](c)
+					if !ok {
+						continue
+					}
+					metadata := GetReasoningMetadata(reasoningPart.Options())
+					if metadata != nil && metadata.EncryptedContent != nil && *metadata.EncryptedContent != "" {
+						continue
+					}
+					var reasoningContent []responses.ResponseReasoningItemContentParam
+					switch {
+					case metadata != nil && len(metadata.Content) > 0:
+						for _, text := range metadata.Content {
+							reasoningContent = append(reasoningContent, responses.ResponseReasoningItemContentParam{Text: text})
+						}
+					case metadata == nil || (len(metadata.Summary) == 0 && len(metadata.Content) == 0):
+						if reasoningPart.Text != "" {
+							reasoningContent = append(reasoningContent, responses.ResponseReasoningItemContentParam{Text: reasoningPart.Text})
+						}
+					}
+					if len(reasoningContent) == 0 {
+						continue
+					}
+					reasoningItem := &responses.ResponseReasoningItemParam{
+						Content: reasoningContent,
+					}
+					// Item IDs are ephemeral when store is disabled, so
+					// omit the required ID field rather than sending an
+					// empty or stale one.
+					reasoningItem.SetExtraFields(map[string]any{"id": param.Omit})
+					input = append(input, responses.ResponseInputItemUnionParam{OfReasoning: reasoningItem})
 				}
 			}
 
@@ -642,7 +672,7 @@ func hasVisibleResponsesUserContent(content responses.ResponseInputMessageConten
 func hasVisibleResponsesAssistantContent(items []responses.ResponseInputItemUnionParam, startIdx int) bool {
 	// Check if we added any assistant content parts from this message
 	for i := startIdx; i < len(items); i++ {
-		if items[i].OfMessage != nil || items[i].OfFunctionCall != nil || items[i].OfItemReference != nil {
+		if items[i].OfMessage != nil || items[i].OfFunctionCall != nil || items[i].OfItemReference != nil || items[i].OfReasoning != nil {
 			return true
 		}
 	}

@@ -330,6 +330,7 @@ func (t ToolResultContent) MarshalJSON() ([]byte, error) {
 		ClientMetadata   string                  `json:"client_metadata,omitempty"`
 		ProviderExecuted bool                    `json:"provider_executed"`
 		ProviderMetadata ProviderMetadata        `json:"provider_metadata,omitempty"`
+		StopTurn         bool                    `json:"stop_turn,omitempty"`
 	}{
 		ToolCallID:       t.ToolCallID,
 		ToolName:         t.ToolName,
@@ -337,6 +338,7 @@ func (t ToolResultContent) MarshalJSON() ([]byte, error) {
 		ClientMetadata:   t.ClientMetadata,
 		ProviderExecuted: t.ProviderExecuted,
 		ProviderMetadata: t.ProviderMetadata,
+		StopTurn:         t.StopTurn,
 	})
 	if err != nil {
 		return nil, err
@@ -362,6 +364,7 @@ func (t *ToolResultContent) UnmarshalJSON(data []byte) error {
 		ClientMetadata   string                     `json:"client_metadata,omitempty"`
 		ProviderExecuted bool                       `json:"provider_executed"`
 		ProviderMetadata map[string]json.RawMessage `json:"provider_metadata,omitempty"`
+		StopTurn         bool                       `json:"stop_turn,omitempty"`
 	}
 
 	if err := json.Unmarshal(cj.Data, &aux); err != nil {
@@ -372,6 +375,7 @@ func (t *ToolResultContent) UnmarshalJSON(data []byte) error {
 	t.ToolName = aux.ToolName
 	t.ClientMetadata = aux.ClientMetadata
 	t.ProviderExecuted = aux.ProviderExecuted
+	t.StopTurn = aux.StopTurn
 
 	// Unmarshal the Result field
 	result, err := UnmarshalToolResultOutputContent(aux.Result)

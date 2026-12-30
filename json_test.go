@@ -1,6 +1,7 @@
 package fantasy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -649,6 +650,28 @@ func TestPromptSerialization(t *testing.T) {
 			t.Errorf("message 2 role mismatch: got %v, want %v", decoded[2].Role, MessageRoleAssistant)
 		}
 	})
+}
+
+func TestToolResultStopTurnJSONRoundTrip(t *testing.T) {
+	response := Response{Content: ResponseContent{
+		ToolResultContent{ToolCallID: "lookup", Result: ToolResultOutputContentText{Text: "done"}},
+		ToolResultContent{ToolCallID: "handoff", Result: ToolResultOutputContentText{Text: "waiting"}, StopTurn: true},
+	}}
+	data, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(data, []byte(`"stop_turn"`)) != 1 {
+		t.Errorf("expected stop_turn only on the handoff result, got %s", data)
+	}
+
+	var decoded Response
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(response.Content, decoded.Content) {
+		t.Errorf("tool results changed after JSON round trip: got %+v, want %+v", decoded.Content, response.Content)
+	}
 }
 
 func TestStreamPartErrorSerialization(t *testing.T) {

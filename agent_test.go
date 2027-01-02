@@ -3023,3 +3023,230 @@ func TestAgent_NoRepairOnAbnormalFinish_NonStreaming(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareCall(t *testing.T) {
+	t.Parallel()
+
+	systemFromCall := func(call Call) string {
+		if len(call.Prompt) == 0 || call.Prompt[0].Role != MessageRoleSystem {
+			return ""
+		}
+		if len(call.Prompt[0].Content) == 0 {
+			return ""
+		}
+		text, ok := AsContentType[TextPart](call.Prompt[0].Content[0])
+		if !ok {
+			return ""
+		}
+		return text.Text
+	}
+
+	t.Run("hook can override system prompt via CallOptions", func(t *testing.T) {
+		t.Parallel()
+
+		var captured string
+		model := &mockLanguageModel{
+			generateFunc: func(_ context.Context, call Call) (*Response, error) {
+				captured = systemFromCall(call)
+				return &Response{
+					Content:      ResponseContent{TextContent{Text: "ok"}},
+					Usage:        Usage{TotalTokens: 1},
+					FinishReason: FinishReasonStop,
+				}, nil
+			},
+		}
+
+		type promptRef struct{ Name string }
+		hook := func(ctx context.Context, c *AgentCall) (context.Context, error) {
+			ref, ok := c.CallOptions.(promptRef)
+			require.True(t, ok)
+			require.NotNil(t, c.SystemPrompt, "prepareCall should resolve SystemPrompt before the hook")
+			require.Equal(t, "agent default", *c.SystemPrompt)
+			s := "fetched: " + ref.Name
+			c.SystemPrompt = &s
+			return ctx, nil
+		}
+
+		agent := NewAgent(model, WithSystemPrompt("agent default"), WithPrepareCall(hook))
+
+		_, err := agent.Generate(context.Background(), AgentCall{
+			Prompt:      "user input",
+			CallOptions: promptRef{Name: "support-bot"},
+		})
+
+		require.NoError(t, err)
+		require.Equal(t, "fetched: support-bot", captured)
+	})
+
+	t.Run("explicit SystemPrompt without hook bypasses agent default", func(t *testing.T) {
+		t.Parallel()
+
+		var captured string
+		model := &mockLanguageModel{
+			generateFunc: func(_ context.Context, call Call) (*Response, error) {
+				captured = systemFromCall(call)
+				return &Response{
+					Content:      ResponseContent{TextContent{Text: "ok"}},
+					Usage:        Usage{TotalTokens: 1},
+					FinishReason: FinishReasonStop,
+				}, nil
+			},
+		}
+
+		agent := NewAgent(model, WithSystemPrompt("agent default"))
+
+		override := "explicit per-call system"
+		_, err := agent.Generate(context.Background(), AgentCall{
+			SystemPrompt: &override,
+			Prompt:       "user input",
+		})
+
+		require.NoError(t, err)
+		require.Equal(t, "explicit per-call system", captured)
+	})
+
+	t.Run("PrepareStep can still override the prepared system", func(t *testing.T) {
+		t.Parallel()
+
+		var captured string
+		model := &mockLanguageModel{
+			generateFunc: func(_ context.Context, call Call) (*Response, error) {
+				captured = systemFromCall(call)
+				return &Response{
+					Content:      ResponseContent{TextContent{Text: "ok"}},
+					Usage:        Usage{TotalTokens: 1},
+					FinishReason: FinishReasonStop,
+				}, nil
+			},
+		}
+
+		hook := func(ctx context.Context, c *AgentCall) (context.Context, error) {
+			s := "from prepare call"
+			c.SystemPrompt = &s
+			return ctx, nil
+		}
+		prepareStep := func(ctx context.Context, _ PrepareStepFunctionOptions) (context.Context, PrepareStepResult, error) {
+			s := "from prepare step"
+			return ctx, PrepareStepResult{System: &s}, nil
+		}
+
+		agent := NewAgent(model, WithSystemPrompt("agent default"), WithPrepareCall(hook))
+
+		_, err := agent.Generate(context.Background(), AgentCall{
+			Prompt:      "user input",
+			PrepareStep: prepareStep,
+		})
+
+		require.NoError(t, err)
+		require.Equal(t, "from prepare step", captured)
+	})
+
+	t.Run("hook clearing SystemPrompt falls back to agent default", func(t *testing.T) {
+		t.Parallel()
+
+		var captured string
+		model := &mockLanguageModel{
+			generateFunc: func(_ context.Context, call Call) (*Response, error) {
+				captured = systemFromCall(call)
+				return &Response{
+					Content:      ResponseContent{TextContent{Text: "ok"}},
+					Usage:        Usage{TotalTokens: 1},
+					FinishReason: FinishReasonStop,
+				}, nil
+			},
+		}
+
+		hook := func(ctx context.Context, c *AgentCall) (context.Context, error) {
+			c.SystemPrompt = nil
+			return ctx, nil
+		}
+
+		agent := NewAgent(model, WithSystemPrompt("agent default"), WithPrepareCall(hook))
+
+		_, err := agent.Generate(context.Background(), AgentCall{Prompt: "user input"})
+		require.NoError(t, err)
+		require.Equal(t, "agent default", captured)
+	})
+
+	t.Run("Stream forwards explicit SystemPrompt through AgentCall conversion", func(t *testing.T) {
+		t.Parallel()
+
+		var captured string
+		model := &mockLanguageModel{
+			streamFunc: func(_ context.Context, call Call) (StreamResponse, error) {
+				captured = systemFromCall(call)
+				return func(yield func(StreamPart) bool) {
+					yield(StreamPart{
+						Type:         StreamPartTypeFinish,
+						Usage:        Usage{TotalTokens: 1},
+						FinishReason: FinishReasonStop,
+					})
+				}, nil
+			},
+		}
+
+		agent := NewAgent(model, WithSystemPrompt("agent default"))
+
+		override := "explicit per-call system"
+		_, err := agent.Stream(context.Background(), AgentStreamCall{
+			SystemPrompt: &override,
+			Prompt:       "user input",
+		})
+		require.NoError(t, err)
+		require.Equal(t, "explicit per-call system", captured)
+	})
+}
+
+func TestPrepareCallToolRepair(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"Generate", "Stream"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			var prompt []Message
+			var repaired ToolCallRepairOptions
+			model := &mockLanguageModel{
+				generateFunc: func(_ context.Context, call Call) (*Response, error) {
+					prompt = call.Prompt
+					return &Response{
+						Content:      ResponseContent{ToolCallContent{ToolCallID: "id", ToolName: "echo", Input: "{"}},
+						FinishReason: FinishReasonToolCalls,
+					}, nil
+				},
+				streamFunc: func(_ context.Context, call Call) (StreamResponse, error) {
+					prompt = call.Prompt
+					return func(yield func(StreamPart) bool) {
+						if !yield(StreamPart{Type: StreamPartTypeToolCall, ID: "id", ToolCallName: "echo", ToolCallInput: "{"}) {
+							return
+						}
+						yield(StreamPart{Type: StreamPartTypeFinish, FinishReason: FinishReasonToolCalls})
+					}, nil
+				},
+			}
+			prepare := func(ctx context.Context, call *AgentCall) (context.Context, error) {
+				system, ok := call.CallOptions.(string)
+				require.True(t, ok)
+				call.SystemPrompt = &system
+				call.RepairToolCall = func(_ context.Context, options ToolCallRepairOptions) (*ToolCallContent, error) {
+					repaired = options
+					fixed := options.OriginalToolCall
+					fixed.Input = `{"message":"fixed"}`
+					return &fixed, nil
+				}
+				return ctx, nil
+			}
+			agent := NewAgent(model, WithTools(&EchoTool{}), WithStopConditions(StepCountIs(1)))
+			var err error
+			if mode == "Stream" {
+				_, err = agent.Stream(t.Context(), AgentStreamCall{Prompt: "test", CallOptions: "dynamic", PrepareCall: prepare})
+			} else {
+				_, err = agent.Generate(t.Context(), AgentCall{Prompt: "test", CallOptions: "dynamic", PrepareCall: prepare})
+			}
+			require.NoError(t, err)
+			require.Equal(t, "dynamic", repaired.SystemPrompt)
+			require.Len(t, prompt, 2)
+			require.Equal(t, prompt, repaired.Messages)
+		})
+	}
+}
